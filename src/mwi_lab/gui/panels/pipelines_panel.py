@@ -208,9 +208,9 @@ class PipelinesPanel(QWidget):
         mapping = {
             "frequency_window (kaiser)": PipelineStage("preprocessing", "frequency_window", {"window": "kaiser"}),
             "sparam_to_time (bandpass)": PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8}),
-            "time_background_subtraction (spatial_average)": PipelineStage("clutter", "time_background_subtraction", {"mode": "spatial_average"}),
+            "time_background_subtraction (spatial_average)": PipelineStage("clutter", "time_background_sub", {"mode": "spatial_average"}),
             "time_gate (bandpass)": PipelineStage("preprocessing", "time_gate", {"t_start_s": 0.5e-9, "t_stop_s": 4.5e-9}),
-            "svd_clutter_removal": PipelineStage("clutter", "svd_clutter_removal", {"n_remove": 1}),
+            "svd_clutter_removal": PipelineStage("clutter", "svd_clutter", {"n_clutter_components": 1}),
             "hilbert_envelope": PipelineStage("preprocessing", "hilbert_envelope", {}),
         }
         st = mapping.get(sel)

@@ -1374,9 +1374,9 @@ class MWILabMainWindow(QMainWindow):
             elif post_op == "Pulse Compression Matched Filter (#19)":
                 ds = pulse_compression_matched_filter(ds)
             elif post_op == "SVD Clutter Removal (Rank-1)":
-                from mwi_lab.algorithms.clutter.subspace import svd_clutter_removal
+                from mwi_lab.algorithms.preprocessing.svd_clutter import svd_clutter_projection
 
-                ds = svd_clutter_removal(ds, n_remove=1)
+                ds = svd_clutter_projection(ds, n_clutter_components=1)
 
             self._push_dataset_step(ds)
         except Exception as exc:  # noqa: BLE001

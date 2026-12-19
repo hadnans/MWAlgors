@@ -50,6 +50,13 @@ class PipelineValidationReport:
     warnings: list[str]
 
 
+#: Old / GUI stage names mapped to the canonical op names handled below.
+_STAGE_ALIASES = {
+    "time_background_subtraction": "time_background_sub",
+    "svd_clutter_removal": "svd_clutter",
+}
+
+
 def validate_pipeline(
     pipeline: HybridPipeline,
     dataset: MWIDataset,
@@ -157,7 +164,7 @@ def execute_pipeline(
 
     ds = dataset.copy()
     for st in pipeline.preprocess_stages:
-        op = st.op_name
+        op = _STAGE_ALIASES.get(st.op_name, st.op_name)
         p = st.params
         if op == "frequency_window":
             ds = apply_frequency_window(ds, **p)
@@ -174,8 +181,13 @@ def execute_pipeline(
         elif op == "pulse_compression":
             ds = pulse_compression_matched_filter(ds, **p)
         elif op == "svd_clutter":
-            from mwi_lab.algorithms.clutter.subspace import svd_clutter_projection
+            from mwi_lab.algorithms.preprocessing.svd_clutter import svd_clutter_projection
             ds = svd_clutter_projection(ds, **p)
+        elif op in registry and registry[op].kind == "transform":
+            # Any registered preprocessing/calibration plugin can be a pipeline stage.
+            ds = registry[op].runner(ds, **{**registry[op].default_params, **p})
+        else:
+            raise ValueError(f"Unknown pipeline stage '{st.op_name}'.")
 
     branch_results: list[ReconstructionResult] = []
     for br in pipeline.reconstruction_branches:

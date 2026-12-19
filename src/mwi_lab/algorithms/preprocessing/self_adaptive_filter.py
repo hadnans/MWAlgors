@@ -69,7 +69,7 @@ def apply(ds: MWIDataset, filter_order: int = 8, step_mu: float = 0.2, wavelet: 
     for ch in range(sig.shape[0]):
         filt[ch] = self_adaptive_wavelet_lms(np.real(sig[ch]), filter_order=filter_order, step_mu=step_mu, wavelet=wavelet)["filtered"]
     out.time_signals = filt
-    out.time_signal_kind = "rf"
+    out.time_signal_kind = "rf_real"
     out.provenance = "derived"
     out.processing_history.append(f"self_adaptive_filter(order={filter_order}, mu={step_mu})")
     return out
