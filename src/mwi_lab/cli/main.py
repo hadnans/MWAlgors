@@ -27,25 +27,78 @@ def cli() -> None:
 
 
 @cli.command("list-algorithms")
-def list_algorithms() -> None:
-    """List all registered algorithms with their Qwen numbering and status."""
+@click.option("--lane", default="", help="Filter by input lane: time_traces, freq_complex, multistatic_K, image, features, any.")
+@click.option("--role", default="", help="Filter by role: calibration, preprocessing, reconstruction, regularized_inverse, ...")
+def list_algorithms(lane: str, role: str) -> None:
+    """List registered algorithms with input lane, role, regularizer, kind and status."""
+    from mwi_lab.algorithms._core.spec import LANES, ROLES, lane_label, role_label
+
+    if lane and lane not in LANES:
+        raise click.BadParameter(f"unknown lane {lane!r}; choose from {', '.join(LANES)}", param_hint="--lane")
+    if role and role not in ROLES:
+        raise click.BadParameter(f"unknown role {role!r}; choose from {', '.join(ROLES)}", param_hint="--role")
     reg = build_algorithm_registry()
     table = Table(title="mwi_lab Algorithm Registry")
-    table.add_column("ID", style="cyan")
+    table.add_column("ID", style="cyan", no_wrap=True)
     table.add_column("Qwen #", justify="right")
     table.add_column("Name")
-    table.add_column("Category")
+    table.add_column("Input lane", no_wrap=True)
+    table.add_column("Role")
+    table.add_column("Regularizer")
+    table.add_column("Kind")
     table.add_column("Status", style="green")
     for aid, entry in reg.items():
         m = entry.manifest
+        if (lane and m.input_lane != lane) or (role and m.role != role):
+            continue
         table.add_row(
             aid,
             str(m.original_number) if m.original_number is not None else "-",
             m.name,
-            m.category,
+            lane_label(m.input_lane),
+            role_label(m.role),
+            m.regularizer if m.regularizer != "none" else "-",
+            entry.kind,
             m.implementation_status,
         )
     console.print(table)
+
+
+@cli.command("psf")
+@click.argument("algorithm_id")
+@click.option("--x", "x_m", default=0.0, type=float, show_default=True, help="Point-target x [m].")
+@click.option("--y", "y_m", default=0.0, type=float, show_default=True, help="Point-target y [m].")
+@click.option("--window", default="hann", show_default=True, help="Spectral window: none, hann, hamming, kaiser, tukey, blackman.")
+@click.option("--aperture", default="circular", type=click.Choice(["circular", "linear"]), show_default=True)
+def psf_cmd(algorithm_id: str, x_m: float, y_m: float, window: str, aperture: str) -> None:
+    """Image a point target with ALGORITHM_ID and compare the PSF with the t/f theory."""
+    from mwi_lab.algorithms._core.psf import compute_psf
+    from mwi_lab.geometry.grid import ImagingDomain
+    from mwi_lab.gui.plotting import format_si
+    from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
+
+    reg = build_algorithm_registry()
+    if algorithm_id not in reg:
+        raise click.BadParameter(f"unknown algorithm {algorithm_id!r}", param_hint="ALGORITHM_ID")
+    kw = {"aperture_type": "linear", "n_antennas": 32, "radius_or_length_m": 0.2} if aperture == "linear" else {}
+    tmpl = simulate_point_scatterers([PointScatterer(x_m, y_m)], **kw)
+    multistatic = reg[algorithm_id].manifest.input_lane == "multistatic_K"
+    dom = ImagingDomain(x_range=(-0.04, 0.04), y_range=(-0.04, 0.04), nx=13, ny=13) if multistatic else ImagingDomain(
+        x_range=(-0.08, 0.08), y_range=(-0.08, 0.08), nx=81, ny=81
+    )
+    try:
+        r = compute_psf(reg, algorithm_id, dom, None if multistatic else tmpl, (x_m, y_m), window=window)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    table = Table(title=f"PSF of {algorithm_id} ({r.psf_kind}) at ({x_m:g}, {y_m:g}) m, window={window}")
+    table.add_column("Quantity")
+    table.add_column("Theory", justify="right")
+    table.add_column("Measured", justify="right")
+    for q, th, me, unit in r.comparison_rows():
+        table.add_row(q, format_si(th, unit), format_si(me, unit))
+    console.print(table)
+    for n in r.notes:
+        console.print(f"[yellow]note:[/yellow] {n}")
 
 
 @cli.command("run-synthetic")

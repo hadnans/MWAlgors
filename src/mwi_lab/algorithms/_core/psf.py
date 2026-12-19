@@ -109,16 +109,21 @@ def _fwhm(s: np.ndarray, y_db: np.ndarray) -> float:
 
 
 def _psl_db(s: np.ndarray, y_db: np.ndarray) -> float:
-    """Highest sidelobe [dB] outside the mainlobe (first nulls / local minima around the peak)."""
+    """Highest sidelobe [dB] outside the mainlobe.
+
+    The mainlobe runs from the peak down to the first local minimum that lies below -6 dB, so small
+    ripples on top of a broad (or interpolated) peak are not mistaken for sidelobes.
+    """
     i0 = int(np.argmin(np.abs(s)))
+    ref = y_db[i0]
     i = i0
-    while i > 0 and y_db[i - 1] < y_db[i]:
+    while i > 0 and (y_db[i - 1] < y_db[i] or y_db[i] - ref > -6.0):
         i -= 1
     j = i0
-    while j < y_db.size - 1 and y_db[j + 1] < y_db[j]:
+    while j < y_db.size - 1 and (y_db[j + 1] < y_db[j] or y_db[j] - ref > -6.0):
         j += 1
     side = np.concatenate([y_db[:i], y_db[j + 1:]])
-    return float(np.max(side) - y_db[i0]) if side.size else float("nan")
+    return float(np.max(side) - ref) if side.size else float("nan")
 
 
 def _sample_cut(img_db: np.ndarray, domain: ImagingDomain, p0: np.ndarray, u: np.ndarray, half_len: float, n: int = 241) -> tuple[np.ndarray, np.ndarray]:
@@ -375,6 +380,11 @@ def _filter_factors(template: MWIDataset, domain: ImagingDomain, entry: Any, p: 
         ff = (np.arange(sv.size) < int(k)).astype(np.float64)
     else:
         lam_rel = float(p.get("reg_lambda", p.get("noise_to_signal", 1e-2)))
+        if p.get("lambda_rule", "manual") != "manual":
+            from mwi_lab.algorithms._core.regularization import choose_lambda
+
+            _, d = build_linear_system(template, domain, int(p.get("freq_index", 0)), int(p.get("n_freqs", 1)))
+            lam_rel = choose_lambda(A, d, rule=p["lambda_rule"], noise_level=p.get("noise_level")).lam_rel
         lam = lam_rel * float(np.sum(sv ** 2) / max(1, A.shape[1]))  # same scaling as the solvers
         ff = sv ** 2 / (sv ** 2 + lam)
     return {"singular_values": sv, "filter_factors": ff}

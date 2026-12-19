@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Algorithm plugins, PSF Explorer and GUI overhaul
+**Structure**
+- Every algorithm is now one file in a folder named for the data it reads: `algorithms/time_domain/`, `frequency_domain/`, `multistatic/`, `regularized_inverse/`, `nonlinear_inverse/`, `calibration/`, `preprocessing/`, `features/`, `postprocessing/`, `learned/`. Each file defines `SPEC`, `PARAMS` (typed `ParamSpec`), `KIND` and its entry function.
+- `registry.py` (previously about 1,050 hand-written lines) now discovers the plugins automatically and validates lane, role and status. The old modules `beamforming/*`, `inverse/solvers.py` and `clutter/subspace.py` only re-export from the new files, so existing imports still work.
+- `AlgorithmManifest` gained `input_lane`, `role`, `output_kind`, `regularizer`, `regularization_param`, `principle` and `psf_kind`.
+- New shared helpers in `algorithms/_core/`: `spec`, `delays`, `operators` (including `build_linear_system` with multi-frequency stacking), `results`, `regularization` and `psf`.
+
+**Features**
+- `_core/psf.py` plus a new **PSF Explorer** page (sidebar page 9; 15 pages in total). It images a point target and shows the f spectrum with its window, the t pulse, the 2D PSF and its cuts, and a theory-vs-measured table (axial k_w·v/(2B), cross-range, PSL, pulse width, R_max). Regularized inverses show their filter factors instead of the pulse.
+- Born-Tikhonov **Auto λ**: `lambda_rule` = `l_curve` / `gcv` / `discrepancy`, implemented in `_core/regularization.py`.
+- Linear solvers can stack frequencies with `n_freqs`. DMAS has a `complex_mode` (`real_rf` or `phasor`). MVDR / Robust Capon solve in batches (`chunk_pixels`).
+- CLI: `mwi-lab list-algorithms --lane/--role` and `mwi-lab psf <id>`.
+
+**GUI**
+- Algorithms page:
+  - Workflow bar and a browser grouped by role, with input-lane chips and status dots.
+  - The parameter form is built from `PARAMS` (ranges, units, choices, tooltips); raw JSON moved under *Advanced*.
+  - Inspector tabs Principle / Requirements / PSF, and metric cards.
+  - Run now handles every kind: transforms push a dataset step, analyses plot curves, post-processing works on the last image.
+- Legend: themed background, automatic columns, click a swatch to hide a curve, hidden while the plot is empty.
+- Markers:
+  - Readouts in engineering units (`format_si`).
+  - Chips no longer overlap each other or the legend, and repeated curve-name prefixes are dropped.
+  - The marker table is grouped by plot and has no horizontal scroll.
+- Shortcuts F5 (run) and Ctrl+F (find algorithm). Qt `registerTimer` noise is filtered out of the log.
+
+**Fixes**
+- Wiener deconvolution results were labelled `born_tikhonov`.
+- `app.py` imported a non-existent `svd_clutter_removal`.
+- Pipeline-panel stages `time_background_sub` / `svd_clutter` silently did nothing; unknown stages now raise `ValueError`.
+- The self-adaptive filter wrote an invalid `time_signal_kind`.
+- Registry entries were marked "implemented" without a runner.
+
+**Behaviour changes**
+- `freq_index` accepts negative values: -1 is the last frequency. CSI and MR-GNI default to -1 and previously clamped it to index 0.
+- CLEAN stays in the frequency lane with role *postprocessing*, because it consumes S(f).
+
+**Docs and tests**
+- New docs: a README in every algorithm folder and in `gui/`, `gui/panels/`, `core/`, `io/`, `physics/` and `preprocessing/`; `algorithms/README.md`, `_TEMPLATE.py`, `CONTRIBUTING_ALGORITHMS.md` and `docs/ALGORITHM_CATALOG.md`.
+- `tools/gen_algorithm_docs.py` regenerates the folder tables; a test fails when they are stale.
+- New tests: `tests/algorithms/` (principles, PSF, regularization) and `tests/test_gui_algorithms_psf.py`.
+
 ### Stability gate
 - Added `gui/state.py::AppState`; the main window's `dataset`, `raw_dataset`, `dataset_undo_stack`, `last_result`, `last_metrics` and `context_flags` are now properties backed by it, so the old API still works.
 - Fixed worker thread safety: `_run_async` connected worker signals to plain Python closures, which PySide6 can run on the pool thread and which then touched widgets. A main-thread `TaskDispatcher` now delivers results, errors and progress on the GUI thread through queued slots. It also adds cancel, progress and a task registry (the basis for the G6 Task Center) and keeps workers alive until they finish.

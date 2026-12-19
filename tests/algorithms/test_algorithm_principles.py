@@ -185,3 +185,27 @@ def test_unavailable_entries_explain_how_to_run(reg, point_freq):
     for aid in ("solt", "cnn"):
         with pytest.raises(NotImplementedError, match="Needs"):
             run_entry(reg, aid, point_freq)
+
+
+def test_template_is_a_valid_plugin_and_docs_are_current():
+    """_TEMPLATE.py must load as a plugin when copied; generated READMEs must match the registry."""
+    import importlib
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from mwi_lab.algorithms.registry import _entry_from_module
+    from mwi_lab.geometry.grid import ImagingDomain
+    from mwi_lab.preprocessing.time_conversion import sparam_to_time
+    from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
+
+    mod = importlib.import_module("mwi_lab.algorithms._TEMPLATE")
+    entry = _entry_from_module(mod)
+    assert entry.manifest.algorithm_id == "my_algorithm" and len(entry.params) == 2
+    ds = sparam_to_time(simulate_point_scatterers([PointScatterer(0.0, 0.0)]), mode="bandpass")
+    res = entry.runner(ds, ImagingDomain(nx=11, ny=11), **entry.default_params)
+    assert res.algorithm_id == "my_algorithm"
+
+    root = Path(__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, str(root / "tools" / "gen_algorithm_docs.py"), "--check"], capture_output=True, text=True)
+    assert out.returncode == 0, "Run: python tools/gen_algorithm_docs.py\n" + out.stdout

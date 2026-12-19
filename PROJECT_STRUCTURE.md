@@ -62,18 +62,27 @@ src/mwi_lab/
 │   ├── time_domain.py     #18/#22/#34 gating, #37 background subtraction, #19 pulse compression
 │   └── propagation.py     Propagation velocity, effective permittivity, Debye model, autofocus
 │
-├── algorithms/            ── Reconstruction algorithms ──
-│   ├── base.py            RegisteredAlgorithm, profiler, shared delay + interpolation helpers
-│   ├── registry.py        ONE big file (~1,050 lines) that registers every algorithm with metadata
-│   ├── beamforming/
-│   │   ├── core_beamformers.py     #1 DAS/weighted DAS, #2 DMAS/F-DMAS, #36 CF/GCF/MICF, #5 BPA, #4 MVDR/Robust Capon
-│   │   ├── advanced_beamformers.py #3 itDAS/itDMAS, #12 RMA, #13 holography, #15 Huygens, CLEAN
-│   │   └── dispersive.py           Dispersion-aware BPA
-│   ├── clutter/subspace.py         #35 SVD clutter projection, TR-MUSIC
-│   ├── inverse/solvers.py          #14 adjoint, #16 TSVD, #6 Born-Tikhonov/Rytov, ISTA/FISTA, OMP, TV,
-│   │                               Wiener, #7 CSI, #8 MR-GNI, #9 level set
-│   ├── signal/features.py          #25 PCA, #26 KPCA, #27 wavelet, #28 cyclostationarity, RPCA, NMF, #39 adaptive filter
-│   └── ml/lab.py                   #10/#11/#30–#33 ML/DL training and inference hooks (torch optional)
+├── algorithms/            ── One file per algorithm (see algorithms/README.md) ──
+│   ├── README.md · _TEMPLATE.py
+│   ├── registry.py        Auto-discovers plugin files; validate_params(); run_entry() for every KIND
+│   ├── base.py            RegisteredAlgorithm, profiler
+│   ├── _core/             spec (ParamSpec, lanes/roles) · delays · operators · results · regularization · psf
+│   ├── time_domain/       das · weighted_das · dmas · f_dmas · cf_das · gcf_das · micf_dmas · mvdr
+│   │                      robust_capon · itdas · itdmas
+│   ├── frequency_domain/  bpa · bpa_dispersive · rma · huygens · clean
+│   ├── multistatic/       tr_music · adjoint
+│   ├── regularized_inverse/ born_tikhonov · rytov · tsvd · ista · fista · omp · tv_regularization
+│   │                      wiener_deconvolution
+│   ├── nonlinear_inverse/ csi · mr_gni · level_set
+│   ├── calibration/       solt · trl · two_x_thru · afr · tdg_deembedding · holography
+│   ├── preprocessing/     tdr · tdg · simple_time_gating · pulse_compression · background_subtraction
+│   │                      svd_clutter · wavelet_scattering · self_adaptive_filter
+│   ├── features/          pca · kpca · cyclostationarity
+│   ├── postprocessing/    adaptive_otsu
+│   ├── learned/           ann_inversion · bim_cnn · cnn · lstm · latent_diffusion · dpdcnet
+│   │                      dual_channel_clutter
+│   ├── beamforming/ · inverse/ · clutter/   legacy re-export shims (old imports keep working)
+│   └── signal/features.py · ml/lab.py       shared libraries used by the plugins
 │
 ├── postprocessing/blobs.py   #29 Otsu thresholding, connected components, localization
 ├── metrics/evaluation.py     SCR, SMR, FWHM, localization error … (with the formula conventions written out)
@@ -82,7 +91,7 @@ src/mwi_lab/
 ├── optimization/sweeps.py    Grid / random / GP-UCB parameter sweeps
 ├── recommender/assistant.py  Suggests algorithms for the loaded data
 ├── export/writers.py         CSV, NPZ, MAT, HDF5, PNG/SVG/PDF, HTML, Markdown reports
-├── cli/main.py               Headless CLI (`list-algorithms`, `run-synthetic` …)
+├── cli/main.py               Headless CLI (`list-algorithms --lane/--role`, `psf <id>`, `run-synthetic` …)
 │
 └── gui/                   ── Desktop GUI (PySide6 + pyqtgraph) ──
     ├── app.py             Main window (~1,900 lines): sidebar, menus, docks, all event handlers
@@ -96,7 +105,7 @@ src/mwi_lab/
     ├── errors.py          Global exception hook, Qt message routing, crash log
     └── panels/            One file per sidebar page:
         data_panel · sparam_panel · validation_panel · tissue_panel · preprocessing_panel
-        dsp_panel · geometry_panel · algorithms_panel · pipelines_panel · comparison_panel
+        dsp_panel · geometry_panel · algorithms_panel · psf_panel · pipelines_panel · comparison_panel
         optimization_panel · mldl_panel · recommender_panel · export_panel
 ```
 
@@ -146,9 +155,12 @@ flowchart LR
 
 | Goal | File(s) |
 |---|---|
-| An algorithm's math | its file under `algorithms/…` (see A.2) |
-| An algorithm's name, category, default params, docs | `algorithms/registry.py` |
-| What data an algorithm requires | `registry.py` (manifest) + `core/compatibility.py` |
+| An algorithm's math | its one file under `algorithms/<lane>/` |
+| An algorithm's name, lane, role, knobs, docs | the same file: `SPEC` and `PARAMS` |
+| What data an algorithm requires | its `SPEC` flags; the rules live in `core/compatibility.py` |
+| A new algorithm | copy `algorithms/_TEMPLATE.py` (see `CONTRIBUTING_ALGORITHMS.md`) |
+| PSF theory / measurement | `algorithms/_core/psf.py`; page `gui/panels/psf_panel.py` |
+| Automatic λ | `algorithms/_core/regularization.py` |
 | The algorithm page layout | `gui/panels/algorithms_panel.py` |
 | Legend / markers / plot behaviour | `gui/plotting.py` |
 | Colours, fonts, spacing | `gui/theme.py` |
@@ -156,22 +168,26 @@ flowchart LR
 | A preprocessing step | `preprocessing/*.py` + `gui/panels/preprocessing_panel.py` |
 | A metric | `metrics/evaluation.py` |
 
-### A.7 Known structural issues (fixed by the improvement prompt)
+### A.7 Structural issues found before the refactor (status)
 
-- Editing one algorithm means touching up to three places (algorithm file, `registry.py`, sometimes the GUI).
-- The registry's categories do not show the **data lane** (time / complex S(f) / multistatic / image)
-  or the **role** (preprocessing / imaging / regularized inverse …).
-- TDR, TDG and pulse compression exist in `preprocessing/`, but their registry entries point to a
-  "not implemented" runner. The same applies to PCA, KPCA, wavelet, Otsu, gating and background
-  subtraction.
-- `docs/REFERENCE_AUDIT.md` refers to `algorithms/signal/pca.py` and `metrics/clutter.py`, which do
-  not exist.
-- `gui/app.py` and `gui/plotting.py` are very large.
-- No folder-level READMEs; the project is not under git.
+- ✅ Editing one algorithm meant touching up to three places. It is now one file.
+- ✅ Categories did not show the **data lane** or the **role**. They are now `SPEC` fields, shown as chips and groups in the GUI.
+- ✅ TDR, TDG, pulse compression, PCA, KPCA, wavelet, Otsu, gating and background subtraction used to point to
+  a "not implemented" runner. They now run as transform / analysis / postprocess plugins.
+- ✅ `docs/REFERENCE_AUDIT.md` referred to `algorithms/signal/pca.py` and `metrics/clutter.py`. It now points to
+  `algorithms/features/pca.py` and `metrics/evaluation.py`.
+- ⏳ `gui/app.py` and `gui/plotting.py` are still large: `gui/controllers/` from Part B is not done yet.
+- ✅ Folder READMEs exist, and the algorithm-folder ones are generated by `tools/gen_algorithm_docs.py`. The project is under git.
 
 ---
 
 ## Part B — Target structure (after `IMPROVEMENT_PROMPT.md`)
+
+> **Status:** implemented, except for `gui/controllers/` and per-algorithm golden-image tests (the
+> principle tests share `tests/algorithms/test_algorithm_principles.py`). Deviations from this plan:
+> `clean` is in `frequency_domain/` (it reads S(f)), `adaptive_otsu` is in `postprocessing/`,
+> `dual_channel_clutter` is in `learned/`, `svd_clutter` is in `preprocessing/` and `tdg_deembedding`
+> is in `calibration/`. A.2 shows the actual tree.
 
 ```
 src/mwi_lab/algorithms/
