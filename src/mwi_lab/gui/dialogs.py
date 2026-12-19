@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.gui.shell.actions import ActionRegistry
 from mwi_lab.gui.widgets import (
     constrain_input,
     make_primary_button,
@@ -215,13 +216,26 @@ class CalibrationDialog(QDialog):
 
 
 class CommandPaletteDialog(QDialog):
-    """Global Ctrl+K Command Palette to jump panels, trigger algorithms, toggle theme, or export."""
+    """Global Ctrl+K Command Palette: every `ActionRegistry` command plus page
+    jumps and quick actions not yet promoted to the registry."""
 
-    def __init__(self, commands: list[tuple[str, Callable[[], None]]], parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        registry: ActionRegistry,
+        extra_commands: list[tuple[str, Callable[[], None]]],
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Command Palette (Ctrl+K)")
         self.resize(520, 340)
-        self._commands = commands
+
+        # (lowercased search text, display label, shortcut text, callable)
+        self._entries: list[tuple[str, str, str, Callable[[], None]]] = []
+        for spec, action in registry.all():
+            label = f"{spec.category}: {spec.text}"
+            self._entries.append((f"{spec.category} {spec.text}".lower(), label, spec.shortcut or "", action.trigger))
+        for label, fn in extra_commands:
+            self._entries.append((label.lower(), label, "", fn))
 
         lay = QVBoxLayout(self)
         self.ed_query = QLineEdit()
@@ -237,13 +251,15 @@ class CommandPaletteDialog(QDialog):
         self.ed_query.setFocus()
 
     def _filter(self, q: str) -> None:
-        ql = q.strip().lower()
+        tokens = q.strip().lower().split()
         self.lst.clear()
-        for label, fn in self._commands:
-            if not ql or ql in label.lower():
-                it = QListWidgetItem(safe_text(label))
-                it.setData(Qt.ItemDataRole.UserRole, fn)
-                self.lst.addItem(it)
+        for search_text, label, shortcut, fn in self._entries:
+            if tokens and not all(t in search_text for t in tokens):
+                continue
+            text = f"{label}    ({shortcut})" if shortcut else label
+            it = QListWidgetItem(safe_text(text))
+            it.setData(Qt.ItemDataRole.UserRole, fn)
+            self.lst.addItem(it)
         if self.lst.count() > 0:
             self.lst.setCurrentRow(0)
 
@@ -300,20 +316,38 @@ class WelcomeDialog(QDialog):
 
 
 class ShortcutsHelpDialog(QDialog):
-    """Keyboard shortcuts & scientific conventions reference dialog."""
+    """Keyboard shortcuts & scientific conventions reference dialog.
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    The global-shortcuts table is built from the `ActionRegistry` (no hand-written
+    list); plot/marker shortcuts and the physics convention aren't registry
+    commands, so they stay as static text below it.
+    """
+
+    def __init__(self, registry: ActionRegistry, parent: Optional[QWidget] = None) -> None:
+        from PySide6.QtWidgets import QHeaderView, QTableWidget, QTableWidgetItem
+
         super().__init__(parent)
         self.setWindowTitle("Keyboard Shortcuts & Conventions")
-        self.resize(520, 340)
+        self.resize(560, 460)
         lay = QVBoxLayout(self)
+
+        lay.addWidget(QLabel("Global Shortcuts:"))
+        rows = sorted(
+            ((spec.shortcut, spec.text, spec.category) for spec, _ in registry.all() if spec.shortcut),
+            key=lambda r: (r[2], r[1]),
+        )
+        tbl = QTableWidget(len(rows), 3)
+        tbl.setHorizontalHeaderLabels(["Shortcut", "Command", "Category"])
+        tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        tbl.verticalHeader().setVisible(False)
+        for i, (shortcut, text, category) in enumerate(rows):
+            tbl.setItem(i, 0, QTableWidgetItem(shortcut))
+            tbl.setItem(i, 1, QTableWidgetItem(text))
+            tbl.setItem(i, 2, QTableWidgetItem(category))
+        tbl.setMaximumHeight(180)
+        lay.addWidget(tbl)
+
         txt = QLabel(
-            "Global Shortcuts:\n"
-            "  Ctrl+K : Open Command Palette\n"
-            "  Ctrl+O : Open Measurement File\n"
-            "  Ctrl+S : Save Session (.mwisession)\n"
-            "  Ctrl+Z / Ctrl+Y : Undo / Redo Dataset Step\n"
-            "  Ctrl+T : Toggle Dark / Light Theme\n\n"
             "Plot & Marker Shortcuts (when plot has focus):\n"
             "  C : Toggle snapping Crosshair\n"
             "  M / Double-click : Drop numbered Marker (M1..M10)\n"

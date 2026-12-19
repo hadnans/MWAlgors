@@ -7,7 +7,6 @@ import logging
 import sys
 
 from PySide6.QtCore import Qt, QThreadPool
-from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -37,6 +36,7 @@ from mwi_lab.algorithms.registry import RegisteredAlgorithm, build_algorithm_reg
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.experiments.manager import ExperimentManager
 from mwi_lab.gui.dialogs import CommandPaletteDialog, ShortcutsHelpDialog, WelcomeDialog
+from mwi_lab.gui.shell import ActionRegistry, CATEGORY_ORDER, DEFAULT_ACTIONS
 from mwi_lab.gui.errors import install_global_excepthook, report_exception
 from mwi_lab.gui.panels import (
     AlgorithmsPanel,
@@ -140,100 +140,34 @@ class MWILabMainWindow(
         self._on_algo_changed()
         self._update_dataset_buttons(False)
         self._update_result_buttons(False)
+        self.action_registry.refresh_enabled(self._capability_flags())
 
         self.state.dataset_changed.connect(lambda _ds: self._refresh_all_views())
+        self.state.dataset_changed.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
+        self.state.result_changed.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
         self.state.status_message.connect(self.lbl_status_msg.setText)
         self.tasks.task_started.connect(lambda *_: self._refresh_task_table())
         self.tasks.task_progress.connect(lambda *_: self._refresh_task_table())
         self.tasks.task_finished.connect(lambda *_: self._refresh_task_table())
+        self.tasks.task_finished.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
 
         self._wire_cursor_status()
         _log.info("Main window initialised (%d panels)", self.tabs.count())
 
     # ---- Menu, Top Bar, Shortcuts, Docks & Status Bar ----
     def _build_menu_bar(self) -> None:
+        self.action_registry = ActionRegistry(self, DEFAULT_ACTIONS)
         menubar = self.menuBar()
 
-        file_menu = menubar.addMenu("&File")
-        act_open = QAction("Open File (.sXp / CSV / Array)...", self)
-        act_open.setShortcut(QKeySequence("Ctrl+O"))
-        act_open.triggered.connect(self._on_load_single_file)
+        for category in CATEGORY_ORDER:
+            menu = menubar.addMenu(f"&{category}")
+            for action in self.action_registry.by_category(category):
+                menu.addAction(action)
+                self.addAction(action)  # keep shortcuts active window-wide
+            if category == "View":
+                self._view_menu = menu
 
-        act_s2p = QAction("Assemble Touchstone Folder...", self)
-        act_s2p.triggered.connect(self._on_assemble_s2p_folder)
-
-        act_save_sess = QAction("Save Session (.mwisession)...", self)
-        act_save_sess.setShortcut(QKeySequence("Ctrl+S"))
-        act_save_sess.triggered.connect(self._on_save_session)
-
-        act_load_sess = QAction("Load Session (.mwisession)...", self)
-        act_load_sess.triggered.connect(self._on_load_session)
-
-        act_exp_ds = QAction("Export Dataset (CSV / NPZ / MAT / HDF5)...", self)
-        act_exp_ds.triggered.connect(self._on_export_dataset)
-        act_exp_img = QAction("Export Image / Plot (PNG / SVG / PDF / HTML / CSV)...", self)
-        act_exp_img.triggered.connect(self._on_export_image)
-        act_exit = QAction("Exit", self)
-        act_exit.triggered.connect(self.close)
-
-        for a in (act_open, act_s2p):
-            file_menu.addAction(a)
-        file_menu.addSeparator()
-        file_menu.addAction(act_save_sess)
-        file_menu.addAction(act_load_sess)
-        file_menu.addSeparator()
-        file_menu.addAction(act_exp_ds)
-        file_menu.addAction(act_exp_img)
-        file_menu.addSeparator()
-        file_menu.addAction(act_exit)
-
-        edit_menu = menubar.addMenu("&Edit")
-        act_undo = QAction("Undo Dataset Step", self)
-        act_undo.setShortcut(QKeySequence("Ctrl+Z"))
-        act_undo.triggered.connect(self._on_undo_step)
-        act_redo = QAction("Redo Dataset Step", self)
-        act_redo.setShortcut(QKeySequence("Ctrl+Y"))
-        act_redo.triggered.connect(self._on_redo_step)
-        act_reset = QAction("Reset Dataset to Raw", self)
-        act_reset.triggered.connect(self._on_reset_raw)
-        edit_menu.addAction(act_undo)
-        edit_menu.addAction(act_redo)
-        edit_menu.addAction(act_reset)
-
-        view_menu = menubar.addMenu("&View")
-        self.act_toggle_theme = QAction("Switch to Light Theme", self)
-        self.act_toggle_theme.setShortcut(QKeySequence("Ctrl+T"))
-        self.act_toggle_theme.triggered.connect(self._on_toggle_theme)
-        act_palette = QAction("Command Palette...", self)
-        act_palette.setShortcut(QKeySequence("Ctrl+K"))
-        act_palette.triggered.connect(self._on_open_command_palette)
-        act_sidebar = QAction("Toggle Sidebar", self)
-        act_sidebar.triggered.connect(lambda: self.sidebar.setVisible(not self.sidebar.isVisible()))
-        act_run = QAction("Run Selected Algorithm", self)
-        act_run.setShortcut(QKeySequence("F5"))
-        act_run.triggered.connect(self._on_run_algorithm)
-        act_find = QAction("Find Algorithm...", self)
-        act_find.setShortcut(QKeySequence("Ctrl+F"))
-        act_find.triggered.connect(self._on_find_algorithm)
-        self.addAction(act_run)
-        self.addAction(act_find)
-        view_menu.addAction(act_find)
-        view_menu.addAction(act_run)
-        view_menu.addAction(self.act_toggle_theme)
-        view_menu.addAction(act_palette)
-        view_menu.addAction(act_sidebar)
-        self._view_menu = view_menu
-
-        help_menu = menubar.addMenu("&Help")
-        act_welcome = QAction("Welcome & Guided Tour", self)
-        act_welcome.triggered.connect(self._on_show_welcome)
-        act_keys = QAction("Keyboard Shortcuts & Conventions", self)
-        act_keys.triggered.connect(lambda: ShortcutsHelpDialog(self).exec())
-        act_about = QAction("About mwi_lab", self)
-        act_about.triggered.connect(self._on_about)
-        help_menu.addAction(act_welcome)
-        help_menu.addAction(act_keys)
-        help_menu.addAction(act_about)
+        self.act_toggle_theme = self.action_registry.qaction("view.toggle_theme")
 
     def _build_top_bar(self) -> None:
         tb = QToolBar("Workspace Bar", self)
@@ -549,20 +483,39 @@ class MWILabMainWindow(
 
     # ---- Command Palette, Theme, Welcome, About ----
     def _on_open_command_palette(self) -> None:
-        cmds: list[tuple[str, Any]] = []
+        goto: list[tuple[str, Any]] = []
         for idx in range(self.sidebar.count()):
             lbl = self.sidebar.item(idx).text()
-            cmds.append((f"Go to: {lbl}", lambda i=idx: self.tabs.setCurrentIndex(i)))
-        cmds.extend([
+            goto.append((f"Go to: {lbl}", lambda i=idx: self.tabs.setCurrentIndex(i)))
+        goto.extend([
             ("Action: Generate Synthetic Point Scatterer", self._on_generate_point_scatterer),
             ("Action: Generate 2D MoM Phantom", self._on_generate_2d_phantom),
-            ("Action: Run Selected Algorithm", self._on_run_algorithm),
-            ("Action: Toggle Dark / Light Theme", self._on_toggle_theme),
-            ("Action: Save Session (.mwisession)", self._on_save_session),
             ("Action: Open Marker Table Dock", lambda: self.dock_inspector.show()),
             ("Action: Open Log & Task Dock", lambda: self.dock_console.show()),
         ])
-        CommandPaletteDialog(cmds, self).exec()
+        CommandPaletteDialog(self.action_registry, goto, self).exec()
+
+    def _on_show_shortcuts(self) -> None:
+        ShortcutsHelpDialog(self.action_registry, self).exec()
+
+    def _on_toggle_sidebar(self) -> None:
+        self.sidebar.setVisible(not self.sidebar.isVisible())
+
+    def _capability_flags(self) -> set[str]:
+        """Flags consumed by `ActionRegistry.refresh_enabled`: see `ActionSpec.needs`."""
+        flags: set[str] = set()
+        if self.tasks.active_count() == 0:
+            flags.add("idle")
+        ds = self.dataset
+        if ds is not None:
+            flags.add("dataset")
+            if getattr(ds, "time_signals", None) is not None:
+                flags.add("time_domain")
+            if getattr(ds, "antenna_positions", None) is not None:
+                flags.add("array")
+        if self.last_result is not None:
+            flags.add("result")
+        return flags
 
     def _on_show_welcome(self) -> None:
         WelcomeDialog(
