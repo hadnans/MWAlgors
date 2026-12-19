@@ -11,9 +11,9 @@ Card for each id: `docs/algo_cards/<id>.yaml`. Contract: `docs/algo_cards/CONTRA
 - [x] T2 cards use roles like `"NEW:detection"` → write `role="detection"`; `category="NEW:Detection & Decision"` → `category="Detection & Decision"`.
 
 ## 01 Time-domain beamformers (S)
-- [ ] pci_coherence_weighting → NEW `time_domain/pci_coherence.py` (reuse the delay helpers; leave cf_das untouched)
-- [ ] ds_dmas_cf → NEW `time_domain/ds_dmas_cf.py` (O(M) identity; leave dmas.py as the reference)
-- [ ] eibmv_rcb_auto → NEW `time_domain/eibmv_rcb.py` (read `time_domain/robust_capon.py` for the covariance/windowing code and copy only what you need)
+- [x] pci_coherence_weighting → NEW `time_domain/pci_coherence.py` (reuse the delay helpers; leave cf_das untouched)
+- [x] ds_dmas_cf → NEW `time_domain/ds_dmas_cf.py` (O(M) identity; leave dmas.py as the reference)
+- [x] eibmv_rcb_auto → NEW `time_domain/eibmv_rcb.py` (read `time_domain/robust_capon.py` for the covariance/windowing code and copy only what you need)
 
 ## 02 Lambda + regularized inverse (S/M)
 - [ ] tikhonov_auto_lambda_suite → PATCH `_core/regularization.py`: add `"upre"` to `LAMBDA_RULES` plus its branch in `choose_lambda` (needs noise_level). L-curve, GCV and discrepancy already exist. born_tikhonov/tsvd pick it up via `LAMBDA_RULES`.
