@@ -6,9 +6,11 @@ from __future__ import annotations
 from .actions import ActionRegistry, ActionSpec, CATEGORY_ORDER, DEFAULT_ACTIONS, workspace_goto_handlers
 from .activity_bar import ActivityBar
 from .command_bar import CommandBar
+from .home_page import HomePage
 from .inspector import PropertyInspector, ProvidesProperties
 from .layout_store import LayoutStore
 from .main_shell import LegacyStackView, Shell, WorkspaceTabsProxy, build_central_widget, build_shell
+from .stepper import StepState, WorkflowStepper, compute_steps
 from .workspace import PageSpec, WorkspaceSpec, WORKSPACES, all_pages, workspace_of_page
 
 __all__ = [
@@ -32,4 +34,8 @@ __all__ = [
     "all_pages",
     "workspace_of_page",
     "workspace_goto_handlers",
+    "HomePage",
+    "StepState",
+    "WorkflowStepper",
+    "compute_steps",
 ]

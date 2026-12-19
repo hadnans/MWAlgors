@@ -111,6 +111,8 @@ def build_shell(win: QWidget, workspaces: tuple[WorkspaceSpec, ...]) -> Shell:
                 if page.legacy_index >= 0:
                     pages_by_legacy_index[page.legacy_index] = panel
                     tab_location_by_legacy_index[page.legacy_index] = (ws.id, tab_index)
+        elif getattr(win, "home_page", None) is not None:
+            tabs.addTab(win.home_page, ws.title)
         else:
             placeholder = EmptyStateWidget(
                 title="Welcome to mwi_lab",

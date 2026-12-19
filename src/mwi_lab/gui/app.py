@@ -9,6 +9,7 @@ import sys
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import (
     QApplication,
+    QToolBar,
     QDockWidget,
     QFileDialog,
     QHBoxLayout,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 from mwi_lab import HAS_TORCH, HAS_XGBOOST, __version__
 from mwi_lab.algorithms.registry import RegisteredAlgorithm, build_algorithm_registry
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.core.validation import validate_dataset
 from mwi_lab.experiments.manager import ExperimentManager
 from mwi_lab.gui.dialogs import CommandPaletteDialog, ShortcutsHelpDialog, WelcomeDialog
 from mwi_lab.gui.shell import (
@@ -37,9 +39,12 @@ from mwi_lab.gui.shell import (
     CATEGORY_ORDER,
     CommandBar,
     DEFAULT_ACTIONS,
+    HomePage,
     LayoutStore,
     PropertyInspector,
+    WorkflowStepper,
     all_pages,
+    compute_steps,
     build_central_widget,
     build_shell,
     workspace_goto_handlers,
@@ -132,6 +137,7 @@ class MWILabMainWindow(
         self._algo_cache: dict[tuple[str, str, str, str], Any] = {}
         self._active_algo_task_id: Optional[int] = None
         self._active_opt_task_id: Optional[int] = None
+        self._validation_cache: tuple[int, str] = (-1, "")
 
         self._dataset_dependent_buttons: list[QPushButton] = []
         self._result_dependent_buttons: list[QPushButton] = []
@@ -145,6 +151,8 @@ class MWILabMainWindow(
         self._build_status_bar()
         self._install_shortcuts()
         self._restore_layout()
+        if self.dataset is None:
+            self.shell.activity_bar.workspace_requested.emit("home")
 
         self.algorithms_panel.populate_registry(self.registry)
         self.psf_panel.populate_registry(self.registry)
@@ -162,6 +170,16 @@ class MWILabMainWindow(
         self.tasks.task_finished.connect(lambda *_: self._refresh_task_table())
         self.tasks.task_finished.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
 
+        self.state.dataset_changed.connect(lambda *_: self._refresh_stepper())
+        self.state.result_changed.connect(lambda *_: self._refresh_stepper())
+        self.state.history_changed.connect(self._refresh_stepper)
+        self.tasks.task_finished.connect(lambda *_: self._refresh_stepper())
+        self.state.dataset_changed.connect(lambda *_: self.home_page.refresh_recent(self.state.recent_files))
+        self.shell.activity_bar.workspace_requested.connect(
+            lambda *_: self.home_page.refresh_recent(self.state.recent_files)
+        )
+        self._refresh_stepper()
+
         self._wire_cursor_status()
         _log.info("Main window initialised (%d panels)", self.tabs.count())
 
@@ -171,6 +189,16 @@ class MWILabMainWindow(
         era). `_build_shell` re-hosts them into workspace document tabs."""
         go_data = lambda: self.tabs.setCurrentIndex(0)
 
+        self.home_page = HomePage(
+            on_open_file=self._on_load_single_file,
+            on_open_folder=self._on_assemble_s2p_folder,
+            on_open_session=self._on_load_session,
+            on_demo_point=self._on_generate_point_scatterer,
+            on_demo_2d=self._on_generate_2d_phantom,
+            on_demo_tissue=self._on_generate_tissue_phantom,
+            on_open_recent=self._open_path,
+            on_show_step=self._goto_page,
+        )
         self.data_panel = DataPanel(
             on_gen_point=self._on_generate_point_scatterer,
             on_gen_2d=self._on_generate_2d_phantom,
@@ -307,6 +335,41 @@ class MWILabMainWindow(
         self.lbl_top_dataset = self.command_bar.lbl_dataset
         self.lbl_top_pipeline = self.command_bar.lbl_pipeline
         self.shell.activity_bar.workspace_requested.emit("data")
+
+        # Workflow stepper: second toolbar row under the command bar (View > Workflow Stepper).
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.stepper = WorkflowStepper()
+        self.stepper.step_requested.connect(self._goto_page)
+        self.stepper_toolbar = QToolBar("Workflow Stepper", self)
+        self.stepper_toolbar.setObjectName("WorkflowStepperToolbar")
+        self.stepper_toolbar.setMovable(False)
+        self.stepper_toolbar.addWidget(self.stepper)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.stepper_toolbar)
+        self._view_menu.addAction(self.stepper_toolbar.toggleViewAction())
+
+    def _goto_page(self, page_id: str) -> None:
+        """Jump to a page by its `PageSpec.id` (stepper chips, Home guide)."""
+        for page in all_pages():
+            if page.id == page_id:
+                self.tabs.setCurrentIndex(page.legacy_index)
+                return
+
+    def _validation_worst(self) -> str:
+        ds = self.state.dataset
+        if ds is None:
+            return ""
+        gen = self.state.generation
+        if self._validation_cache[0] != gen:
+            self._validation_cache = (gen, str(validate_dataset(ds).overall_status))
+        return self._validation_cache[1]
+
+    def _refresh_stepper(self) -> None:
+        ds = self.state.dataset
+        has_array = ds is not None and ds.antenna_positions is not None
+        steps = compute_steps(
+            self.state, has_array, len(self.experiment_mgr.records), self._validation_worst()
+        )
+        self.stepper.set_steps(steps)
 
     def _build_status_bar(self) -> None:
         sb = self.statusBar()

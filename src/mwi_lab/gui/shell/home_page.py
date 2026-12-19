@@ -1,0 +1,115 @@
+"""Home workspace page (Phase 6): Start / Recent / Guide cards in a 3-column grid.
+
+Every button calls an existing main-window handler passed in as a callback;
+the page itself holds no application logic.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Sequence
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QGridLayout, QLabel, QListWidget, QListWidgetItem, QWidget
+
+from mwi_lab.gui.shell.stepper import STEP_DEFS
+from mwi_lab.gui.widgets import make_card, make_page_header, make_primary_button, make_secondary_button
+
+
+def format_recent(path: str) -> str:
+    """`path` plus the file's modification date (or 'missing')."""
+    try:
+        stamp = datetime.fromtimestamp(Path(path).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        stamp = "missing"
+    return f"{path}   ({stamp})"
+
+
+class HomePage(QWidget):
+    """`#HomePage`: shown on startup while no dataset is loaded."""
+
+    def __init__(
+        self,
+        on_open_file: Callable[[], None],
+        on_open_folder: Callable[[], None],
+        on_open_session: Callable[[], None],
+        on_demo_point: Callable[[], None],
+        on_demo_2d: Callable[[], None],
+        on_demo_tissue: Callable[[], None],
+        on_open_recent: Callable[[str], None],
+        on_show_step: Callable[[str], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("HomePage")
+        self._on_open_recent = on_open_recent
+
+        grid = QGridLayout(self)
+        grid.setContentsMargins(16, 12, 16, 12)
+        grid.setSpacing(12)
+        grid.addWidget(
+            make_page_header("Welcome to mwi_lab", "Microwave imaging & sensing laboratory. Start here, then follow the stepper."),
+            0, 0, 1, 3,
+        )
+
+        # ---- Start ----
+        start, sl = make_card("Start")
+        self.btn_open_file = make_primary_button("Open file...", "Touchstone, CSV, NPZ, MAT or HDF5.", on_open_file)
+        self.btn_open_folder = make_secondary_button(
+            "Open folder of Touchstone...", "Assemble a multi-S2P folder.", on_open_folder
+        )
+        self.btn_open_session = make_secondary_button("Open session...", "Restore a .mwisession file.", on_open_session)
+        for b in (self.btn_open_file, self.btn_open_folder, self.btn_open_session):
+            sl.addWidget(b)
+        sl.addWidget(QLabel("Demo datasets"))
+        self.btn_demo_point = make_secondary_button("Point scatterer", "Synthetic point scatterer.", on_demo_point)
+        self.btn_demo_2d = make_secondary_button("2-D MoM phantom", "Synthetic 2-D MoM phantom.", on_demo_2d)
+        self.btn_demo_tissue = make_secondary_button("Tissue phantom", "Dispersive tissue phantom.", on_demo_tissue)
+        for b in (self.btn_demo_point, self.btn_demo_2d, self.btn_demo_tissue):
+            sl.addWidget(b)
+        sl.addStretch(1)
+        grid.addWidget(start, 1, 0)
+
+        # ---- Recent ----
+        recent, rl = make_card("Recent")
+        self.lst_recent = QListWidget()
+        self.lst_recent.setToolTip("Click to open.")
+        self.lst_recent.itemClicked.connect(self._on_recent_clicked)
+        self.lbl_no_recent = QLabel("No recent files yet.")
+        self.lbl_no_recent.setProperty("role", "muted")
+        rl.addWidget(self.lst_recent, 1)
+        rl.addWidget(self.lbl_no_recent)
+        grid.addWidget(recent, 1, 1)
+
+        # ---- Guide ----
+        guide, gl = make_card("Guide: 7 steps")
+        for _sid, title, page_id, desc in STEP_DEFS:
+            row_title = QLabel(f"<b>{title}</b>")
+            row_desc = QLabel(desc)
+            row_desc.setWordWrap(True)
+            row_desc.setProperty("role", "muted")
+            btn = make_secondary_button("Show me", f"Go to {title}.", lambda _=False, p=page_id: on_show_step(p))
+            gl.addWidget(row_title)
+            gl.addWidget(row_desc)
+            gl.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
+        gl.addStretch(1)
+        grid.addWidget(guide, 1, 2)
+
+        for col in range(3):
+            grid.setColumnStretch(col, 1)
+        grid.setRowStretch(1, 1)
+        self.refresh_recent([])
+
+    def refresh_recent(self, recent_files: Sequence[str]) -> None:
+        self.lst_recent.clear()
+        for p in recent_files:
+            item = QListWidgetItem(format_recent(p))
+            item.setData(Qt.ItemDataRole.UserRole, p)
+            self.lst_recent.addItem(item)
+        self.lbl_no_recent.setVisible(not recent_files)
+
+    def _on_recent_clicked(self, item: QListWidgetItem) -> None:
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path:
+            self._on_open_recent(str(path))
