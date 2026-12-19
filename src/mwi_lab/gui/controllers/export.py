@@ -1,0 +1,179 @@
+"""Dataset / image / bundle export, report builder, batch run and the pytest runner.
+
+Mixin for ``MWILabMainWindow``: ``self`` is the main window, so handlers use its panels,
+``self.state`` / ``self.dataset`` and ``self._run_async`` directly. Signal wiring stays in app.py.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+import subprocess
+import sys
+
+from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+from mwi_lab.export.writers import export_dataset, export_reconstruction_bundle, export_reconstruction_output
+from mwi_lab.io.loader import is_touchstone_path, load_dataset
+from mwi_lab.preprocessing.time_conversion import sparam_to_time
+
+from mwi_lab.gui.controllers._common import os_headless
+
+
+class ExportController:
+    """Dataset / image / bundle export, report builder, batch run and the pytest runner."""
+
+    # ---- Export, Report Builder, Batch-Run & Pytest Actions ----
+    def _on_export_dataset(self) -> None:
+        if self.dataset is None:
+            if not os_headless():
+                QMessageBox.information(self, "No Dataset", "Load or generate a dataset first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Dataset",
+            f"{self.dataset.name}.csv",
+            "CSV Signals (*.csv);;NumPy Archive (*.npz);;MATLAB (*.mat);;HDF5 (*.h5 *.hdf5)",
+        )
+        if not path:
+            return
+        try:
+            out = export_dataset(self.dataset, path)
+            self.export_panel.record_export_path(out, f"Exported dataset to:\n{out}")
+        except Exception as exc:  # noqa: BLE001
+            if not os_headless():
+                QMessageBox.critical(self, "Export Error", str(exc))
+
+    def _on_export_image(self) -> None:
+        if self.last_result is None:
+            if not os_headless():
+                QMessageBox.information(self, "Nothing to Export", "Run an algorithm or hybrid pipeline first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Reconstruction Image / Plot",
+            f"{self.last_result.algorithm_id}_image.png",
+            "PNG Image (*.png);;SVG Vector (*.svg);;PDF Document (*.pdf);;Interactive Plotly HTML (*.html);;Image Grid CSV (*.csv);;NumPy (*.npz);;MATLAB (*.mat);;HDF5 (*.h5)",
+        )
+        if not path:
+            return
+        try:
+            scale = self.export_panel.cb_export_scale.currentText()
+            dpi = int(self.export_panel.cb_export_dpi.currentText())
+            out = export_reconstruction_output(self.last_result, path, scale=scale, dpi=dpi)
+            self.export_panel.record_export_path(out, f"Exported reconstruction output ({scale}, {dpi} DPI) to:\n{out}")
+        except Exception as exc:  # noqa: BLE001
+            if not os_headless():
+                QMessageBox.critical(self, "Export Error", str(exc))
+
+    def _on_export_bundle(self) -> None:
+        if self.last_result is None or self.dataset is None:
+            if not os_headless():
+                QMessageBox.information(self, "Nothing to Export", "Run an algorithm first.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Select Export Directory")
+        if not folder:
+            return
+        out = export_reconstruction_bundle(self.last_result, self.last_metrics, self.dataset, folder)
+        # Also save current marker table into the bundle
+        df_m = self.marker_table.to_dataframe()
+        if not df_m.empty:
+            df_m.to_csv(Path(out) / "markers.csv", index=False)
+        self.export_panel.record_export_path(out, f"Exported complete experiment bundle to:\n{out}")
+
+    def _on_build_report(self) -> None:
+        if self.last_result is None or self.dataset is None:
+            if not os_headless():
+                QMessageBox.information(self, "Nothing to Report", "Run an algorithm first.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Select Report Output Directory")
+        if not folder:
+            return
+        out = export_reconstruction_bundle(self.last_result, self.last_metrics, self.dataset, folder)
+        df_m = self.marker_table.to_dataframe()
+        if not df_m.empty:
+            df_m.to_csv(Path(out) / "markers.csv", index=False)
+            md_p = Path(out) / "REPORT.md"
+            md_txt = md_p.read_text(encoding="utf-8")
+            cols = [str(c) for c in df_m.columns]
+            header = "| " + " | ".join(cols) + " |"
+            sep = "|" + "|".join("---" for _ in cols) + "|"
+            rows_md = [
+                "| " + " | ".join(str(v) for v in row) + " |"
+                for row in df_m.itertuples(index=False, name=None)
+            ]
+            md_txt += "\n\n## Curve Markers\n\n" + "\n".join([header, sep, *rows_md])
+            md_p.write_text(md_txt, encoding="utf-8")
+        # Generate consolidated PDF report figure
+        pdf_path = Path(out) / "REPORT.pdf"
+        export_reconstruction_output(
+            self.last_result,
+            pdf_path,
+            scale=self.export_panel.cb_export_scale.currentText(),
+            dpi=int(self.export_panel.cb_export_dpi.currentText()),
+        )
+        self.export_panel.record_export_path(out, f"Built REPORT.md + REPORT.pdf + bundle in:\n{out}")
+
+    def _on_batch_run_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder of Measurement Files for Batch Run")
+        if not folder:
+            return
+        in_dir = Path(folder)
+        files = sorted(
+            p for p in in_dir.iterdir()
+            if p.is_file() and (is_touchstone_path(p) or p.suffix.lower() in (".npz", ".mat", ".h5", ".hdf5"))
+        )
+        if not files:
+            if not os_headless():
+                QMessageBox.information(self, "No Files", "No Touchstone/NPZ/MAT/HDF5 files found in that folder.")
+            return
+        aid = self._selected_algo_id()
+        domain = self._current_domain()
+        ctx = dict(self.context_flags)
+
+        def _task() -> str:
+            import pandas as pd
+
+            rows: list[dict[str, Any]] = []
+            for p in files:
+                ds = load_dataset(p)
+                if ds.antenna_positions is None:
+                    from mwi_lab.geometry.arrays import make_circular_array
+
+                    ds.antenna_positions = make_circular_array(max(1, ds.n_channels), 0.08)
+                if self.registry[aid].manifest.requires_domain == "time" and ds.time_signals is None and ds.n_freq >= 2:
+                    ds = sparam_to_time(ds, mode="bandpass", pad_factor=8, keep_complex=True)
+                rec = self.experiment_mgr.run_and_record(ds, domain, aid, context=ctx)
+                rows.append({"file": p.name, "algorithm": aid, "runtime_s": rec.result.runtime_s, **rec.metrics})
+            out_csv = in_dir / f"batch_{aid}_summary.csv"
+            pd.DataFrame(rows).to_csv(out_csv, index=False)
+            return str(out_csv)
+
+        def _done(out_csv: str) -> None:
+            self.export_panel.record_export_path(out_csv, f"Batch run completed ({len(files)} files).\nSummary: {out_csv}")
+
+        self._run_async(
+            _task,
+            _done,
+            f"Batch-running {aid} over {len(files)} files...",
+            trigger_widgets=[self.export_panel.btn_batch],
+            guard_dataset=False,
+        )
+
+    def _on_run_pytest(self) -> None:
+        def _task() -> str:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "-v"],
+                capture_output=True,
+                text=True,
+                cwd=str(Path(__file__).resolve().parents[4]),  # gui/controllers/export.py -> project root
+            )
+            return f"Exit Code: {proc.returncode}\n\n{proc.stdout}\n{proc.stderr}"
+
+        self._run_async(
+            _task,
+            lambda txt: self.export_panel.txt_export_log.setPlainText(txt),
+            "Running pytest validation suite...",
+            trigger_widgets=[self.export_panel.btn_pytest],
+            guard_dataset=False,
+        )

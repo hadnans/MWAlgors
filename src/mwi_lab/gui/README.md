@@ -1,9 +1,10 @@
 # `gui/`: desktop app (PySide6 + pyqtgraph)
 
 ```
-app.py        MWILabMainWindow: sidebar pages, menus, docks, and event handlers that call the
-              library (no math here). Run dispatch per algorithm KIND is in _on_run_algorithm /
-              _run_non_image_algorithm.
+app.py        MWILabMainWindow: builds pages, menus, docks, status bar; theme, sessions, _run_async,
+              dataset state. Inherits its handlers from controllers/.
+controllers/  Handler mixins by task: data · preprocessing · algorithms (Run per KIND) · studies ·
+              export (see controllers/README.md).
 state.py      AppState: the current dataset, raw dataset, undo / redo, generation counter
               (stale background results are dropped).
 workers.py    TaskManager: QThreadPool jobs with cooperative cancel; use MWILabMainWindow._run_async.

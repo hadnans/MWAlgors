@@ -28,6 +28,10 @@
   - The marker table is grouped by plot and has no horizontal scroll.
 - Shortcuts F5 (run) and Ctrl+F (find algorithm). Qt `registerTimer` noise is filtered out of the log.
 
+**Controllers split**
+- `gui/app.py` went from 1,977 to about 740 lines. Its handlers now live in `gui/controllers/` (`data`, `preprocessing`, `algorithms`, `studies`, `export`) as mixins of `MWILabMainWindow`, with the same method names and signal wiring.
+- Fixed the pytest runner's project-root path after the move.
+
 **Fixes**
 - Wiener deconvolution results were labelled `born_tikhonov`.
 - `app.py` imported a non-existent `svd_clutter_removal`.
