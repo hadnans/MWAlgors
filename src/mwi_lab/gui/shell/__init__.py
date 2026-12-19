@@ -10,7 +10,9 @@ from .home_page import HomePage
 from .inspector import PropertyInspector, ProvidesProperties
 from .layout_store import LayoutStore
 from .main_shell import LegacyStackView, Shell, WorkspaceTabsProxy, build_central_widget, build_shell
+from .status_bar import SuiteStatusBar
 from .stepper import StepState, WorkflowStepper, compute_steps
+from .toasts import Toast
 from .workspace import PageSpec, WorkspaceSpec, WORKSPACES, all_pages, workspace_of_page
 
 __all__ = [
@@ -38,4 +40,6 @@ __all__ = [
     "StepState",
     "WorkflowStepper",
     "compute_steps",
+    "SuiteStatusBar",
+    "Toast",
 ]

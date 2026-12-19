@@ -433,6 +433,21 @@ def _qss_status(c: dict[str, str]) -> str:
         background-color: {c['accent']};
         border-radius: 3px;
     }}
+    QLabel[role="led"] {{
+        border-radius: 6px;
+        background-color: {c['success']};
+    }}
+    QLabel[role="led"][state="busy"] {{
+        background-color: {c['warning']};
+    }}
+    QLabel[role="led"][state="error"] {{
+        background-color: {c['error']};
+    }}
+    QFrame#Toast {{
+        background-color: {c['bg_card']};
+        border: 1px solid {c['accent']};
+        border-radius: 8px;
+    }}
     """
 
 

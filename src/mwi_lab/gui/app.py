@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Optional, Sequence
 import logging
 import sys
+import time
 
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import (
@@ -18,7 +19,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -42,6 +42,8 @@ from mwi_lab.gui.shell import (
     HomePage,
     LayoutStore,
     PropertyInspector,
+    SuiteStatusBar,
+    Toast,
     WorkflowStepper,
     all_pages,
     compute_steps,
@@ -166,6 +168,12 @@ class MWILabMainWindow(
         self.state.dataset_changed.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
         self.state.result_changed.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
         self.state.status_message.connect(self.lbl_status_msg.setText)
+        self.tasks.task_progress.connect(lambda _tid, pct, _msg: self.status_bar.set_progress(pct))
+        self.state.dataset_changed.connect(lambda *_: self._update_window_title())
+        for sig in (self.state.dataset_changed, self.state.result_changed):
+            sig.connect(lambda *_: self.setWindowModified(True))
+        self._update_window_title()
+        self.setWindowModified(False)
         self.tasks.task_started.connect(lambda *_: self._refresh_task_table())
         self.tasks.task_progress.connect(lambda *_: self._refresh_task_table())
         self.tasks.task_finished.connect(lambda *_: self._refresh_task_table())
@@ -373,43 +381,22 @@ class MWILabMainWindow(
         self.stepper.set_steps(steps)
 
     def _build_status_bar(self) -> None:
-        sb = self.statusBar()
-        self.lbl_status_msg = QLabel("Ready")
-        self.lbl_status_msg.setProperty("role", "muted")
+        self.status_bar = SuiteStatusBar(self)
+        self.setStatusBar(self.status_bar)
+        # Compatibility aliases (Section 3 / existing callers).
+        self.lbl_status_msg = self.status_bar.lbl_status_msg
+        self.lbl_sb_cursor = self.status_bar.lbl_sb_cursor
+        self.lbl_sb_dataset = self.status_bar.lbl_sb_dataset
+        self.lbl_sb_ports = self.status_bar.lbl_sb_ports
+        self.lbl_sb_freq = self.status_bar.lbl_sb_freq
+        self.lbl_sb_compute = self.status_bar.lbl_sb_compute
+        self.lbl_sb_ml = self.status_bar.lbl_sb_ml
+        self.progress_bar = self.status_bar.progress_bar
 
-        self.lbl_sb_cursor = QLabel("Cursor: -")
-        self.lbl_sb_cursor.setProperty("role", "status_pill")
-
-        self.lbl_sb_dataset = QLabel("Dataset: None")
-        self.lbl_sb_dataset.setProperty("role", "status_pill")
-
-        self.lbl_sb_ports = QLabel("Channels: - | Pts: -")
-        self.lbl_sb_ports.setProperty("role", "status_pill")
-
-        self.lbl_sb_freq = QLabel("Freq: -")
-        self.lbl_sb_freq.setProperty("role", "status_pill")
-
-        self.lbl_sb_compute = QLabel("Compute: CPU")
-        self.lbl_sb_compute.setProperty("role", "status_pill")
-
-        self.lbl_sb_ml = QLabel(
-            f"PyTorch: {'Yes' if HAS_TORCH else 'No'} | XGBoost: {'Yes' if HAS_XGBOOST else 'No'}"
-        )
-        self.lbl_sb_ml.setProperty("role", "status_pill")
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 0)
-        self.progress_bar.setVisible(False)
-        self.progress_bar.setFixedWidth(150)
-
-        sb.addWidget(self.lbl_status_msg, 1)
-        sb.addPermanentWidget(self.progress_bar)
-        sb.addPermanentWidget(self.lbl_sb_cursor)
-        sb.addPermanentWidget(self.lbl_sb_dataset)
-        sb.addPermanentWidget(self.lbl_sb_ports)
-        sb.addPermanentWidget(self.lbl_sb_freq)
-        sb.addPermanentWidget(self.lbl_sb_compute)
-        sb.addPermanentWidget(self.lbl_sb_ml)
+    def _update_window_title(self) -> None:
+        ds = self.state.dataset
+        name = ds.name if ds is not None else "no dataset"
+        self.setWindowTitle(f"mwi_lab \u2014 {name}[*]")
 
     def _build_docks(self) -> None:
         # Left Dock: Project Explorer (Phase 4)
@@ -484,8 +471,8 @@ class MWILabMainWindow(
         task_w = QWidget()
         task_l = QVBoxLayout(task_w)
         task_l.setContentsMargins(4, 4, 4, 4)
-        self.tbl_tasks = QTableWidget(0, 4)
-        self.tbl_tasks.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress"])
+        self.tbl_tasks = QTableWidget(0, 6)
+        self.tbl_tasks.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Duration", ""])
         self.tbl_tasks.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         btn_cancel_all = make_secondary_button("Cancel All Active Tasks", slot=self.tasks.cancel_all)
         task_l.addWidget(self.tbl_tasks)
@@ -600,6 +587,11 @@ class MWILabMainWindow(
             self.tbl_tasks.setItem(i, 1, QTableWidgetItem(r.label))
             self.tbl_tasks.setItem(i, 2, QTableWidgetItem(r.status))
             self.tbl_tasks.setItem(i, 3, QTableWidgetItem(f"{r.progress}%"))
+            dur = (r.finished_at or time.time()) - r.started_at
+            self.tbl_tasks.setItem(i, 4, QTableWidgetItem(f"{dur:.1f} s"))
+            btn = make_secondary_button("Cancel", "Cancel this task.", lambda _=False, t=r.task_id: self.tasks.cancel(t))
+            btn.setEnabled(r.status == "running")
+            self.tbl_tasks.setCellWidget(i, 5, btn)
 
     def _all_marker_plots(self) -> dict[str, MarkerPlotWidget]:
         return {
@@ -726,6 +718,7 @@ class MWILabMainWindow(
             return
         try:
             out = save_session(path, self.state, self._all_marker_plots())
+            self.setWindowModified(False)
             self.state.status_message.emit(f"Saved session to {out.name}")
         except Exception as exc:  # noqa: BLE001
             report_exception("Save Session Error", exc)
@@ -747,17 +740,35 @@ class MWILabMainWindow(
     ) -> int:
         """Run ``fn`` in the pool; ``on_done`` / error handling run on the GUI thread."""
         self.progress_bar.setVisible(True)
+        self.status_bar.set_progress(0)
+        self.status_bar.set_state("busy")
         self.lbl_status_msg.setText(label)
+        t0 = time.time()
+
+        def _idle() -> bool:
+            busy = self.tasks.active_count() > 0
+            self.progress_bar.setVisible(busy)
+            if not busy:
+                self.status_bar.set_progress(0)
+            return not busy
 
         def _ok(res: Any) -> None:
-            self.progress_bar.setVisible(self.tasks.active_count() > 0)
+            if _idle():
+                self.status_bar.set_state("ready")
             self.lbl_status_msg.setText("Ready")
             on_done(res)
+            elapsed = time.time() - t0
+            if elapsed > 2.0 and not self.isHidden():
+                Toast.show_toast(
+                    self, f"{label.rstrip('. ')} finished in {elapsed:.1f} s", "Show log", self.dock_console.show
+                )
 
         def _err(msg: str) -> None:
-            self.progress_bar.setVisible(self.tasks.active_count() > 0)
-            self.lbl_status_msg.setText("Cancelled" if "Cancelled" in msg else "Error")
-            if "Cancelled" not in msg:
+            _idle()
+            cancelled = "Cancelled" in msg
+            self.status_bar.set_state("ready" if cancelled and not self.tasks.active_count() else "error")
+            self.lbl_status_msg.setText("Cancelled" if cancelled else "Error")
+            if not cancelled:
                 self._show_error("Execution Error", msg)
 
         return self.tasks.submit(
