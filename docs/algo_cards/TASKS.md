@@ -21,10 +21,10 @@ Card for each id: `docs/algo_cards/<id>.yaml`. Contract: `docs/algo_cards/CONTRA
 - [x] cs_freq_subsample_l1 → NEW `regularized_inverse/cs_freq_l1.py`
 
 ## 03 Preprocess / post / detection (S)
-- [ ] skin_artifact_removal_har → NEW `preprocessing/har_skin_removal.py` (KIND transform)
-- [ ] richardson_lucy_clean → NEW `postprocessing/richardson_lucy_clean.py`
-- [ ] cfar_2d_ca_os → NEW `detection/cfar_2d.py` (expose a pure fn `cfar_mask(img2d, variant, p_fa, guard, ref, k_frac)` for reuse)
-- [ ] clutter_adaptive_np_threshold → NEW `detection/np_threshold.py`
+- [x] skin_artifact_removal_har → NEW `preprocessing/har_skin_removal.py` (KIND transform)
+- [x] richardson_lucy_clean → NEW `postprocessing/richardson_lucy_clean.py`
+- [x] cfar_2d_ca_os → NEW `detection/cfar_2d.py` (expose a pure fn `cfar_mask(img2d, variant, p_fa, guard, ref, k_frac)` for reuse)
+- [x] clutter_adaptive_np_threshold → NEW `detection/np_threshold.py`
 
 ## 04 Data quality + calibration (S/M)
 - [ ] sparam_physicality_audit → NEW `quality/sparam_audit.py` (KIND analysis, returns a dict)
