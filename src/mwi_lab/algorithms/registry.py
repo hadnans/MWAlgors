@@ -32,6 +32,11 @@ PLUGIN_PACKAGES: list[str] = [
     "postprocessing",
     "features",
     "learned",
+    "detection",
+    "uncertainty",
+    "temporal",
+    "design",
+    "quality",
 ]
 
 #: Entry-function name per KIND.

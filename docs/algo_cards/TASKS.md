@@ -6,9 +6,9 @@ Card for each id: `docs/algo_cards/<id>.yaml`. Contract: `docs/algo_cards/CONTRA
 `X*` = extra patches to existing algorithms that the report's audit table (section 1.1) asked for but gave no card. Their spec is the line itself.
 
 ## 00 Taxonomy (do first, no cards)
-- [ ] T0 `_core/spec.py`: add LANES `multistatic_K_pair`, `multistatic_K_stack`, `array_geometry_spec`; ROLES `detection` (order 5), `data_quality` (1), `experiment_design` (0); OUTPUT_KINDS `detection_report`, `uncertainty_map`, `quality_report`. Use a short label, a hex colour and a one-line description, matching the existing style.
-- [ ] T1 create packages `detection/ uncertainty/ temporal/ design/ quality/`, each with an `__init__.py` holding a one-line docstring, and append them to `registry.PLUGIN_PACKAGES`.
-- [ ] T2 cards use roles like `"NEW:detection"` → write `role="detection"`; `category="NEW:Detection & Decision"` → `category="Detection & Decision"`.
+- [x] T0 `_core/spec.py`: add LANES `multistatic_K_pair`, `multistatic_K_stack`, `array_geometry_spec`; ROLES `detection` (order 5), `data_quality` (1), `experiment_design` (0); OUTPUT_KINDS `detection_report`, `uncertainty_map`, `quality_report`. Use a short label, a hex colour and a one-line description, matching the existing style.
+- [x] T1 create packages `detection/ uncertainty/ temporal/ design/ quality/`, each with an `__init__.py` holding a one-line docstring, and append them to `registry.PLUGIN_PACKAGES`.
+- [x] T2 cards use roles like `"NEW:detection"` → write `role="detection"`; `category="NEW:Detection & Decision"` → `category="Detection & Decision"`.
 
 ## 01 Time-domain beamformers (S)
 - [ ] pci_coherence_weighting → NEW `time_domain/pci_coherence.py` (reuse the delay helpers; leave cf_das untouched)

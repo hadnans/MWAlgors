@@ -98,6 +98,9 @@ LANES: dict[str, tuple[str, str, str]] = {
     "time_traces": ("Time traces s(t)", "#3B82F6", "Real/complex time-domain echoes per channel (after IFFT)."),
     "freq_complex": ("Complex spectrum S(f)", "#8B5CF6", "Calibrated complex S-parameters vs frequency."),
     "multistatic_K": ("Multistatic matrix K(f)", "#14B8A6", "Full Tx x Rx complex matrix per frequency."),
+    "multistatic_K_pair": ("Multistatic K, per Tx-Rx pair", "#0D9488", "Tx x Rx matrix K(f) processed pair by pair."),
+    "multistatic_K_stack": ("Multistatic K, stacked snapshots", "#0EA5E9", "Stack of K(f) snapshots over time or realisations."),
+    "array_geometry_spec": ("Array geometry spec", "#84CC16", "Antenna layout / array parameters, not measured data."),
     "image": ("Reconstructed image", "#F59E0B", "A 2D/3D map produced by another algorithm."),
     "features": ("Feature matrix", "#EC4899", "Samples x features (signals, images or statistics)."),
     "any": ("Learned / any input", "#94A3B8", "Trained models; input depends on the network."),
@@ -105,12 +108,15 @@ LANES: dict[str, tuple[str, str, str]] = {
 
 #: What the algorithm does in the processing chain. (label, workflow stage index, description)
 ROLES: dict[str, tuple[str, int, str]] = {
+    "experiment_design": ("Experiment design", 0, "Plan array, frequencies and sampling before measuring."),
+    "data_quality": ("Data quality", 1, "Check data health, SNR and consistency before imaging."),
     "calibration": ("Calibration & metrology", 1, "Remove system errors so the forward model is right."),
     "preprocessing": ("Preprocessing", 2, "Gate, denoise, subtract background, compress pulses."),
     "reconstruction": ("Imaging (qualitative)", 3, "Where are the scatterers? Energy / focus maps."),
     "regularized_inverse": ("Regularized inverse", 4, "Linearized inverse with an explicit regularizer (lambda)."),
     "nonlinear_inverse": ("Nonlinear inverse (quantitative)", 4, "Recover permittivity / contrast numbers."),
     "postprocessing": ("Post-processing", 5, "Deconvolve, threshold or clean an image."),
+    "detection": ("Detection & decision", 5, "Decide whether and where a target exists (CFAR, tests)."),
     "feature_extraction": ("Feature extraction", 6, "Describe data for classification instead of imaging."),
     "learned": ("Learned (ML / DL)", 6, "Neural or statistical models; need training data."),
 }
@@ -132,6 +138,9 @@ OUTPUT_KINDS: dict[str, str] = {
     "processed_signal": "Processed dataset (signals)",
     "features": "Feature arrays / analysis curves",
     "mask": "Binary / labelled mask",
+    "detection_report": "Detection decisions / statistics",
+    "uncertainty_map": "Per-pixel uncertainty / confidence map",
+    "quality_report": "Data-quality metrics report",
 }
 
 REGULARIZERS: dict[str, str] = {
