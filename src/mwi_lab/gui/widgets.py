@@ -11,10 +11,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QListWidget,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -210,21 +208,3 @@ class EmptyStateWidget(QWidget):
             lay.addLayout(row)
 
         lay.addStretch(1)
-
-
-class SidebarTabsProxy:
-    """Lightweight compatibility adapter mirroring QTabWidget API over QListWidget + QStackedWidget."""
-
-    def __init__(self, sidebar: QListWidget, stack: QStackedWidget) -> None:
-        self._sidebar = sidebar
-        self._stack = stack
-
-    def count(self) -> int:
-        return self._stack.count()
-
-    def currentIndex(self) -> int:
-        return self._stack.currentIndex()
-
-    def setCurrentIndex(self, index: int) -> None:
-        self._sidebar.setCurrentRow(index)
-        self._stack.setCurrentIndex(index)

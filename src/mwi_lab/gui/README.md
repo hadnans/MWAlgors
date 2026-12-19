@@ -15,8 +15,36 @@ widgets.py    Small builders: make_card, make_page_header, buttons, constrain_in
 dialogs.py    Calibration dialog, command palette (Ctrl+K), welcome tour, shortcuts help.
 errors.py     Global exception hook, Qt message routing (timer noise filtered), crash log.
 session.py    Save / restore .mwisession (dataset, markers, results).
-panels/       One file per sidebar page (see panels/README.md).
+panels/       One file per page (see panels/README.md).
+shell/        Activity bar, workspaces (`PageSpec` / `WorkspaceSpec`), `ActionRegistry` (`ActionSpec`),
+              command bar, workflow stepper, Home page, properties inspector, status bar, toasts, layout store.
+project/      Project explorer, History and Problems views.
 ```
+
+## Layout
+
+Activity bar (left) selects a workspace; each workspace holds document tabs (pages). Docks: Project
+(left), Properties & Markers (right), Console / Tasks / Problems / History (bottom). A command bar and the
+workflow stepper sit on top; the status bar shows progress, task state and cursor readout.
+
+Workspaces: Home · Data · Signal · Imaging · Studies · ML Lab · Report (Ctrl+1 to Ctrl+7).
+`win.tabs` / `win.stack` keep the flat 15-page index for compatibility.
+
+## Recipes
+
+**Add a page**
+1. Write `panels/<name>_panel.py` (a `QWidget`; optional `properties_widget()`; `dataset_buttons` /
+   `result_buttons` lists if needed).
+2. Construct it in `MWILabMainWindow._build_panels()` as `self.<name>_panel`.
+3. Add a `PageSpec(id="<workspace>.<name>", title=..., icon=..., attr="<name>_panel", legacy_index=-1)`
+   to the right `WorkspaceSpec` in `shell/workspace.py`.
+
+**Add a command**: write the handler on the matching controller, then add an `ActionSpec` to
+`DEFAULT_ACTIONS` in `shell/actions.py`. Menu, palette, shortcut help and (with `toolbar=True`) the
+command bar update themselves.
+
+**Add a colour or style**: add a token to every palette in `theme/tokens.py`, then a selector in
+`theme/qss.py`. Never call `setStyleSheet` with literal colours elsewhere.
 
 ## Conventions
 

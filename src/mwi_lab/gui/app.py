@@ -152,7 +152,6 @@ class MWILabMainWindow(
         self._build_command_bar()
         self._build_docks()
         self._build_status_bar()
-        self._install_shortcuts()
         self._restore_layout()
         if self.dataset is None:
             self.shell.activity_bar.workspace_requested.emit("home")
@@ -614,9 +613,6 @@ class MWILabMainWindow(
     def _wire_cursor_status(self) -> None:
         for plt in self._all_marker_plots().values():
             plt.cursor_readout.connect(lambda txt: self.lbl_sb_cursor.setText(f"Cursor: {txt}"))
-
-    def _install_shortcuts(self) -> None:
-        pass  # Menu QActions already bind Ctrl+K, Ctrl+O, Ctrl+S, Ctrl+Z, Ctrl+Y, Ctrl+T
 
     def _jump_to_panel_name(self, name: str) -> None:
         mapping = {
