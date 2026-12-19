@@ -1,0 +1,1426 @@
+"""Marker-enabled 1D and 2D plotting shared across the entire mwi_lab GUI.
+
+Provides:
+- ``decimate_minmax``: min/max envelope decimation keeping peaks/notches intact for >1e6 curves.
+- ``MarkerPlotWidget``: PyQtGraph PlotWidget with crosshair readout (C), up to 10 draggable
+  persistent markers (M / double-click) with coloured sample dots, arrow-key nudging,
+  delta markers (dx, dy, slope, 1/dx time or 0.5*v*dt distance), peak/min/-3dB/Q/first-arrival
+  auto-markers, shaded region selection (mean/max/RMS + Use as Gate/Crop), cross-plot linking,
+  zoom/pan axis locks, and session serialization.
+- ``MarkerTableWidget``: sortable table mirror of one or more ``MarkerPlotWidget`` instances
+  with clipboard copy and CSV export.
+- ``ImageMarkerWidget``: 2D reconstruction viewer with draggable target point marker, live X/Y
+  line profile cuts, adjustable dB floor / colormap, and ground-truth vs detected peak markers.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+import numpy as np
+import pandas as pd
+import pyqtgraph as pg
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QAction, QCursor, QKeyEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QBoxLayout,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+from scipy.signal import find_peaks
+
+from mwi_lab import C0
+
+MARKER_COLORS = ["#f5c542", "#ff6b9a", "#4dd4ac", "#9c8cff", "#ff9f43", "#56ccf2", "#a3e635", "#f472b6", "#38bdf8", "#fb7185"]
+# Colour-blind-safe Okabe-Ito / Tol inspired palette
+CURVE_COLORS = ["#38BDF8", "#E69F00", "#009E73", "#CC79A7", "#F0E442", "#0072B2", "#D55E00", "#94A3B8"]
+MAX_MARKERS = 10
+
+
+def decimate_minmax(x: np.ndarray, y: np.ndarray, max_points: int = 4000) -> tuple[np.ndarray, np.ndarray]:
+    """Filter non-finite values and min/max decimate large curves so rendering stays <5 ms."""
+    x_arr = np.asarray(x, dtype=np.float64).ravel()
+    y_arr = np.asarray(y, dtype=np.float64).ravel()
+    n = min(x_arr.size, y_arr.size)
+    if n == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+    x_arr = x_arr[:n]
+    y_arr = y_arr[:n]
+    finite = np.isfinite(x_arr) & np.isfinite(y_arr)
+    if not np.all(finite):
+        x_arr = x_arr[finite]
+        y_arr = y_arr[finite]
+    n = x_arr.size
+    if n <= max_points or max_points < 4:
+        return x_arr, y_arr
+
+    n_buckets = max(2, max_points // 2)
+    edges = np.linspace(0, n, n_buckets + 1, dtype=np.int64)
+    out_x = np.empty(n_buckets * 2, dtype=np.float64)
+    out_y = np.empty(n_buckets * 2, dtype=np.float64)
+    k = 0
+    for i in range(n_buckets):
+        a, b = int(edges[i]), int(edges[i + 1])
+        if b <= a:
+            continue
+        seg_y = y_arr[a:b]
+        i_min = a + int(np.argmin(seg_y))
+        i_max = a + int(np.argmax(seg_y))
+        if i_min <= i_max:
+            out_x[k], out_y[k] = x_arr[i_min], y_arr[i_min]
+            out_x[k + 1], out_y[k + 1] = x_arr[i_max], y_arr[i_max]
+        else:
+            out_x[k], out_y[k] = x_arr[i_max], y_arr[i_max]
+            out_x[k + 1], out_y[k + 1] = x_arr[i_min], y_arr[i_min]
+        k += 2
+    return out_x[:k], out_y[:k]
+
+
+def _unit_scale_to_si(unit: str) -> tuple[str, float]:
+    """Return ('freq'|'time'|'dist'|'other', multiplier_to_SI)."""
+    u = unit.strip().lower()
+    if u == "hz":
+        return "freq", 1.0
+    if u == "khz":
+        return "freq", 1e3
+    if u == "mhz":
+        return "freq", 1e6
+    if u == "ghz":
+        return "freq", 1e9
+    if u == "s":
+        return "time", 1.0
+    if u == "ms":
+        return "time", 1e-3
+    if u == "us":
+        return "time", 1e-6
+    if u == "ns":
+        return "time", 1e-9
+    if u == "ps":
+        return "time", 1e-12
+    if u == "m":
+        return "dist", 1.0
+    if u == "mm":
+        return "dist", 1e-3
+    return "other", 1.0
+
+
+@dataclass
+class _Curve:
+    name: str
+    x: np.ndarray
+    y: np.ndarray
+    item: pg.PlotDataItem
+    color: str
+    width: float = 1.8
+    visible: bool = True
+
+
+class Marker:
+    """One vertical cursor with a coloured sample dot and text readout."""
+
+    def __init__(self, owner: "MarkerPlotWidget", marker_id: int, x_pos: float, color: str) -> None:
+        self.owner = owner
+        self.marker_id = marker_id
+        self.color = color
+        self.line = pg.InfiniteLine(
+            pos=x_pos,
+            angle=90,
+            movable=True,
+            pen=pg.mkPen(color, width=1.6, style=Qt.PenStyle.DashLine),
+        )
+        self.dot = pg.ScatterPlotItem(
+            size=9,
+            brush=pg.mkBrush(color),
+            pen=pg.mkPen("#FFFFFF", width=1.2),
+        )
+        self.label = pg.TextItem(anchor=(0, 0), color=color, fill=pg.mkBrush(17, 22, 29, 185))
+        self.line.sigPositionChanged.connect(self._moved)
+        self.line.sigPositionChangeFinished.connect(self._move_finished)
+
+    def _moved(self) -> None:
+        self.owner._on_marker_moved(self)
+
+    def _move_finished(self) -> None:
+        if self.owner.snap_to_samples:
+            self.owner._snap_marker(self)
+
+    def set_color(self, color: str) -> None:
+        self.color = color
+        self.line.setPen(pg.mkPen(color, width=1.6, style=Qt.PenStyle.DashLine))
+        self.dot.setBrush(pg.mkBrush(color))
+        self.label.setColor(color)
+        self.owner._update_label(self)
+        self.owner.markers_changed.emit()
+
+    @property
+    def x(self) -> float:
+        """Marker position in data units (handles a logarithmic x-axis)."""
+        v = float(self.line.value())
+        return float(10.0 ** v) if self.owner.log_x else v
+
+
+class _DetachedPlaceholder(QFrame):
+    """Lightweight placeholder left in the original layout slot while a plot is popped out."""
+
+    def __init__(self, title: str, on_dock: Callable[[], None], on_focus: Callable[[], None], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("DetachedPlaceholder")
+        self.setMinimumSize(180, 120)
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.setSpacing(8)
+        lbl = QLabel(f"'{title}' is open in a floating window")
+        lbl.setProperty("role", "muted")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        btn_focus = QPushButton("Bring to Front")
+        btn_focus.clicked.connect(on_focus)
+        btn_dock = QPushButton("Dock Back Here")
+        btn_dock.setProperty("variant", "primary")
+        btn_dock.clicked.connect(on_dock)
+        row.addStretch(1)
+        row.addWidget(btn_focus)
+        row.addWidget(btn_dock)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+
+class FloatingPlotWindow(QMainWindow):
+    """Independent top-level window hosting a popped-out plot (supports multi-monitor drag & F11 fullscreen)."""
+
+    def __init__(
+        self,
+        title: str,
+        on_dock_back: Callable[[], None],
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self._on_dock_back = on_dock_back
+        self._docking = False
+        self.setWindowTitle(f"mwi_lab — {title}")
+        self.resize(1100, 720)
+
+        tb = QToolBar("Plot Window Controls", self)
+        tb.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+
+        lbl_t = QLabel(f"  {title}  ")
+        lbl_t.setProperty("role", "status_pill")
+        tb.addWidget(lbl_t)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred)
+        tb.addWidget(spacer)
+
+        self.btn_ontop = QPushButton("Stay on Top")
+        self.btn_ontop.setCheckable(True)
+        self.btn_ontop.toggled.connect(self._toggle_on_top)
+        tb.addWidget(self.btn_ontop)
+
+        self.btn_fs = QPushButton("Fullscreen (F11)")
+        self.btn_fs.setCheckable(True)
+        self.btn_fs.clicked.connect(self.toggle_fullscreen)
+        tb.addWidget(self.btn_fs)
+
+        self.btn_dock = QPushButton("Dock Back")
+        self.btn_dock.setProperty("variant", "primary")
+        self.btn_dock.clicked.connect(self.close)
+        tb.addWidget(self.btn_dock)
+
+    def _toggle_on_top(self, on: bool) -> None:
+        was_fs = self.isFullScreen()
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(on))
+        if was_fs:
+            self.showFullScreen()
+        else:
+            self.show()
+
+    def toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+            self.btn_fs.setChecked(False)
+        else:
+            self.showFullScreen()
+            self.btn_fs.setChecked(True)
+
+    def keyPressEvent(self, ev: QKeyEvent) -> None:  # noqa: N802
+        if ev.key() == Qt.Key.Key_F11:
+            self.toggle_fullscreen()
+            ev.accept()
+            return
+        if ev.key() == Qt.Key.Key_Escape:
+            if self.isFullScreen():
+                self.showNormal()
+                self.btn_fs.setChecked(False)
+            else:
+                self.close()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def closeEvent(self, ev: Any) -> None:  # noqa: N802
+        if not self._docking:
+            self._docking = True
+            self._on_dock_back()
+        super().closeEvent(ev)
+
+
+class _DragDetachButton(QToolButton):
+    """Corner Pop-Out button that also supports dragging directly out of the GUI window."""
+
+    def __init__(self, on_click: Callable[[], None], on_drag_out: Callable[[QPoint], None], parent: QWidget) -> None:
+        super().__init__(parent)
+        self._on_click = on_click
+        self._on_drag_out = on_drag_out
+        self._press_pos: Optional[QPoint] = None
+        self._dragged = False
+
+    def mousePressEvent(self, ev: Any) -> None:  # noqa: N802
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = ev.globalPosition().toPoint()
+            self._dragged = False
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev: Any) -> None:  # noqa: N802
+        if self._press_pos is not None and not self._dragged:
+            cur = ev.globalPosition().toPoint()
+            if (cur - self._press_pos).manhattanLength() >= 22:
+                self._dragged = True
+                self._press_pos = None
+                self._on_drag_out(cur)
+                return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev: Any) -> None:  # noqa: N802
+        was_dragged = self._dragged
+        self._press_pos = None
+        self._dragged = False
+        super().mouseReleaseEvent(ev)
+        if not was_dragged and ev.button() == Qt.MouseButton.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self._on_click()
+
+
+class PlotDetachController:
+    """Manages popping any plot widget out into a FloatingPlotWindow (drag/click/F11) and docking it back."""
+
+    def __init__(self, target: QWidget, title: str = "Plot", corner_buttons: bool = True) -> None:
+        self.target = target
+        self.title = title
+        self._floating: Optional[FloatingPlotWindow] = None
+        self._placeholder: Optional[_DetachedPlaceholder] = None
+        self._slot_info: Optional[tuple[Any, ...]] = None
+        self._btn_pop: Optional[_DragDetachButton] = None
+        self._btn_fs: Optional[QToolButton] = None
+
+        if corner_buttons:
+            self._install_corner_buttons()
+
+    def _install_corner_buttons(self) -> None:
+        self._btn_pop = _DragDetachButton(self.toggle_detach, self._pop_at_cursor, self.target)
+        self._btn_pop.setObjectName("PlotCornerBtn")
+        self._btn_pop.setText("↗")
+        self._btn_pop.setToolTip("Pop out plot (or drag out onto another monitor)")
+        self._btn_pop.setCursor(Qt.CursorShape.SizeAllCursor)
+        self._btn_pop.setFixedSize(26, 22)
+
+        self._btn_fs = QToolButton(self.target)
+        self._btn_fs.setObjectName("PlotCornerBtn")
+        self._btn_fs.setText("⛶")
+        self._btn_fs.setToolTip("Fullscreen plot (F11)")
+        self._btn_fs.setFixedSize(26, 22)
+        self._btn_fs.clicked.connect(self.toggle_fullscreen)
+
+        self._btn_pop.raise_()
+        self._btn_fs.raise_()
+        self.position_corner_buttons()
+
+    def position_corner_buttons(self) -> None:
+        if self._btn_pop is None or self._btn_fs is None:
+            return
+        w = self.target.width()
+        if w < 80:
+            return
+        self._btn_fs.move(w - 32, 6)
+        self._btn_pop.move(w - 62, 6)
+        self._btn_fs.raise_()
+        self._btn_pop.raise_()
+
+    def is_detached(self) -> bool:
+        return self._floating is not None
+
+    def _pop_at_cursor(self, global_pos: QPoint) -> None:
+        if not self.is_detached():
+            self.pop_out()
+        if self._floating is not None:
+            self._floating.move(global_pos.x() - self._floating.width() // 2, max(0, global_pos.y() - 20))
+            wh = self._floating.windowHandle()
+            if wh is not None:
+                try:
+                    wh.startSystemMove()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def pop_out(self, fullscreen: bool = False) -> None:
+        if self._floating is not None:
+            if fullscreen:
+                self._floating.toggle_fullscreen()
+            else:
+                self._floating.raise_()
+                self._floating.activateWindow()
+            return
+
+        parent_w = self.target.parentWidget()
+        if parent_w is None:
+            return
+        main_win = self.target.window()
+        ph = _DetachedPlaceholder(
+            self.title,
+            on_dock=self.dock_back,
+            on_focus=lambda: (self._floating.raise_(), self._floating.activateWindow()) if self._floating else None,
+            parent=parent_w,
+        )
+
+        if isinstance(parent_w, QSplitter):
+            idx = parent_w.indexOf(self.target)
+            sizes = parent_w.sizes()
+            self._slot_info = ("splitter", parent_w, idx, sizes)
+            parent_w.replaceWidget(idx, ph)
+            parent_w.setSizes(sizes)
+        else:
+            lay = parent_w.layout()
+            if isinstance(lay, QGridLayout):
+                idx = lay.indexOf(self.target)
+                if idx < 0:
+                    return
+                r, c, rs, cs = lay.getItemPosition(idx)
+                self._slot_info = ("grid", lay, r, c, rs, cs)
+                lay.removeWidget(self.target)
+                lay.addWidget(ph, r, c, rs, cs)
+            elif isinstance(lay, QBoxLayout):
+                idx = lay.indexOf(self.target)
+                if idx < 0:
+                    return
+                stretch = lay.stretch(idx)
+                self._slot_info = ("box", lay, idx, stretch)
+                lay.removeWidget(self.target)
+                lay.insertWidget(idx, ph, stretch)
+            else:
+                return
+
+        self._placeholder = ph
+        win = FloatingPlotWindow(self.title, on_dock_back=self.dock_back, parent=main_win)
+        win.setCentralWidget(self.target)
+        self.target.show()
+        self._floating = win
+        if self._btn_pop is not None:
+            self._btn_pop.setText("↙")
+            self._btn_pop.setToolTip("Dock plot back into main workspace")
+
+        if fullscreen:
+            win.showFullScreen()
+            win.btn_fs.setChecked(True)
+        else:
+            win.show()
+
+    def dock_back(self) -> None:
+        win = self._floating
+        ph = self._placeholder
+        slot = self._slot_info
+        self._floating = None
+        self._placeholder = None
+        self._slot_info = None
+
+        if win is not None:
+            win._docking = True
+            win.takeCentralWidget()
+        if ph is not None and slot is not None:
+            kind = slot[0]
+            if kind == "splitter":
+                _, sp, _idx, sizes = slot
+                cur_idx = sp.indexOf(ph)
+                if cur_idx >= 0:
+                    sp.replaceWidget(cur_idx, self.target)
+                    sp.setSizes(sizes)
+            elif kind == "grid":
+                _, lay, r, c, rs, cs = slot
+                lay.removeWidget(ph)
+                lay.addWidget(self.target, r, c, rs, cs)
+            elif kind == "box":
+                _, lay, _idx, stretch = slot
+                cur_idx = lay.indexOf(ph)
+                lay.removeWidget(ph)
+                lay.insertWidget(max(0, cur_idx), self.target, stretch)
+            ph.deleteLater()
+        self.target.show()
+        if self._btn_pop is not None:
+            self._btn_pop.setText("↗")
+            self._btn_pop.setToolTip("Pop out plot (or drag out onto another monitor)")
+        if win is not None:
+            win.close()
+            win.deleteLater()
+
+    def toggle_detach(self) -> None:
+        if self.is_detached():
+            self.dock_back()
+        else:
+            self.pop_out(fullscreen=False)
+
+    def toggle_fullscreen(self) -> None:
+        if self._floating is not None:
+            self._floating.toggle_fullscreen()
+        else:
+            self.pop_out(fullscreen=True)
+
+
+def make_plot_detachable(widget: QWidget, title: str = "Plot") -> PlotDetachController:
+    """Attach Pop-Out + Drag-Out + Fullscreen (F11) controls to any QWidget plot."""
+    ctrl = PlotDetachController(widget, title=title, corner_buttons=True)
+    orig_resize = widget.resizeEvent
+
+    def _wrapped_resize(ev: Any) -> None:
+        orig_resize(ev)
+        ctrl.position_corner_buttons()
+
+    widget.resizeEvent = _wrapped_resize  # type: ignore[method-assign]
+    widget._detach_ctrl = ctrl  # type: ignore[attr-defined]
+    return ctrl
+
+
+class MarkerPlotWidget(pg.PlotWidget):
+    """Reusable PlotWidget with crosshair, persistent & auto markers, region selection, and linking."""
+
+    markers_changed = Signal()
+    cursor_readout = Signal(str)
+    region_changed = Signal(float, float, dict)
+    region_action_requested = Signal(str, float, float)  # ("gate"|"crop", x0, x1)
+
+    def __init__(
+        self,
+        parent: Any = None,
+        title: str = "",
+        x_label: str = "",
+        y_label: str = "",
+        x_unit: str = "",
+        y_unit: str = "",
+    ) -> None:
+        super().__init__(parent=parent)
+        self.x_unit, self.y_unit = x_unit, y_unit
+        self.velocity_m_s: float = C0
+        self.snap_to_samples: bool = True
+        self.crosshair_enabled: bool = True
+        self.selected_marker_id: Optional[int] = None
+        self.delta_ref_id: Optional[int] = None
+        self.log_x: bool = False
+        self.max_label_curves: int = 3
+        self._line_width_scale: float = 1.0
+        self._updating_sync: bool = False
+        self._linked_plots: list[tuple["MarkerPlotWidget", Callable[[float], float]]] = []
+
+        if title:
+            self.setTitle(title)
+        if x_label:
+            self.setLabel("bottom", x_label, units=x_unit or None)
+        if y_label:
+            self.setLabel("left", y_label, units=y_unit or None)
+        self.showGrid(x=True, y=True, alpha=0.25)
+        self.legend = self.addLegend(offset=(-10, 10), labelTextColor=pg.getConfigOption("foreground"))
+
+        self._curves: dict[str, _Curve] = {}
+        self.markers: list[Marker] = []
+        self._next_id = 1
+
+        # Crosshair lines + compact readout chip
+        self._ch_v = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen("#94A3B8", width=1.0, style=Qt.PenStyle.DotLine))
+        self._ch_h = pg.InfiniteLine(angle=0, movable=False, pen=pg.mkPen("#94A3B8", width=1.0, style=Qt.PenStyle.DotLine))
+        self._ch_dot = pg.ScatterPlotItem(size=7, brush=pg.mkBrush("#38BDF8"), pen=pg.mkPen("#FFFFFF", width=1.0))
+        self._ch_chip = pg.TextItem(anchor=(0, 1), color="#E6EDF5", fill=pg.mkBrush(17, 22, 29, 200))
+        for it in (self._ch_v, self._ch_h, self._ch_dot, self._ch_chip):
+            it.setZValue(50)
+            it.setVisible(False)
+            self.addItem(it, ignoreBounds=True)
+
+        # Optional region selector
+        self._region: Optional[pg.LinearRegionItem] = None
+
+        self.getPlotItem().vb.sigRangeChanged.connect(self._on_range_changed)
+        self.scene().sigMouseClicked.connect(self._on_scene_click)
+        self.scene().sigMouseMoved.connect(self._on_mouse_moved)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._detach = PlotDetachController(self, title=title or x_label or "Plot", corner_buttons=True)
+        self._install_menu()
+        self.destroyed.connect(self._on_destroyed)
+
+    def resizeEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(ev)
+        if hasattr(self, "_detach"):
+            self._detach.position_corner_buttons()
+
+    def pop_out(self, fullscreen: bool = False) -> None:
+        self._detach.pop_out(fullscreen=fullscreen)
+
+    def dock_back(self) -> None:
+        self._detach.dock_back()
+
+    def toggle_fullscreen(self) -> None:
+        self._detach.toggle_fullscreen()
+
+    def is_detached(self) -> bool:
+        return self._detach.is_detached()
+
+    def _on_destroyed(self) -> None:
+        self._linked_plots.clear()
+        if hasattr(self, "_detach") and self._detach._floating is not None:
+            self._detach._floating.close()
+
+    # ---- curves (reuses PlotDataItem + decimates huge arrays) ----
+    def plot_curve(
+        self,
+        x: np.ndarray,
+        y: np.ndarray,
+        name: str,
+        color: Optional[str] = None,
+        width: float = 1.8,
+        style: Any = None,
+    ) -> pg.PlotDataItem:
+        x_full = np.asarray(x, dtype=np.float64).ravel()
+        y_full = np.asarray(y, dtype=np.float64).ravel()
+        n = min(x_full.size, y_full.size)
+        x_full = x_full[:n]
+        y_full = y_full[:n]
+
+        x_draw, y_draw = decimate_minmax(x_full, y_full, max_points=4000)
+
+        existing = self._curves.get(name)
+        if existing is not None:
+            col = color or existing.color
+            pen = pg.mkPen(col, width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(col, width=width * self._line_width_scale)
+            existing.x = x_full
+            existing.y = y_full
+            existing.color = col
+            existing.width = width
+            existing.item.setData(x_draw, y_draw, pen=pen)
+            existing.item.setVisible(existing.visible)
+            self._refresh_labels()
+            return existing.item
+
+        col = color or CURVE_COLORS[len(self._curves) % len(CURVE_COLORS)]
+        pen = pg.mkPen(col, width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(col, width=width * self._line_width_scale)
+        item = self.plot(x_draw, y_draw, pen=pen, name=name)
+        self._curves[name] = _Curve(name=name, x=x_full, y=y_full, item=item, color=col, width=width)
+        self._refresh_labels()
+        return item
+
+    def clear_curves(self) -> None:
+        for c in self._curves.values():
+            self.removeItem(c.item)
+        self._curves.clear()
+        if self.legend is not None:
+            self.legend.clear()
+        self._hide_crosshair()
+        self._refresh_labels()
+
+    def curve_names(self) -> list[str]:
+        return list(self._curves.keys())
+
+    def set_curve_visible(self, name: str, visible: bool) -> None:
+        c = self._curves.get(name)
+        if c is not None:
+            c.visible = bool(visible)
+            c.item.setVisible(bool(visible))
+            self._refresh_labels()
+
+    def set_line_width_scale(self, scale: float) -> None:
+        self._line_width_scale = max(0.5, float(scale))
+        for c in self._curves.values():
+            p = c.item.opts.get("pen")
+            col = c.color
+            style = p.style() if p is not None else Qt.PenStyle.SolidLine
+            c.item.setPen(pg.mkPen(col, width=c.width * self._line_width_scale, style=style))
+
+    def set_log_x(self, on: bool) -> None:
+        """Toggle a log10 x-axis; markers keep their data-unit positions."""
+        xs = [m.x for m in self.markers]
+        self.getPlotItem().setLogMode(x=on, y=False)
+        self.log_x = bool(on)
+        for m, x in zip(self.markers, xs):
+            m.line.setValue(np.log10(x) if on and x > 0 else x)
+        self._refresh_labels()
+
+    def set_velocity(self, v_m_s: float) -> None:
+        if v_m_s > 0:
+            self.velocity_m_s = float(v_m_s)
+            self._refresh_labels()
+            self.markers_changed.emit()
+
+    def value_at(self, name: str, x: float) -> float:
+        """Linear interpolation of curve ``name`` at ``x`` (NaN outside the data range)."""
+        c = self._curves.get(name)
+        if c is None:
+            return float("nan")
+        ok = np.isfinite(c.x) & np.isfinite(c.y)
+        if not np.any(ok):
+            return float("nan")
+        xs, ys = c.x[ok], c.y[ok]
+        order = np.argsort(xs)
+        xs, ys = xs[order], ys[order]
+        if x < xs[0] or x > xs[-1]:
+            return float("nan")
+        return float(np.interp(x, xs, ys))
+
+    def _nearest_sample_x(self, x: float, curve_name: Optional[str] = None) -> float:
+        if not self._curves:
+            return x
+        c = self._curves.get(curve_name) if curve_name else next((cv for cv in self._curves.values() if cv.visible), None)
+        if c is None or c.x.size == 0:
+            return x
+        ok = np.isfinite(c.x)
+        if not np.any(ok):
+            return x
+        xs = c.x[ok]
+        idx = int(np.argmin(np.abs(xs - x)))
+        return float(xs[idx])
+
+    # ---- markers ----
+    def add_marker(self, x: Optional[float] = None, snap: bool = False, color: Optional[str] = None) -> Marker:
+        if len(self.markers) >= MAX_MARKERS:
+            oldest = self.markers.pop(0)
+            self.removeItem(oldest.line)
+            self.removeItem(oldest.dot)
+            self.removeItem(oldest.label)
+        if x is None:
+            (x0, x1), _ = self.viewRange()
+            x = 0.5 * (x0 + x1)
+            if self.log_x:
+                x = float(10.0 ** x)
+            if self._curves:
+                c = next(iter(self._curves.values()))
+                if c.x.size:
+                    x = float(np.nanmedian(c.x))
+        if snap:
+            x = self._nearest_sample_x(x)
+        col = color or MARKER_COLORS[(self._next_id - 1) % len(MARKER_COLORS)]
+        pos = float(np.log10(x)) if self.log_x and x > 0 else float(x)
+        m = Marker(self, self._next_id, pos, col)
+        self._next_id += 1
+        self.addItem(m.line)
+        self.addItem(m.dot)
+        self.addItem(m.label, ignoreBounds=True)
+        self.markers.append(m)
+        self.selected_marker_id = m.marker_id
+        self._update_label(m)
+        self.markers_changed.emit()
+        self._propagate_linked_marker(m.x)
+        return m
+
+    def delete_marker(self, marker_id: int) -> None:
+        m = next((mk for mk in self.markers if mk.marker_id == marker_id), None)
+        if m is None:
+            return
+        self.removeItem(m.line)
+        self.removeItem(m.dot)
+        self.removeItem(m.label)
+        self.markers.remove(m)
+        if self.delta_ref_id == marker_id:
+            self.delta_ref_id = None
+        if self.selected_marker_id == marker_id:
+            self.selected_marker_id = self.markers[-1].marker_id if self.markers else None
+        self._refresh_labels()
+        self.markers_changed.emit()
+
+    def add_peak_marker(self, curve: Optional[str] = None, kind: str = "max") -> Optional[Marker]:
+        if not self._curves:
+            return None
+        c = self._curves[curve] if curve and curve in self._curves else next(iter(self._curves.values()))
+        if c.y.size == 0 or not np.any(np.isfinite(c.y)):
+            return None
+        idx = int(np.nanargmax(c.y) if kind == "max" else np.nanargmin(c.y))
+        return self.add_marker(float(c.x[idx]))
+
+    def auto_peak_search(self, n_peaks: int = 3, curve: Optional[str] = None, kind: str = "max") -> list[Marker]:
+        """Drop up to N markers at the highest peaks (kind='max') or deepest notches (kind='min')."""
+        if not self._curves:
+            return []
+        c = self._curves[curve] if curve and curve in self._curves else next(iter(self._curves.values()))
+        ok = np.isfinite(c.x) & np.isfinite(c.y)
+        if np.sum(ok) < 3:
+            m = self.add_peak_marker(c.name, kind=kind)
+            return [m] if m else []
+        xs, ys = c.x[ok], c.y[ok]
+        y_work = ys if kind == "max" else -ys
+        span = float(np.max(y_work) - np.min(y_work))
+        dist = max(1, xs.size // max(6, n_peaks * 3))
+        pk_idx, _ = find_peaks(y_work, prominence=max(span * 0.05, 1e-12), distance=dist)
+        if pk_idx.size == 0:
+            pk_idx = np.array([int(np.argmax(y_work))], dtype=np.int64)
+        order = pk_idx[np.argsort(y_work[pk_idx])[::-1]][:n_peaks]
+        return [self.add_marker(float(xs[i])) for i in order]
+
+    def auto_3db_bandwidth(self, curve: Optional[str] = None, resonance_notch: bool = False) -> dict[str, float]:
+        """Find -3 dB (or +3 dB around notch) bandwidth and Q = f0 / BW; drops M1/M2 markers."""
+        if not self._curves:
+            return {}
+        c = self._curves[curve] if curve and curve in self._curves else next(iter(self._curves.values()))
+        ok = np.isfinite(c.x) & np.isfinite(c.y)
+        if np.sum(ok) < 3:
+            return {}
+        xs, ys = c.x[ok], c.y[ok]
+        order = np.argsort(xs)
+        xs, ys = xs[order], ys[order]
+
+        is_db = "db" in self.y_unit.lower()
+        if resonance_notch:
+            i0 = int(np.argmin(ys))
+            y0 = float(ys[i0])
+            target = (y0 + 3.0) if is_db else (y0 * np.sqrt(2.0))
+            cond = ys >= target
+        else:
+            i0 = int(np.argmax(ys))
+            y0 = float(ys[i0])
+            target = (y0 - 3.0) if is_db else (y0 / np.sqrt(2.0))
+            cond = ys <= target
+
+        left_candidates = np.where(cond[: i0 + 1])[0]
+        right_candidates = np.where(cond[i0:])[0]
+        x_left = float(xs[left_candidates[-1]]) if left_candidates.size else float(xs[0])
+        x_right = float(xs[i0 + right_candidates[0]]) if right_candidates.size else float(xs[-1])
+
+        m_left = self.add_marker(x_left)
+        m_right = self.add_marker(x_right)
+        self.set_delta_reference(m_left.marker_id)
+        bw = abs(x_right - x_left)
+        x0 = float(xs[i0])
+        q_val = (x0 / bw) if bw > 0 else float("inf")
+        return {"center_x": x0, "x_left": x_left, "x_right": x_right, "bandwidth": bw, "Q": q_val, "m_left": m_left.marker_id, "m_right": m_right.marker_id}
+
+    def auto_first_arrival(self, curve: Optional[str] = None, threshold_frac: float = 0.15) -> Optional[Marker]:
+        """Time-domain helper: place a marker at the first sample exceeding ``threshold_frac`` of peak."""
+        if not self._curves:
+            return None
+        c = self._curves[curve] if curve and curve in self._curves else next(iter(self._curves.values()))
+        ok = np.isfinite(c.x) & np.isfinite(c.y)
+        if not np.any(ok):
+            return None
+        xs, ys = c.x[ok], c.y[ok]
+        is_db = "db" in self.y_unit.lower()
+        if is_db:
+            pk = float(np.max(ys))
+            thresh = pk + 20.0 * np.log10(max(threshold_frac, 1e-6))
+            hits = np.where(ys >= thresh)[0]
+        else:
+            mag = np.abs(ys)
+            pk = float(np.max(mag))
+            hits = np.where(mag >= threshold_frac * pk)[0]
+        if hits.size == 0:
+            return self.add_peak_marker(c.name, kind="max")
+        return self.add_marker(float(xs[int(hits[0])]))
+
+    def set_delta_reference(self, marker_id: Optional[int]) -> None:
+        self.delta_ref_id = marker_id
+        self._refresh_labels()
+        self.markers_changed.emit()
+
+    def remove_markers(self) -> None:
+        for m in self.markers:
+            self.removeItem(m.line)
+            self.removeItem(m.dot)
+            self.removeItem(m.label)
+        self.markers.clear()
+        self.delta_ref_id = None
+        self.selected_marker_id = None
+        self.markers_changed.emit()
+
+    def marker_readout(self) -> list[dict[str, Any]]:
+        """Rows of (marker, x, curve, y, dx, dy, equiv) for tables, reports and tests."""
+        ref = next((m for m in self.markers if m.marker_id == self.delta_ref_id), None)
+        kind, scale = _unit_scale_to_si(self.x_unit)
+        rows: list[dict[str, Any]] = []
+        for m in self.markers:
+            for name in self._curves:
+                y = self.value_at(name, m.x)
+                row: dict[str, Any] = {"marker": f"M{m.marker_id}", "x": m.x, "curve": name, "y": y}
+                if ref is not None and ref is not m:
+                    dx = m.x - ref.x
+                    y_ref = self.value_at(name, ref.x)
+                    dy = y - y_ref
+                    row["dx"] = dx
+                    row["dy"] = dy
+                    row["slope"] = (dy / dx) if abs(dx) > 1e-30 else float("nan")
+                    dx_si = abs(dx) * scale
+                    if kind == "freq" and dx_si > 0:
+                        row["equiv"] = f"dt={1.0 / dx_si * 1e9:.3f} ns"
+                    elif kind == "time" and dx_si > 0:
+                        row["equiv"] = f"dR={0.5 * self.velocity_m_s * dx_si * 1e3:.2f} mm"
+                rows.append(row)
+        return rows
+
+    # ---- cross-plot linking ----
+    def link_x_to(self, other: "MarkerPlotWidget", transform: Optional[Callable[[float], float]] = None, link_viewbox: bool = True) -> None:
+        """Link marker x-positions (and optionally ViewBox x-range when transform is identity)."""
+        fn = transform or (lambda x: x)
+        if not any(o is other for o, _ in self._linked_plots):
+            self._linked_plots.append((other, fn))
+        if transform is None and link_viewbox:
+            # Never create a mutual ViewBox XLink cycle (causes infinite sigRangeChanged ping-pong in PyQtGraph)
+            other_linked = other.getPlotItem().vb.state.get("linkedViews", [None, None])[0]
+            if other_linked is not self.getPlotItem().vb:
+                self.getPlotItem().vb.setXLink(other.getPlotItem().vb)
+
+    def _propagate_linked_marker(self, x_val: float) -> None:
+        if self._updating_sync:
+            return
+        self._updating_sync = True
+        try:
+            for other, fn in self._linked_plots:
+                if other._updating_sync:
+                    continue
+                try:
+                    other._updating_sync = True
+                    x_other = fn(x_val)
+                    if other.markers:
+                        pos = float(np.log10(x_other)) if other.log_x and x_other > 0 else float(x_other)
+                        other.markers[-1].line.setValue(pos)
+                    else:
+                        other.add_marker(x_other)
+                finally:
+                    other._updating_sync = False
+        finally:
+            self._updating_sync = False
+
+    # ---- region selection ----
+    def enable_region_selection(self, on: bool = True) -> None:
+        if on and self._region is None:
+            if self._curves:
+                c = next((cv for cv in self._curves.values() if cv.visible and cv.x.size > 0), next(iter(self._curves.values())))
+                ok = np.isfinite(c.x)
+                if np.any(ok):
+                    x0, x1 = float(np.min(c.x[ok])), float(np.max(c.x[ok]))
+                    if self.log_x and x0 > 0 and x1 > 0:
+                        x0, x1 = float(np.log10(x0)), float(np.log10(x1))
+                else:
+                    (x0, x1), _ = self.viewRange()
+            else:
+                (x0, x1), _ = self.viewRange()
+            span = max(x1 - x0, 1e-9)
+            r0, r1 = x0 + 0.25 * span, x0 + 0.75 * span
+            self._region = pg.LinearRegionItem(
+                values=[r0, r1],
+                brush=pg.mkBrush(56, 189, 248, 35),
+                pen=pg.mkPen("#38BDF8", width=1.2),
+            )
+            self._region.sigRegionChanged.connect(self._on_region_changed)
+            self.addItem(self._region)
+            self._on_region_changed()
+        elif not on and self._region is not None:
+            self.removeItem(self._region)
+            self._region = None
+
+    def region_stats(self) -> dict[str, Any]:
+        if self._region is None or not self._curves:
+            return {}
+        r0, r1 = self._region.getRegion()
+        if self.log_x:
+            r0, r1 = 10.0 ** r0, 10.0 ** r1
+        lo, hi = min(r0, r1), max(r0, r1)
+        c = next((cv for cv in self._curves.values() if cv.visible), next(iter(self._curves.values())))
+        mask = (c.x >= lo) & (c.x <= hi) & np.isfinite(c.y)
+        if not np.any(mask):
+            return {"x0": lo, "x1": hi, "count": 0}
+        ys = c.y[mask]
+        return {
+            "x0": lo,
+            "x1": hi,
+            "curve": c.name,
+            "count": int(ys.size),
+            "mean": float(np.mean(ys)),
+            "max": float(np.max(ys)),
+            "min": float(np.min(ys)),
+            "rms": float(np.sqrt(np.mean(ys ** 2))),
+        }
+
+    def _on_region_changed(self) -> None:
+        st = self.region_stats()
+        if st:
+            self.region_changed.emit(st["x0"], st["x1"], st)
+
+    # ---- serialization (session persistence) ----
+    def export_markers_state(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": m.marker_id,
+                "x": m.x,
+                "color": m.color,
+                "is_delta_ref": m.marker_id == self.delta_ref_id,
+            }
+            for m in self.markers
+        ]
+
+    def import_markers_state(self, items: list[dict[str, Any]]) -> None:
+        self.remove_markers()
+        for item in items:
+            m = self.add_marker(float(item["x"]), color=item.get("color"))
+            if item.get("is_delta_ref"):
+                self.set_delta_reference(m.marker_id)
+
+    # ---- internals ----
+    def _fmt(self, v: float, unit: str) -> str:
+        if not np.isfinite(v):
+            return "—"
+        if not unit:
+            return f"{v:.4g}"
+        # Only use pg.siFormat for bare SI base units; already-prefixed units (GHz, ns, dB) print directly
+        if unit in ("Hz", "s", "m"):
+            return f"{pg.siFormat(v, precision=4, suffix=unit)}"
+        return f"{v:.4g} {unit}"
+
+    def _snap_marker(self, m: Marker) -> None:
+        x_snap = self._nearest_sample_x(m.x)
+        pos = float(np.log10(x_snap)) if self.log_x and x_snap > 0 else float(x_snap)
+        if abs(pos - float(m.line.value())) > 1e-15:
+            m.line.blockSignals(True)
+            m.line.setValue(pos)
+            m.line.blockSignals(False)
+            self._update_label(m)
+            self.markers_changed.emit()
+
+    def _update_label(self, m: Marker) -> None:
+        lines = [f"M{m.marker_id}: {self._fmt(m.x, self.x_unit)}"]
+        ref = next((r for r in self.markers if r.marker_id == self.delta_ref_id), None)
+        visible_names = [n for n, c in self._curves.items() if c.visible]
+        names = visible_names if len(visible_names) <= self.max_label_curves else visible_names[:1]
+
+        first_y = float("nan")
+        for idx_n, name in enumerate(names):
+            y = self.value_at(name, m.x)
+            if idx_n == 0:
+                first_y = y
+            txt = f"{name}: {self._fmt(y, self.y_unit)}"
+            if ref is not None and ref is not m:
+                dy = y - self.value_at(name, ref.x)
+                txt += f" (Δy {self._fmt(dy, self.y_unit)})"
+            lines.append(txt)
+        if ref is not None and ref is not m:
+            dx = m.x - ref.x
+            kind, scale = _unit_scale_to_si(self.x_unit)
+            extra = ""
+            dx_si = abs(dx) * scale
+            if kind == "freq" and dx_si > 0:
+                extra = f" | 1/Δf={1.0 / dx_si * 1e9:.2f} ns"
+            elif kind == "time" and dx_si > 0:
+                extra = f" | ΔR={0.5 * self.velocity_m_s * dx_si * 1e3:.1f} mm"
+            lines.append(f"Δx: {self._fmt(dx, self.x_unit)}{extra}")
+
+        m.label.setText("\n".join(lines))
+        (_, _), (y0, y1) = self.viewRange()
+        idx = self.markers.index(m) if m in self.markers else 0
+        rows = max(1, len(lines))
+        step = 0.08 * rows * (y1 - y0)
+        x_draw = float(m.line.value())
+        m.label.setPos(x_draw, y1 - (idx % 4) * step)
+        if np.isfinite(first_y):
+            m.dot.setData([x_draw], [first_y])
+            m.dot.setVisible(True)
+        else:
+            m.dot.setVisible(False)
+
+    def _on_range_changed(self) -> None:
+        self._refresh_labels()
+
+    def _refresh_labels(self) -> None:
+        for m in self.markers:
+            self._update_label(m)
+
+    def _on_marker_moved(self, m: Marker) -> None:
+        self.selected_marker_id = m.marker_id
+        self._update_label(m)
+        self.markers_changed.emit()
+        self._propagate_linked_marker(m.x)
+
+    def _hide_crosshair(self) -> None:
+        for it in (self._ch_v, self._ch_h, self._ch_dot, self._ch_chip):
+            it.setVisible(False)
+
+    def _on_mouse_moved(self, scene_pos: Any) -> None:
+        if not self.crosshair_enabled or not self._curves:
+            self._hide_crosshair()
+            return
+        vb = self.getPlotItem().vb
+        if not vb.sceneBoundingRect().contains(scene_pos):
+            self._hide_crosshair()
+            return
+        pt = vb.mapSceneToView(scene_pos)
+        mx, my = float(pt.x()), float(pt.y())
+        x_data = float(10.0 ** mx) if self.log_x else mx
+        (vx0, vx1), (vy0, vy1) = self.viewRange()
+        dx_span = max(abs(vx1 - vx0), 1e-12)
+        dy_span = max(abs(vy1 - vy0), 1e-12)
+
+        best_dist = float("inf")
+        best_curve: Optional[_Curve] = None
+        best_x = x_data
+        best_y = my
+        for c in self._curves.values():
+            if not c.visible or c.x.size == 0:
+                continue
+            ok = np.isfinite(c.x) & np.isfinite(c.y)
+            if not np.any(ok):
+                continue
+            xs, ys = c.x[ok], c.y[ok]
+            idx = int(np.argmin(np.abs(xs - x_data)))
+            sx, sy = float(xs[idx]), float(ys[idx])
+            sx_view = float(np.log10(sx)) if self.log_x and sx > 0 else sx
+            d = ((sx_view - mx) / dx_span) ** 2 + ((sy - my) / dy_span) ** 2
+            if d < best_dist:
+                best_dist = d
+                best_curve = c
+                best_x, best_y = sx, sy
+
+        if best_curve is None:
+            self._hide_crosshair()
+            return
+
+        x_draw = float(np.log10(best_x)) if self.log_x and best_x > 0 else best_x
+        self._ch_v.setValue(x_draw)
+        self._ch_h.setValue(best_y)
+        self._ch_dot.setData([x_draw], [best_y])
+        self._ch_chip.setText(
+            f"{best_curve.name}  |  x={self._fmt(best_x, self.x_unit)}  |  y={self._fmt(best_y, self.y_unit)}"
+        )
+        self._ch_chip.setPos(vx0 + 0.015 * dx_span, vy0 + 0.04 * dy_span)
+        for it in (self._ch_v, self._ch_h, self._ch_dot, self._ch_chip):
+            it.setVisible(True)
+        self.cursor_readout.emit(
+            f"{best_curve.name}: x={self._fmt(best_x, self.x_unit)}, y={self._fmt(best_y, self.y_unit)}"
+        )
+
+    def _on_scene_click(self, ev: Any) -> None:
+        if ev.double() and ev.button() == Qt.MouseButton.LeftButton:
+            pos = self.getPlotItem().vb.mapSceneToView(ev.scenePos())
+            x = float(pos.x())
+            self.add_marker(float(10.0 ** x) if self.log_x else x, snap=self.snap_to_samples)
+
+    def keyPressEvent(self, ev: QKeyEvent) -> None:  # noqa: N802 - Qt API
+        key = ev.key()
+        if key == Qt.Key.Key_C:
+            self.crosshair_enabled = not self.crosshair_enabled
+            if not self.crosshair_enabled:
+                self._hide_crosshair()
+            ev.accept()
+            return
+        if key == Qt.Key.Key_M:
+            self.add_marker(snap=self.snap_to_samples)
+            ev.accept()
+            return
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) and self.markers and self._curves:
+            m = next((mk for mk in self.markers if mk.marker_id == self.selected_marker_id), self.markers[-1])
+            c = next((cv for cv in self._curves.values() if cv.visible), next(iter(self._curves.values())))
+            xs = np.sort(c.x[np.isfinite(c.x)])
+            if xs.size > 0:
+                cur_idx = int(np.argmin(np.abs(xs - m.x)))
+                step = 10 if (ev.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1
+                new_idx = int(np.clip(cur_idx + (-step if key == Qt.Key.Key_Left else step), 0, xs.size - 1))
+                x_new = float(xs[new_idx])
+                m.line.setValue(float(np.log10(x_new)) if self.log_x and x_new > 0 else x_new)
+            ev.accept()
+            return
+        if key == Qt.Key.Key_Delete and self.selected_marker_id is not None:
+            self.delete_marker(self.selected_marker_id)
+            ev.accept()
+            return
+        if key == Qt.Key.Key_F11:
+            self.toggle_fullscreen()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def _copy_latest_marker(self) -> None:
+        rows = self.marker_readout()
+        if not rows:
+            return
+        txt = "\n".join(f"{r['marker']} | {r['curve']} | x={r['x']:.6g} | y={r['y']:.6g}" for r in rows)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(txt)
+
+    def _emit_region_action(self, kind: str) -> None:
+        st = self.region_stats()
+        if st:
+            self.region_action_requested.emit(kind, float(st["x0"]), float(st["x1"]))
+
+    def _install_menu(self) -> None:
+        vb = self.getPlotItem().vb
+        menu = vb.menu
+        menu.addSeparator()
+
+        m_menu = QMenu("Markers & Cursors", menu)
+        for text, fn in (
+            ("Add marker (M / double-click)", lambda: self.add_marker(snap=self.snap_to_samples)),
+            ("Peak search (max 3)", lambda: self.auto_peak_search(3, kind="max")),
+            ("Min / notch search (3)", lambda: self.auto_peak_search(3, kind="min")),
+            ("-3 dB bandwidth & Q", lambda: self.auto_3db_bandwidth(resonance_notch=False)),
+            ("Notch resonance Q", lambda: self.auto_3db_bandwidth(resonance_notch=True)),
+            ("Find first arrival (time)", lambda: self.auto_first_arrival()),
+            ("Set M1 as delta reference",
+             lambda: self.set_delta_reference(self.markers[0].marker_id if self.markers else None)),
+            ("Copy marker readout", self._copy_latest_marker),
+            ("Delete selected marker",
+             lambda: self.delete_marker(self.selected_marker_id) if self.selected_marker_id else None),
+            ("Clear all markers", self.remove_markers),
+        ):
+            act = QAction(text, m_menu)
+            act.triggered.connect(fn)
+            m_menu.addAction(act)
+        menu.addMenu(m_menu)
+
+        r_menu = QMenu("Region & View", menu)
+        act_ch = QAction("Toggle Crosshair (C)", r_menu)
+        act_ch.triggered.connect(lambda: setattr(self, "crosshair_enabled", not self.crosshair_enabled))
+        act_reg_on = QAction("Toggle Shaded Region Selector", r_menu)
+        act_reg_on.triggered.connect(lambda: self.enable_region_selection(self._region is None))
+        act_gate = QAction("Use Shaded Region as Time Gate", r_menu)
+        act_gate.triggered.connect(lambda: self._emit_region_action("gate"))
+        act_crop = QAction("Use Shaded Region as Freq Crop", r_menu)
+        act_crop.triggered.connect(lambda: self._emit_region_action("crop"))
+        act_reset = QAction("Reset Zoom (Auto Range)", r_menu)
+        act_reset.triggered.connect(lambda: self.autoRange())
+        act_lock_x = QAction("Lock X Axis", r_menu)
+        act_lock_x.setCheckable(True)
+        act_lock_x.toggled.connect(lambda chk: vb.setMouseEnabled(x=not chk, y=vb.state["mouseEnabled"][1]))
+        act_lock_y = QAction("Lock Y Axis", r_menu)
+        act_lock_y.setCheckable(True)
+        act_lock_y.toggled.connect(lambda chk: vb.setMouseEnabled(x=vb.state["mouseEnabled"][0], y=not chk))
+        act_pop = QAction("Pop Out / Dock Plot Window", r_menu)
+        act_pop.triggered.connect(self._detach.toggle_detach)
+        act_fs = QAction("Fullscreen Plot (F11)", r_menu)
+        act_fs.triggered.connect(self._detach.toggle_fullscreen)
+        for a in (act_ch, act_reg_on, act_gate, act_crop, act_reset, act_lock_x, act_lock_y, act_pop, act_fs):
+            r_menu.addAction(a)
+        menu.addMenu(r_menu)
+
+
+class MarkerTableWidget(QTableWidget):
+    """Sortable table mirror of one or more MarkerPlotWidgets' readouts with copy & CSV export."""
+
+    def __init__(self, plots: Optional[list[MarkerPlotWidget]] = None, parent: Any = None) -> None:
+        super().__init__(0, 8, parent)
+        self.setHorizontalHeaderLabels(["Plot", "Marker", "x", "Curve", "y", "dX", "dY", "Equiv / Slope"])
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.horizontalHeader().setStretchLastSection(True)
+        self.verticalHeader().setVisible(False)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.setSortingEnabled(True)
+        self._plots: list[tuple[str, MarkerPlotWidget]] = []
+        for p in plots or []:
+            self.track(p, p.getPlotItem().titleLabel.text or "plot")
+
+    def track(self, plot: MarkerPlotWidget, name: str) -> None:
+        if any(p is plot for _, p in self._plots):
+            return
+        self._plots.append((name, plot))
+        plot.markers_changed.connect(self.refresh)
+
+    def refresh(self) -> None:
+        sorting = self.isSortingEnabled()
+        self.setSortingEnabled(False)
+        rows = [(n, r) for n, p in self._plots for r in p.marker_readout()]
+        self.setRowCount(len(rows))
+        for i, (n, r) in enumerate(rows):
+            dx = f"{r['dx']:.6g}" if "dx" in r else "—"
+            dy = f"{r['dy']:.6g}" if "dy" in r else "—"
+            eq = str(r.get("equiv", f"slope={r['slope']:.4g}" if "slope" in r and np.isfinite(r["slope"]) else "—"))
+            vals = [n, r["marker"], f"{r['x']:.6g}", r["curve"], f"{r['y']:.6g}", dx, dy, eq]
+            for j, v in enumerate(vals):
+                self.setItem(i, j, QTableWidgetItem(v))
+        self.setSortingEnabled(sorting)
+
+    def to_dataframe(self) -> pd.DataFrame:
+        rows = []
+        for n, p in self._plots:
+            for r in p.marker_readout():
+                rows.append({"plot": n, **r})
+        return pd.DataFrame(rows)
+
+    def copy_to_clipboard(self) -> str:
+        df = self.to_dataframe()
+        txt = df.to_csv(index=False) if not df.empty else ""
+        cb = QApplication.clipboard()
+        if cb is not None and txt:
+            cb.setText(txt)
+        return txt
+
+    def export_csv(self, path: Optional[str] = None) -> Optional[str]:
+        df = self.to_dataframe()
+        if df.empty:
+            return None
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Export Marker Table", "markers.csv", "CSV (*.csv)")
+        if not path:
+            return None
+        df.to_csv(path, index=False)
+        return path
+
+
+class ImageMarkerWidget(QWidget):
+    """2D reconstruction image viewer with point marker, X/Y line profile cuts, and GT vs peak overlays."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._data: Optional[np.ndarray] = None
+        self._gx: Optional[np.ndarray] = None
+        self._gy: Optional[np.ndarray] = None
+        self._gt_targets: list[tuple[float, float]] = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        top_bar.setSpacing(6)
+        self.lbl_readout = QLabel("Click image to inspect pixel & X/Y profile cuts")
+        self.lbl_readout.setProperty("role", "status_pill")
+        top_bar.addWidget(self.lbl_readout, 1)
+
+        self._detach = PlotDetachController(self, title="Reconstruction Image & Cuts", corner_buttons=False)
+        self.btn_pop_img = _DragDetachButton(self._detach.toggle_detach, self._detach._pop_at_cursor, self)
+        self.btn_pop_img.setObjectName("PlotCornerBtn")
+        self.btn_pop_img.setText("↗ Pop Out")
+        self.btn_pop_img.setToolTip("Pop out reconstruction image (or drag out onto another monitor)")
+        self.btn_pop_img.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.btn_fs_img = QToolButton(self)
+        self.btn_fs_img.setObjectName("PlotCornerBtn")
+        self.btn_fs_img.setText("⛶ Fullscreen")
+        self.btn_fs_img.setToolTip("Fullscreen reconstruction image (F11)")
+        self.btn_fs_img.clicked.connect(self._detach.toggle_fullscreen)
+        top_bar.addWidget(self.btn_pop_img)
+        top_bar.addWidget(self.btn_fs_img)
+        lay.addLayout(top_bar)
+
+        self.glw = pg.GraphicsLayoutWidget()
+        lay.addWidget(self.glw, 1)
+
+        # Row 0: Main 2D map (col 0) + Y profile cut (col 1)
+        self.plot_img = self.glw.addPlot(row=0, col=0)
+        self.plot_img.setAspectLocked(True)
+        self.plot_img.setLabel("bottom", "X", units="m")
+        self.plot_img.setLabel("left", "Y", units="m")
+
+        self.img_item = pg.ImageItem()
+        self.plot_img.addItem(self.img_item)
+        self.cbar = pg.ColorBarItem(values=(-35, 0), colorMap=pg.colormap.get("inferno"))
+        self.cbar.setImageItem(self.img_item, insert_in=self.plot_img)
+
+        self._v_cut = pg.InfiniteLine(pos=0.0, angle=90, movable=True, pen=pg.mkPen("#38BDF8", width=1.2, style=Qt.PenStyle.DashLine))
+        self._h_cut = pg.InfiniteLine(pos=0.0, angle=0, movable=True, pen=pg.mkPen("#38BDF8", width=1.2, style=Qt.PenStyle.DashLine))
+        self._gt_scatter = pg.ScatterPlotItem(size=12, symbol="+", pen=pg.mkPen("#22C55E", width=2.2), brush=pg.mkBrush(34, 197, 94, 160))
+        self._pk_scatter = pg.ScatterPlotItem(size=11, symbol="d", pen=pg.mkPen("#F59E0B", width=1.8), brush=pg.mkBrush(245, 158, 11, 180))
+        for it in (self._v_cut, self._h_cut, self._gt_scatter, self._pk_scatter):
+            self.plot_img.addItem(it)
+
+        # Y cut profile on right
+        self.plot_ycut = self.glw.addPlot(row=0, col=1)
+        self.plot_ycut.setMaximumWidth(180)
+        self.plot_ycut.setYLink(self.plot_img)
+        self.plot_ycut.showGrid(x=True, y=True, alpha=0.25)
+        self._ycut_curve = self.plot_ycut.plot(pen=pg.mkPen("#38BDF8", width=1.6))
+
+        # X cut profile below
+        self.plot_xcut = self.glw.addPlot(row=1, col=0)
+        self.plot_xcut.setMaximumHeight(150)
+        self.plot_xcut.setXLink(self.plot_img)
+        self.plot_xcut.showGrid(x=True, y=True, alpha=0.25)
+        self._xcut_curve = self.plot_xcut.plot(pen=pg.mkPen("#14B8A6", width=1.6))
+
+        self._v_cut.sigPositionChanged.connect(self._update_cuts)
+        self._h_cut.sigPositionChanged.connect(self._update_cuts)
+        self.glw.scene().sigMouseClicked.connect(self._on_click)
+
+    def set_image(
+        self,
+        data_2d: np.ndarray,
+        grid_x: np.ndarray,
+        grid_y: np.ndarray,
+        levels: tuple[float, float] = (-35.0, 0.0),
+        cmap_name: str = "inferno",
+        ground_truth_xy: Optional[list[tuple[float, float]]] = None,
+        detected_peak_xy: Optional[tuple[float, float]] = None,
+    ) -> None:
+        arr = np.asarray(data_2d, dtype=np.float64)
+        self._data = arr
+        self._gx = np.asarray(grid_x, dtype=np.float64)
+        self._gy = np.asarray(grid_y, dtype=np.float64)
+        self._gt_targets = list(ground_truth_xy or [])
+
+        # PyQtGraph ImageItem expects [x, y] layout when rect is given in (x0, y0, w, h)
+        self.img_item.setImage(arr.T, autoLevels=False, levels=levels)
+        x0, x1 = float(self._gx[0]), float(self._gx[-1])
+        y0, y1 = float(self._gy[0]), float(self._gy[-1])
+        self.img_item.setRect(pg.QtCore.QRectF(x0, y0, x1 - x0, y1 - y0))
+        try:
+            self.cbar.setColorMap(pg.colormap.get(cmap_name))
+        except Exception:  # noqa: BLE001
+            pass
+        self.cbar.setLevels(levels)
+
+        if self._gt_targets:
+            self._gt_scatter.setData([p[0] for p in self._gt_targets], [p[1] for p in self._gt_targets])
+        else:
+            self._gt_scatter.setData([], [])
+
+        if detected_peak_xy is not None:
+            px, py = detected_peak_xy
+            self._pk_scatter.setData([px], [py])
+            self._v_cut.setValue(px)
+            self._h_cut.setValue(py)
+        else:
+            iy, ix = np.unravel_index(int(np.nanargmax(arr)), arr.shape)
+            px, py = float(self._gx[ix]), float(self._gy[iy])
+            self._pk_scatter.setData([px], [py])
+            self._v_cut.setValue(px)
+            self._h_cut.setValue(py)
+
+        self._update_cuts()
+
+    def _on_click(self, ev: Any) -> None:
+        if self._data is None or self._gx is None or self._gy is None:
+            return
+        if not self.plot_img.vb.sceneBoundingRect().contains(ev.scenePos()):
+            return
+        pt = self.plot_img.vb.mapSceneToView(ev.scenePos())
+        self._v_cut.setValue(float(np.clip(pt.x(), self._gx[0], self._gx[-1])))
+        self._h_cut.setValue(float(np.clip(pt.y(), self._gy[0], self._gy[-1])))
+
+    def _update_cuts(self) -> None:
+        if self._data is None or self._gx is None or self._gy is None:
+            return
+        xv = float(self._v_cut.value())
+        yv = float(self._h_cut.value())
+        ix = int(np.argmin(np.abs(self._gx - xv)))
+        iy = int(np.argmin(np.abs(self._gy - yv)))
+        val = float(self._data[iy, ix])
+        self._xcut_curve.setData(self._gx, self._data[iy, :])
+        self._ycut_curve.setData(self._data[:, ix], self._gy)
+
+        err_txt = ""
+        if self._gt_targets:
+            d_min = min(np.hypot(xv - gx, yv - gy) for gx, gy in self._gt_targets)
+            err_txt = f"  |  dist to GT={d_min*1e3:.2f} mm"
+        self.lbl_readout.setText(f"Cursor: x={xv*1e3:.2f} mm, y={yv*1e3:.2f} mm, val={val:.3f}{err_txt}")

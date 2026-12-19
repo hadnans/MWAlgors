@@ -1,0 +1,1 @@
+C:/Users/IT/AppData/Local/Programs/Python/Python312/Lib/site-packages/modern_python_guidance/rules/modern-python.md

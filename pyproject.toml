@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mwi-lab"
+version = "0.1.0"
+description = "Microwave Imaging & Sensing Analysis Laboratory (mwi_lab)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pandas>=2.0",
+    "scikit-rf>=0.29",
+    "PyWavelets>=1.4",
+    "scikit-learn>=1.3",
+    "PySide6>=6.5",
+    "pyqtgraph>=0.13",
+    "plotly>=5.15",
+    "matplotlib>=3.7",
+    "h5py>=3.9",
+    "PyYAML>=6.0",
+    "click>=8.1",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+dl = [
+    "torch>=2.1",
+    "xgboost>=2.0",
+]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+]
+packaging = [
+    "pyinstaller>=6.0",
+]
+
+[project.scripts]
+mwi-lab = "mwi_lab.cli.main:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v"
