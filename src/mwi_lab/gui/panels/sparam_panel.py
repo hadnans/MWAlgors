@@ -35,6 +35,7 @@ from mwi_lab.gui.widgets import (
     make_card,
     make_page_header,
     make_secondary_button,
+    make_split_toggle,
     right_aligned_row,
     safe_text,
 )
@@ -185,6 +186,8 @@ class SParamCurvesPanel(QWidget):
         right_split.addWidget(c_s11)
         right_split.addWidget(c_s21)
         right_split.setSizes([340, 340])
+        self.btn_split = make_split_toggle(right_split, "Show S11 and S21 plots side by side.")
+        curves_lay.addLayout(right_aligned_row(self.btn_split))
         curves_lay.addWidget(right_split)
 
         smith_tab = QWidget()

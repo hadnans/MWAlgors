@@ -1,0 +1,188 @@
+"""PlotToolbar: one compact action strip for every plot (Phase 7).
+
+The strip only *calls* existing widget methods (`autoRange`, `add_marker`,
+`auto_peak_search`, `enable_region_selection`, `PlotDetachController`, ...).
+It is duck-typed so `gui/plotting.py` never has to import this module at load time.
+Styling comes from the theme (`QToolButton#PlotCornerBtn`), so it follows all themes.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QMenu,
+    QToolButton,
+    QWidget,
+)
+
+# Width reserved at the right edge for PlotDetachController's own corner buttons.
+_CORNER_RESERVED_PX = 66
+
+
+class PlotToolbar(QFrame):
+    """Icon strip attached to the top-right corner of a plot widget.
+
+    `plot` is a `MarkerPlotWidget` (all actions) or an `ImageMarkerWidget`
+    (view / copy / export / pop-out subset). With `overlay=False` the strip is a
+    normal child widget the caller places in a layout.
+    """
+
+    def __init__(self, plot: Any, overlay: bool = True) -> None:
+        super().__init__(plot)
+        self.plot = plot
+        self._overlay = overlay
+        self.buttons: dict[str, QToolButton] = {}
+        self.setObjectName("PlotToolbar")
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+
+        is_marker = hasattr(plot, "add_marker")
+        self._add("autorange", "⤢", "Auto-range (reset zoom)", self._auto_range)
+        if is_marker:
+            self._add("crosshair", "✛", "Crosshair (C)", self._toggle_crosshair, checkable=True)
+            self._add("marker", "⚑", "Add marker (M)", lambda: plot.add_marker(snap=plot.snap_to_samples))
+            self._add("peak", "▲", "Peak search (max 3)", lambda: plot.auto_peak_search(3, kind="max"))
+            self._add("region", "▭", "Shaded region selector", self._toggle_region, checkable=True)
+            self._add("linkx", "⇄", "Sync markers with linked plots", self._toggle_link, checkable=True)
+        self._add("copy", "⧉", "Copy plot image to clipboard", self.copy_image)
+        self._add_export_button(is_marker)
+        if not overlay:
+            self._add("pop", "↗", "Pop out plot", lambda: self._detach_call("toggle_detach"))
+            self._add("fullscreen", "⛶", "Fullscreen plot (F11)", lambda: self._detach_call("toggle_fullscreen"))
+
+        self._stashed_links: list[Any] = []
+        self.sync_state()
+        if overlay:
+            self.reposition()
+            self.raise_()
+
+    # ---- construction helpers ----
+    def _add(
+        self, key: str, glyph: str, tip: str, fn: Callable[[], None], checkable: bool = False
+    ) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setObjectName("PlotCornerBtn")
+        btn.setText(glyph)
+        btn.setToolTip(tip)
+        btn.setFixedSize(26, 22)
+        btn.setCheckable(checkable)
+        btn.setAutoRaise(False)
+        btn.clicked.connect(lambda _checked=False, f=fn: f())
+        self.layout().addWidget(btn)
+        self.buttons[key] = btn
+        return btn
+
+    def _add_export_button(self, with_csv: bool) -> None:
+        btn = QToolButton(self)
+        btn.setObjectName("PlotCornerBtn")
+        btn.setText("⭳")
+        btn.setToolTip("Export plot (PNG / SVG" + (" / CSV)" if with_csv else ")"))
+        btn.setFixedSize(26, 22)
+        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(btn)
+        menu.addAction("Export PNG...", lambda: self.export_to("png"))
+        menu.addAction("Export SVG...", lambda: self.export_to("svg"))
+        if with_csv:
+            menu.addAction("Export CSV...", lambda: self.export_to("csv"))
+        btn.setMenu(menu)
+        self.layout().addWidget(btn)
+        self.buttons["export"] = btn
+
+    # ---- geometry ----
+    def reposition(self) -> None:
+        """Dock the strip left of the detach controller's corner buttons."""
+        if not self._overlay:
+            return
+        self.adjustSize()
+        w = self.plot.width()
+        if w < 120:
+            return
+        self.move(max(0, w - _CORNER_RESERVED_PX - self.width() - 4), 6)
+        self.raise_()
+
+    # ---- state sync ----
+    def sync_state(self) -> None:
+        """Refresh checkable buttons from the plot's current state."""
+        p = self.plot
+        if "crosshair" in self.buttons:
+            self.buttons["crosshair"].setChecked(bool(getattr(p, "crosshair_enabled", False)))
+            self.buttons["region"].setChecked(getattr(p, "_region", None) is not None)
+            has_links = bool(getattr(p, "_linked_plots", [])) or bool(self._stashed_links)
+            self.buttons["linkx"].setEnabled(has_links)
+            self.buttons["linkx"].setChecked(bool(getattr(p, "_linked_plots", [])))
+
+    # ---- actions (delegate to existing widget methods) ----
+    def _auto_range(self) -> None:
+        p = self.plot
+        if hasattr(p, "autoRange"):
+            p.autoRange()
+        elif hasattr(p, "plot_img"):
+            p.plot_img.autoRange()
+
+    def _toggle_crosshair(self) -> None:
+        p = self.plot
+        p.crosshair_enabled = not p.crosshair_enabled
+        if not p.crosshair_enabled:
+            p._hide_crosshair()
+        self.sync_state()
+
+    def _toggle_region(self) -> None:
+        p = self.plot
+        p.enable_region_selection(p._region is None)
+        self.sync_state()
+
+    def _toggle_link(self) -> None:
+        p = self.plot
+        if p._linked_plots:
+            self._stashed_links = list(p._linked_plots)
+            p._linked_plots.clear()
+        else:
+            p._linked_plots.extend(self._stashed_links)
+            self._stashed_links = []
+        self.sync_state()
+
+    def _detach_call(self, method: str) -> None:
+        getattr(self.plot._detach, method)()
+
+    def _target_item(self) -> Any:
+        p = self.plot
+        return p.getPlotItem() if hasattr(p, "getPlotItem") else p.plot_img
+
+    def copy_image(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setPixmap(self.plot.grab())
+
+    def export_to(self, kind: str, path: Optional[str] = None) -> Optional[str]:
+        """Export PNG / SVG / CSV via pyqtgraph exporters (Qt file dialog when `path` is None)."""
+        import pyqtgraph.exporters as pgx
+
+        filters = {"png": "PNG (*.png)", "svg": "SVG (*.svg)", "csv": "CSV (*.csv)"}
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, f"Export {kind.upper()}", f"plot.{kind}", filters[kind])
+        if not path:
+            return None
+        item = self._target_item()
+        if kind == "png":
+            pgx.ImageExporter(item).export(path)
+        elif kind == "svg":
+            pgx.SVGExporter(item).export(path)
+        else:
+            pgx.CSVExporter(item).export(path)
+        return str(Path(path))
+
+
+def install_plot_toolbar(plot: QWidget, overlay: bool = True) -> PlotToolbar:
+    """Create a `PlotToolbar` for `plot`, keep it docked on resize, and stash it as `plot.plot_toolbar`."""
+    tb = PlotToolbar(plot, overlay=overlay)
+    plot.plot_toolbar = tb  # type: ignore[attr-defined]
+    return tb

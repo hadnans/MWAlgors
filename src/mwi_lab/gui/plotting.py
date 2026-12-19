@@ -674,12 +674,18 @@ class MarkerPlotWidget(pg.PlotWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._detach = PlotDetachController(self, title=title or x_label or "Plot", corner_buttons=True)
         self._install_menu()
+        from mwi_lab.gui.shell.plot_toolbar import install_plot_toolbar  # lazy: avoids import cycle
+
+        self.plot_toolbar = install_plot_toolbar(self, overlay=True)
         self.destroyed.connect(self._on_destroyed)
 
     def resizeEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(ev)
         if hasattr(self, "_detach"):
             self._detach.position_corner_buttons()
+        if hasattr(self, "plot_toolbar"):
+            self.plot_toolbar.reposition()
+            self.plot_toolbar.sync_state()
 
     def pop_out(self, fullscreen: bool = False) -> None:
         self._detach.pop_out(fullscreen=fullscreen)
@@ -1299,6 +1305,8 @@ class MarkerPlotWidget(pg.PlotWidget):
             self.crosshair_enabled = not self.crosshair_enabled
             if not self.crosshair_enabled:
                 self._hide_crosshair()
+            if hasattr(self, "plot_toolbar"):
+                self.plot_toolbar.sync_state()
             ev.accept()
             return
         if key == Qt.Key.Key_M:
@@ -1509,6 +1517,13 @@ class ImageMarkerWidget(QWidget):
         self.btn_fs_img.setText("⛶ Fullscreen")
         self.btn_fs_img.setToolTip("Fullscreen reconstruction image (F11)")
         self.btn_fs_img.clicked.connect(self._detach.toggle_fullscreen)
+        from mwi_lab.gui.shell.plot_toolbar import install_plot_toolbar  # lazy: avoids import cycle
+
+        self.plot_toolbar = install_plot_toolbar(self, overlay=False)
+        # The toolbar owns Pop out / Fullscreen here; keep the legacy buttons as hidden aliases.
+        self.plot_toolbar.buttons.pop("pop").hide()
+        self.plot_toolbar.buttons.pop("fullscreen").hide()
+        top_bar.addWidget(self.plot_toolbar)
         top_bar.addWidget(self.btn_pop_img)
         top_bar.addWidget(self.btn_fs_img)
         lay.addLayout(top_bar)

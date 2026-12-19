@@ -70,7 +70,8 @@ from mwi_lab.gui.plotting import MarkerPlotWidget, MarkerTableWidget
 from mwi_lab.gui.project import HistoryView, ProblemsView, ProjectExplorer, ProjectModel
 from mwi_lab.gui.session import save_session
 from mwi_lab.gui.state import AppState
-from mwi_lab.gui.theme import ThemeName, apply_theme, style_plot_widget
+from mwi_lab.gui.shell.plot_toolbar import PlotToolbar
+from mwi_lab.gui.theme import ThemeName, apply_plot_theme_everywhere, apply_theme
 from mwi_lab.gui.widgets import make_secondary_button, safe_text
 from mwi_lab.gui.workers import TaskDispatcher
 from mwi_lab.logging_config import configure_logging, get_logger
@@ -698,12 +699,9 @@ class MWILabMainWindow(
         self.act_toggle_theme.setText(
             "Switch to Dark Theme" if self.current_theme == "light" else "Switch to Light Theme"
         )
-        import pyqtgraph as pg
-
-        for plt_w in self.findChildren(pg.PlotWidget):
-            style_plot_widget(plt_w, self.current_theme)
-        for glw in self.findChildren(pg.GraphicsLayoutWidget):
-            style_plot_widget(glw, self.current_theme)
+        apply_plot_theme_everywhere(self, self.current_theme)
+        for tb in self.findChildren(PlotToolbar):
+            tb.sync_state()
         self.sparam_panel.refresh(self.dataset)
         self.validation_panel.refresh(self.dataset)
         self.preprocessing_panel.refresh(

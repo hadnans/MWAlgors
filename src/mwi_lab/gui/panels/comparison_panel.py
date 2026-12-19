@@ -31,6 +31,7 @@ from mwi_lab.gui.widgets import (
     make_page_header,
     make_primary_button,
     make_secondary_button,
+    make_split_toggle,
     right_aligned_row,
     safe_text,
 )
@@ -109,6 +110,10 @@ class ComparisonPanel(QWidget):
         bot_split.addWidget(c_txt)
         bot_split.addWidget(c_plt)
         bot_split.setSizes([560, 520])
+        self.btn_split = make_split_toggle(
+            bot_split, "Toggle between side-by-side and stacked layout.", side_by_side=True
+        )
+        tab_cr_lay.addLayout(right_aligned_row(self.btn_split))
         tab_cr_lay.addWidget(bot_split)
 
         # Tab 2: Synced Side-by-Side & Difference Images

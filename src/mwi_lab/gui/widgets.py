@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -52,6 +52,21 @@ def make_secondary_button(text: str, tooltip: str = "", slot: Optional[Callable]
         btn.setToolTip(tooltip)
     if slot is not None:
         btn.clicked.connect(slot)
+    return btn
+
+
+def make_split_toggle(
+    splitter: Any, tooltip: str = "Show the two plots side by side.", side_by_side: bool = False
+) -> QPushButton:
+    """Checkable "Split" button: flips `splitter` between stacked (vertical) and side-by-side (horizontal)."""
+    btn = make_secondary_button("Split ⧉", tooltip)
+    btn.setCheckable(True)
+
+    def _apply(on: bool) -> None:
+        splitter.setOrientation(Qt.Orientation.Horizontal if on else Qt.Orientation.Vertical)
+
+    btn.toggled.connect(_apply)
+    btn.setChecked(side_by_side)
     return btn
 
 
