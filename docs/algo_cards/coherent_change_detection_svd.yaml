@@ -1,0 +1,26 @@
+- action: new
+  improves: null
+  name: Coherent Change Detection (CCD) & Differential S-Parameter SVD Tracking
+  proposed_algorithm_id: coherent_change_detection_svd
+  category: "NEW:Temporal / Differential Imaging"
+  input_lane: "NEW:multistatic_K_stack (S_stack [n_sessions, n_tx, n_rx, n_freq])"
+  role: preprocessing
+  kind: analysis
+  output_kind: features
+  regularizer: subspace_rank
+  principle: "Complex sample coherence gamma(t_i, t_j) + SVD singular-value drift on Delta S(t)"
+  math_summary: |
+    $$\gamma_{ij} = \frac{\bigl|\sum_{c,f} S_i(c,f)\, S_j^*(c,f)\bigr|}{\sqrt{\sum_{c,f}|S_i(c,f)|^2 \sum_{c,f}|S_j(c,f)|^2}},\qquad
+    \Delta S_{\text{stack}} = U \Sigma V^H \implies r_k = \sigma_k / \sum_m \sigma_m$$
+  params:
+    - {name: ref_session, type: int, default: 0, min: 0, max: 1000, unit: "", help: "Baseline session index t0"}
+    - {name: top_k_modes, type: int, default: 3, min: 1, max: 10, unit: "", help: "Number of SVD temporal modes to track"}
+    - {name: phase_only, type: bool, default: false, min: null, max: null, unit: "", help: "Normalize amplitudes to isolate pure phase-shift changes"}
+  requirements: [requires_complex_phase]
+  min_channels: 2
+  compute_cost: trivial
+  complexity: "O(T^2 * M * F)"
+  failure_modes: "Channel/time diagnostic only (no spatial localization); uncalibrated VNA cable drift produces false coherence drop."
+  validation_test: "Synthetic 10-session S-parameter stack with gradual permittivity ramp starting at session 5: verify coherence drops monotonically after session 5 and sigma_1 captures >90% of change energy."
+  psf_theory: null
+  pipeline_position: "Upstream gatekeeper before differential_dbim_csi."

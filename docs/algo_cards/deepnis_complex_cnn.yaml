@@ -1,0 +1,26 @@
+- action: both
+  improves: ann_direct_inversion
+  name: DeepNIS Complex-Valued Cascaded Residual CNN
+  proposed_algorithm_id: deepnis_complex_cnn
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: learned_prior
+  principle: "chi^(k) = chi^(k-1) + f_{theta_k}(chi^(k-1)), chi^(0) = BP(E^s)"
+  math_summary: |
+    Start from complex-valued backpropagation estimate $\chi^{(0)} = \text{BP}(E^s)$ as 2-channel $(\text{Re}, \text{Im})$ tensor, refined by $K=3$ cascaded residual CNN modules with deep supervision:
+    $$\chi^{(k)} = \chi^{(k-1)} + \mathcal{R}_{\theta_k}(\chi^{(k-1)}), \quad k = 1, \dots, K$$
+  params:
+    - {name: n_modules, type: int, default: 3, min: 1, max: 5, unit: modules, help: "Number of cascaded CNN refinement modules"}
+    - {name: hidden_channels, type: int, default: 32, min: 16, max: 64, unit: channels, help: "Residual block channel width"}
+    - {name: learning_rate, type: float, default: 1e-3, min: 1e-5, max: 1e-2, unit: "", help: "Adam learning rate"}
+  requirements: [requires_complex_phase, requires_multistatic, requires_forward_model, requires_training_data, requires_torch]
+  min_channels: 8
+  compute_cost: medium
+  complexity: "O(K * P * C^2 * k^2) inference after BP init"
+  failure_modes: "Sensitive to background/geometry shift relative to training set; requires retraining if antenna radius or frequency changes."
+  validation_test: "Training data recipe: 1,000-2,000 2-D MoM TM phantoms (64x64 grid, 16-32 antennas, eps_r=1.5-3.5, AWGN). Evaluate SSIM and NRMSE across K=1,2,3 modules vs BP and CSI."
+  psf_theory: null
+  pipeline_position: "Replaces ann_direct_inversion (MLP) placeholder on multistatic_K."

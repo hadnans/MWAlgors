@@ -1,0 +1,30 @@
+- action: new
+  improves: null
+  name: S-Parameter Passivity, Reciprocity, Causality & SNR/Drift Audit
+  proposed_algorithm_id: sparam_physicality_audit
+  category: "NEW:Data Quality"
+  input_lane: freq_complex
+  role: "NEW:data_quality"
+  kind: analysis
+  output_kind: "NEW:quality_report"
+  regularizer: none
+  principle: "sigma_max(S(f)) <= 1, ||S-S^T||_F small, Hilbert/Kramers-Kronig residual small"
+  math_summary: |
+    Per frequency $f$ and port matrix $S(f) \in \mathbb{C}^{M \times M}$:
+    - **Passivity:** $\max_f \sigma_{\max}(S(f)) \le 1 + \tau_p$.
+    - **Reciprocity:** $\max_f \|S(f) - S(f)^T\|_F / \|S(f)\|_F \le \tau_r$.
+    - **Causality (Kramers-Kronig):** $\mathcal{R}_{\text{KK}} = \|\text{Im}(S_{ij}) + \mathcal{H}\{\text{Re}(S_{ij})\}\|_2 / \|S_{ij}\|_2$ on windowed uniform grid (Triverio et al. 2007).
+    - **SNR:** Estimated from late-time noise floor of IFFT($S_{ij}$).
+  params:
+    - {name: passivity_tol, type: float, default: 1e-2, min: 1e-5, max: 0.1, unit: "", help: "Tolerance above unity singular value"}
+    - {name: reciprocity_tol, type: float, default: 5e-2, min: 1e-4, max: 0.5, unit: ratio, help: "Max relative ||S - S^T||_F"}
+    - {name: causality_tail_ratio, type: float, default: 0.05, min: 0.0, max: 0.5, unit: ratio, help: "Acceptable band-limited Hilbert residual"}
+    - {name: snr_warn_db, type: float, default: 15.0, min: 0.0, max: 50.0, unit: dB, help: "Minimum acceptable per-channel SNR"}
+  requirements: [requires_complex_phase, requires_uniform_frequency_grid]
+  min_channels: 1
+  compute_cost: trivial
+  complexity: "O(F * M^3 + M^2 * F log F)"
+  failure_modes: "Active amplifiers intentionally violate passivity; finite bandwidth causes edge artifacts in discrete Hilbert transforms (warn rather than hard-fail)."
+  validation_test: "Test on (1) synthetic reciprocal lossless 8-port MoM network (passivity <= 1.0, reciprocity < 1e-6) and (2) corrupted S*1.15 with swapped S12/S21 (both fail)."
+  psf_theory: null
+  pipeline_position: "First node immediately after loading .sNp Touchstone files."

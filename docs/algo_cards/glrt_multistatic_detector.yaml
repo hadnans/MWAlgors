@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Generalized Likelihood Ratio Test (GLRT) Multistatic Detector
+  proposed_algorithm_id: glrt_multistatic_detector
+  category: "NEW:Detection & Decision"
+  input_lane: multistatic_K
+  role: "NEW:detection"
+  kind: image
+  output_kind: "NEW:detection_report"
+  regularizer: diagonal_loading
+  principle: "T_GLRT(r) = |a^H R^{-1} y|^2 / ((a^H R^{-1} a)(1 + (1/L) y^H R^{-1} y))"
+  math_summary: |
+    Under $\mathcal{H}_0: \mathbf{y} = \mathbf{n} \sim \mathcal{CN}(\mathbf{0}, \mathbf{R})$ vs. $\mathcal{H}_1: \mathbf{y} = \alpha \mathbf{a}(\mathbf{r}) + \mathbf{n}$ with sample covariance $\hat{\mathbf{R}} = \frac{1}{L}\sum_{l=1}^L \mathbf{y}_l \mathbf{y}_l^H + \lambda I$:
+    $$T_{\text{GLRT}}(\mathbf{r}) = \frac{|\mathbf{a}(\mathbf{r})^H \hat{\mathbf{R}}^{-1} \mathbf{y}|^2}{\big(\mathbf{a}(\mathbf{r})^H \hat{\mathbf{R}}^{-1} \mathbf{a}(\mathbf{r})\big)\big(1 + \frac{1}{L}\mathbf{y}^H \hat{\mathbf{R}}^{-1} \mathbf{y}\big)}$$
+    Thresholded via target $P_{fa}$ or Benjamini-Hochberg False Discovery Rate (FDR) control across pixels.
+  params:
+    - {name: diag_loading, type: float, default: 1e-2, min: 1e-6, max: 1.0, unit: "", help: "Diagonal loading fraction of trace(R)/M"}
+    - {name: fdr_alpha, type: float, default: 0.05, min: 1e-4, max: 0.2, unit: prob, help: "Target FDR for Benjamini-Hochberg mask"}
+    - {name: use_fdr, type: bool, default: true, min: null, max: null, unit: "", help: "Use grid-wide FDR control instead of single-cell P_fa"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(M^3 F + P M^2 F)"
+  failure_modes: "Template mismatch (wrong background velocity/dispersion) degrades |a^H R^{-1} y|; insufficient clutter snapshots L < M requires strong diagonal loading."
+  validation_test: "Synthetic multistatic 2-D point-scatterer phantom (12 antennas, 1-6 GHz, 15 dB SNR): compute ROC/AUC across 20 noise realizations; assert AUC > 0.95 and empirical FDR <= fdr_alpha."
+  psf_theory: "Mainlobe width matches matched-filter diffraction limit ~ lambda_min / 2."
+  pipeline_position: "After calibration and skin/background subtraction on K(f); outputs detection_report + mask."

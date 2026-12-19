@@ -1,0 +1,27 @@
+- action: improve
+  improves: rma
+  name: Non-Uniform / Cylindrical & Irregular-Array RMA (NUFFT Stolt Migration)
+  proposed_algorithm_id: nufft_rma
+  category: A
+  input_lane: freq_complex
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: none
+  principle: "I(r) = IFFT_3D{ NUFFT_k->kz[ S(k_x, k_y, omega) * exp(j k_z z_0) ] } using exact spherical-wave dispersion"
+  math_summary: |
+    Transform spatial data $s(x, y, \omega)$ to wavenumber domain $S(k_x, k_y, \omega)$ via 2-D Type-1 NUFFT (irregular coordinates) or 2-D FFT (uniform). Map $k_z = \sqrt{4k(\omega)^2 - k_x^2 - k_y^2}$ onto uniform $k_z$ via Stolt interpolation or Type-3 NUFFT:
+    $$I(x, y, z) = \mathcal{F}_{k_x, k_y, k_z}^{-1}\!\left\{\operatorname{Stolt}\!\left[S(k_x, k_y, \omega)\, e^{j k_z z_0}\right]\right\}$$
+    For cylindrical arrays, replace $(k_x, k_y)$ with cylindrical harmonic FFT in $\theta$ and axial FFT in $z$ (Sheen et al., 2001).
+  params:
+    - {name: geometry_mode, type: choice, default: planar_irregular, min: null, max: null, unit: "", help: "planar_irregular | cylindrical | uniform_stolt"}
+    - {name: nufft_tol, type: float, default: 1e-6, min: 1e-9, max: 1e-2, unit: "", help: "FINUFFT relative tolerance"}
+    - {name: oversample, type: float, default: 2.0, min: 1.0, max: 4.0, unit: "", help: "Wavenumber grid oversampling factor"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 8
+  compute_cost: low
+  complexity: "O(P log P + M * F)"
+  failure_modes: "Requires spatial sampling fine enough to avoid wavenumber aliasing; degrades in strongly heterogeneous media."
+  validation_test: "Irregularly jittered (0.2*lambda) planar/cylindrical point-scatterer dataset: verify peak localization <= 1 mm and SNR within 1 dB of exact BPA at <1/10 runtime."
+  psf_theory: "Delta_range = c / (2 B); Delta_cross = lambda_c / (2 * sin(theta_max/2))."
+  pipeline_position: "Directly follows calibrated freq_complex lane; fastest route to 2-D/3-D qualitative images."

@@ -1,0 +1,29 @@
+- action: improve
+  improves: dmas
+  name: Double-Stage & Fast O(M) DMAS with Coherence Factor (DS-DMAS / DMAS-CF)
+  proposed_algorithm_id: ds_dmas_cf
+  category: A
+  input_lane: time_traces
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: multiplicative
+  principle: "Algebraic O(M) reformulation of DMAS pairwise products plus second-stage spatial correlation and CF weighting"
+  math_summary: |
+    Let $y_m = \operatorname{sgn}(x_m)\sqrt{|x_m|}$. The standard $O(M^2)$ DMAS sum equals:
+    $$y_{\text{DMAS}} = \frac{1}{2}\left[\left(\sum_{m=1}^M y_m\right)^2 - \sum_{m=1}^M y_m^2\right]$$
+    Double-Stage DMAS (DS-DMAS) groups first-stage products into $M-1$ coherent sub-sums $d_i$ and applies a second DMAS stage:
+    $$y_{\text{DS-DMAS}} = \operatorname{BPF}_{2f_0}\!\left\{\sum_{i=1}^{M-2}\sum_{j=i+1}^{M-1} \operatorname{sgn}(d_i d_j)\sqrt{|d_i d_j|}\right\}$$
+  params:
+    - {name: stage_mode, type: choice, default: fast_dmas_cf, min: null, max: null, unit: "", help: "fast_dmas_cf | ds_dmas | f_dmas"}
+    - {name: bpf_low_frac, type: float, default: 1.4, min: 0.5, max: 2.0, unit: "f0", help: "Lower bandpass cutoff as multiple of center freq f0"}
+    - {name: bpf_high_frac, type: float, default: 2.6, min: 1.5, max: 4.0, unit: "f0", help: "Upper bandpass cutoff as multiple of center freq f0"}
+    - {name: apply_cf, type: bool, default: true, min: null, max: null, unit: "", help: "Multiply output by O(M) pairwise coherence factor"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 4
+  compute_cost: low
+  complexity: "O(P * M) (down from O(P * M^2) for naive DMAS)"
+  failure_modes: "Nonlinear product distorts relative target amplitudes (weak scatterer suppression next to strong reflector); requires BPF centered at 2*f0 to remove DC component."
+  validation_test: "Point-scatterer array with 2 targets of equal and 10 dB unequal reflectivity: verify O(M) DMAS matches explicit O(M^2) DMAS to <1e-12 relative error and DS-DMAS lowers sidelobes >= 6 dB vs DMAS."
+  psf_theory: "Effective lateral wavelength halved (centered at 2*f0); exact nonlinear PSF measured numerically."
+  pipeline_position: "Replaces naive O(M^2) DMAS after clutter removal; feeds into CFAR/CLEAN/Otsu."

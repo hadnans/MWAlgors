@@ -1,0 +1,43 @@
+pci_coherence_weighting|improve|cf_das|time_traces|reconstruction|image
+ds_dmas_cf|improve|dmas|time_traces|reconstruction|image
+eibmv_rcb_auto|improve|robust_capon|time_traces|reconstruction|image
+mf_tr_music_dort|improve|tr_music|multistatic_K|reconstruction|image
+nufft_rma|improve|rma|freq_complex|reconstruction|image
+tikhonov_auto_lambda_suite|improve|born_tikhonov|multistatic_K|regularized_inverse|image
+mf_mr_csi|improve|csi|multistatic_K|nonlinear_inverse|image
+dcs_bps_unet_inversion|both|hybrid_bim_cnn|multistatic_K|nonlinear_inverse|image
+deepnis_complex_cnn|both|ann_direct_inversion|multistatic_K|nonlinear_inverse|image
+complex_valued_cnn_classifier|improve|cnn|image|learned|analysis
+nested_group_cv_classifier_pipeline|improve|ml_lab_classical_classifiers|features|feature_extraction|analysis
+vna_calibration_suite_skrf|improve|solt_trl_2xthru_afr|freq_complex|calibration|transform
+skin_artifact_removal_har|improve|background_subtraction|time_traces|preprocessing|transform
+richardson_lucy_clean|improve|clean|image|postprocessing|postprocess
+mist_beamformer|new|null|freq_complex|reconstruction|image
+volumetric_3d_beamformer|new|null|time_traces|reconstruction|image
+refracted_ray_beamformer|new|null|time_traces|reconstruction|image
+dbim|new|null|multistatic_K|nonlinear_inverse|image
+dbim_twist|new|null|multistatic_K|nonlinear_inverse|image
+fft_som|new|null|multistatic_K|nonlinear_inverse|image
+lp_banach_inversion|new|null|multistatic_K|nonlinear_inverse|image
+lsm_factorization|new|null|multistatic_K|reconstruction|image
+dip_mom_untrained_inversion|new|null|multistatic_K|nonlinear_inverse|image
+unrolled_som_cie_net|new|null|multistatic_K|nonlinear_inverse|image
+pinn_helmholtz_2d_inverse|new|null|freq_complex|nonlinear_inverse|image
+antenna_phase_center_comp|new|null|freq_complex|calibration|transform
+insitu_mutual_coupling_cal|new|null|multistatic_K|calibration|transform
+entropy_pga_autofocus|new|null|freq_complex|preprocessing|transform
+cfar_2d_ca_os|new|null|image|"NEW:detection"|postprocess
+glrt_multistatic_detector|new|null|multistatic_K|"NEW:detection"|image
+clutter_adaptive_np_threshold|new|null|image|"NEW:detection"|postprocess
+laplace_gn_posterior|new|null|multistatic_K|postprocessing|postprocess
+eki_inversion|new|null|multistatic_K|nonlinear_inverse|image
+sbl_bayesian_inversion|new|null|multistatic_K|regularized_inverse|image
+bootstrap_confidence_map|new|null|any|postprocessing|postprocess
+differential_dbim_csi|new|null|"NEW:multistatic_K_pair (S_ref, S_cur each [n_tx, n_rx, n_freq])"|nonlinear_inverse|image
+coherent_change_detection_svd|new|null|"NEW:multistatic_K_stack (S_stack [n_sessions, n_tx, n_rx, n_freq])"|preprocessing|analysis
+array_design_optimizer|new|null|"NEW:array_geometry_spec (candidates[N_cand, 2|3], freq_grid[F], roi)"|"NEW:experiment_design"|analysis
+cs_freq_subsample_l1|new|null|freq_complex|regularized_inverse|image
+riemannian_covariance_tangent_space|new|null|multistatic_K|feature_extraction|analysis
+physics_guided_synthetic_augmentation|new|null|any|preprocessing|transform
+sim_to_real_domain_adaptation|new|null|any|learned|analysis
+sparam_physicality_audit|new|null|freq_complex|"NEW:data_quality"|analysis

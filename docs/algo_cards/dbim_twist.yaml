@@ -1,0 +1,29 @@
+- action: new
+  improves: null
+  name: Multi-Frequency DBIM-TwIST
+  proposed_algorithm_id: dbim_twist
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: l1
+  principle: "DBIM outer loop + TwIST inner solver for non-quadratic l1/TV linearized updates"
+  math_summary: |
+    $$\delta\chi_k = \arg\min_{\delta\chi} \left\{ \tfrac{1}{2}\|J_k \delta\chi - \mathbf{r}_k\|_2^2 + \lambda\,\Phi(\delta\chi) \right\}$$
+    $$x_{m+1} = (1-\alpha) x_{m-1} + (\alpha-\beta) x_m + \beta\,\Gamma_\lambda\!\left(x_m + J_k^H(\mathbf{r}_k - J_k x_m)\right)$$
+  params:
+    - {name: n_outer_iter, type: int, default: 15, min: 1, max: 60, unit: "", help: "Outer DBIM updates"}
+    - {name: n_inner_twist, type: int, default: 30, min: 5, max: 200, unit: "", help: "Inner TwIST iterations"}
+    - {name: lambda_sparse, type: float, default: 0.05, min: 1e-6, max: 10.0, unit: "", help: "Sparsity/TV regularization weight"}
+    - {name: twist_alpha, type: float, default: 1.8, min: 1.0, max: 2.0, unit: "", help: "TwIST two-step parameter alpha"}
+    - {name: twist_beta, type: float, default: 0.9, min: 0.1, max: 2.0, unit: "", help: "TwIST two-step parameter beta"}
+    - {name: penalty, type: choice, default: l1, min: null, max: null, unit: "", help: "l1 | tv_isotropic"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_background_reference, requires_forward_model]
+  min_channels: 8
+  compute_cost: very_high
+  complexity: "O(I_outer * (MoM_solve + I_inner * M * F * P))"
+  failure_modes: "Over-sparsifies smooth heterogeneous parenchyma if lambda_sparse is too high; sensitive to alpha/beta outside spectral bounds."
+  validation_test: "2-D Cole-Cole breast phantom (adipose + fibroglandular + 10 mm tumor) across 1-3 GHz; verify tumor dielectric contrast recovered within 20% with sharper edges than Tikhonov-DBIM."
+  psf_theory: null
+  pipeline_position: "Quantitative stage for high-contrast biomedical phantoms; feeds segmentation or Laplace UQ."

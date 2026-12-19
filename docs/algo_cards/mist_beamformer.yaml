@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Microwave Imaging via Space-Time (MIST) Beamforming
+  proposed_algorithm_id: mist_beamformer
+  category: A
+  input_lane: freq_complex
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: diagonal_loading
+  principle: "E(r) = sum_n |w_n(r)^H d_n(r)|^2 with per-channel FIR filter weights designed for unit gain at r and attenuation elsewhere"
+  math_summary: |
+    Solve constrained least-squares FIR design for length-$L$ weights $\mathbf{w}_m$ compensating background dispersion and radial spreading:
+    $$\min_{\mathbf{w}} \mathbf{w}^H \mathbf{R}_0 \mathbf{w} \quad \text{s.t.} \quad \mathbf{w}^H \mathbf{a}(\omega_k, r) = e^{-j\omega_k \tau_0} \;\forall \omega_k \in \Omega$$
+    $$I_{\text{MIST}}(r) = \sum_{n=n_0}^{n_0+N_w} \left|\sum_{m=1}^M \mathbf{w}_m^T(r)\, \mathbf{x}_m[n - n_m(r)]\right|^2$$
+  params:
+    - {name: fir_length, type: int, default: 11, min: 3, max: 31, unit: taps, help: "Length L of per-channel space-time FIR filter"}
+    - {name: reg_lambda, type: float, default: 1e-3, min: 1e-8, max: 1.0, unit: "", help: "Diagonal loading for FIR weight solve"}
+    - {name: window_len_ns, type: float, default: 0.5, min: 0.1, max: 5.0, unit: ns, help: "Time-window integration length around focal delay"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 4
+  compute_cost: high
+  complexity: "O(P * (M*L)^2 + P * M * L * F) (precomputable per grid/medium)"
+  failure_modes: "Sensitive to gross background dispersion mismatch between analytical design model and actual tissue; high CPU if weights are not cached."
+  validation_test: "2-D Cole-Cole dispersive tissue phantom with 5 mm tumor: verify off-target sidelobe attenuation >= 15 dB vs DAS and localization error <= 2 mm."
+  psf_theory: null
+  pipeline_position: "After HAR/Wiener skin-artifact removal; dispersion-robust alternative to DAS/DMAS."

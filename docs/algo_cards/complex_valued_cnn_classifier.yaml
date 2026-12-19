@@ -1,0 +1,28 @@
+- action: improve
+  improves: cnn
+  name: Complex-Valued Phase-Aware CNN (CV-CNN)
+  proposed_algorithm_id: complex_valued_cnn_classifier
+  category: C
+  input_lane: image
+  role: learned
+  kind: analysis
+  output_kind: features
+  regularizer: learned_prior
+  principle: "W * h = (A*x - B*y) + j(B*x + A*y) with complex batch norm and CReLU"
+  math_summary: |
+    For complex feature map $h = x + jy$ and complex kernel $W = A + jB$:
+    $$W * h = (A * x - B * y) + j(B * x + A * y), \qquad \mathbb{C}\text{ReLU}(z) = \text{ReLU}(\text{Re}\,z) + j\,\text{ReLU}(\text{Im}\,z)$$
+    Complex batch normalization whitens $(\text{Re}\,z, \text{Im}\,z)$ using the $2\times 2$ covariance matrix $V$: $\tilde{z} = V^{-1/2}(z - \mathbb{E}[z])$.
+  params:
+    - {name: base_channels, type: int, default: 16, min: 8, max: 64, unit: channels, help: "Base complex filter width (kept compact for small datasets)"}
+    - {name: n_blocks, type: int, default: 3, min: 2, max: 5, unit: blocks, help: "Number of complex conv-BN-CReLU-pool blocks"}
+    - {name: dropout, type: float, default: 0.25, min: 0.0, max: 0.6, unit: prob, help: "Dropout rate for small-data regularization"}
+    - {name: epochs, type: int, default: 40, min: 5, max: 200, unit: epochs, help: "Training epochs"}
+  requirements: [requires_complex_phase, requires_training_data, requires_torch]
+  min_channels: 2
+  compute_cost: medium
+  complexity: "O(P * sum_l C_{l-1} C_l k^2) per image (4x real MACs per complex width)"
+  failure_modes: "Degrades to RV-CNN if input is magnitude-only (envelope DAS/DMAS); unstable gradients if complex BN covariance is singular (add eps*I)."
+  validation_test: "Training data recipe: 200-500 2-D MoM TM synthetic phantoms (64x64, 8-16 antennas, 1-6 GHz, randomized tumor radius 3-10 mm, +-15% Cole-Cole permittivity, SNR 10-30 dB), grouped by phantom. Assert group-CV AUC > 0.90."
+  psf_theory: null
+  pipeline_position: "After complex BPA/CSI/Born reconstruction; replaces real-valued CNN placeholder."

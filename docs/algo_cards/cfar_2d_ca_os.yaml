@@ -1,0 +1,29 @@
+- action: new
+  improves: null
+  name: 2-D Cell-Averaging & Order-Statistic CFAR Detector (CA/OS-CFAR)
+  proposed_algorithm_id: cfar_2d_ca_os
+  category: "NEW:Detection & Decision"
+  input_lane: image
+  role: "NEW:detection"
+  kind: postprocess
+  output_kind: mask
+  regularizer: none
+  principle: "I(x,y) > alpha * Z(x,y), Z = mean(R) [CA] or R_{(k)} [OS]"
+  math_summary: |
+    For each Cell Under Test $(x,y)$ on power map $I(x,y) = |u(x,y)|^2$, exclude guard band $G$ and sample $N$ reference ring cells $\{r_1,\dots,r_N\}$:
+    - **CA-CFAR:** $Z = \frac{1}{N}\sum_{i=1}^N r_i$, $\alpha_{\text{CA}} = N(P_{fa}^{-1/N} - 1)$.
+    - **OS-CFAR (Rohling 1983):** $Z = r_{(k)}$ ($k \approx 0.75 N$), solving $P_{fa} = k \binom{N}{k} \frac{\Gamma(N - k + 1 + \alpha_{\text{OS}})\,\Gamma(k)}{\Gamma(N + 1 + \alpha_{\text{OS}})}$.
+  params:
+    - {name: variant, type: choice, default: os_cfar, min: null, max: null, unit: "", help: "ca_cfar | os_cfar | go_cfar | so_cfar"}
+    - {name: p_fa, type: float, default: 1e-3, min: 1e-6, max: 1e-1, unit: prob, help: "Target constant false-alarm probability"}
+    - {name: guard_cells, type: int, default: 2, min: 1, max: 10, unit: pixels, help: "Guard-band half-width (match PSF half-width)"}
+    - {name: ref_cells, type: int, default: 5, min: 2, max: 20, unit: pixels, help: "Reference ring half-width"}
+    - {name: os_rank_frac, type: float, default: 0.75, min: 0.5, max: 0.95, unit: frac, help: "Order statistic rank fraction k/N"}
+  requirements: []
+  min_channels: 1
+  compute_cost: low
+  complexity: "O(P) for CA-CFAR via integral image; O(P * N log N) for OS-CFAR"
+  failure_modes: "Guard window smaller than mainlobe PSF leaks target energy into reference ring (self-masking); heterogeneous boundaries elevate P_fa in CA-CFAR."
+  validation_test: "Test on (1) pure exponential clutter map (128x128) verifying empirical P_fa matches nominal within 2x, and (2) two targets separated by 2.5*FWHM verifying OS-CFAR detects both."
+  psf_theory: "Guard radius G >= ceil(FWHM / (2 * dx))."
+  pipeline_position: "After DAS/DMAS/BPA/MVDR reconstruction; replaces or precedes Otsu thresholding."

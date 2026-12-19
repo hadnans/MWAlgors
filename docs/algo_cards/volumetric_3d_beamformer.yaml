@@ -1,0 +1,28 @@
+- action: new
+  improves: null
+  name: 3-D Volumetric DAS / DMAS & Fast 3-D BPA (with Volumetric PSF)
+  proposed_algorithm_id: volumetric_3d_beamformer
+  category: A
+  input_lane: time_traces
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: none
+  principle: "I(x,y,z) = |sum_m w_m(r) s_m((||r_tx,m - r|| + ||r - r_rx,m||)/v)|^2 over a 3-D voxel grid"
+  math_summary: |
+    Extend `ImagingDomain` to 3-D voxels $\mathbf{r}=(x,y,z) \in \mathbb{R}^{N_x \times N_y \times N_z}$ with chunked vectorized delay interpolation:
+    $$I_{\text{3D-DAS}}(\mathbf{r}) = \left|\sum_{m=1}^{M} a_m(\mathbf{r})\, s_m\!\left(\frac{\|\mathbf{r}_{tx,m}-\mathbf{r}\|_2 + \|\mathbf{r}-\mathbf{r}_{rx,m}\|_2}{v_b}\right)\right|^2$$
+    Supports optional `dmas_fast` ($O(M)$ identity) and `das_cf`. Includes closed-form volumetric PSF calculator `psf_theory`.
+  params:
+    - {name: combiner, type: choice, default: das_cf, min: null, max: null, unit: "", help: "das | das_cf | dmas_fast | bpa_freq"}
+    - {name: voxel_size_mm, type: float, default: 2.5, min: 0.5, max: 20.0, unit: mm, help: "Isotropic 3-D voxel spacing"}
+    - {name: z_chunk, type: int, default: 8, min: 1, max: 64, unit: slices, help: "Number of z-slices processed per memory chunk"}
+    - {name: loss_comp_alpha, type: float, default: 0.0, min: 0.0, max: 50.0, unit: "Np/m", help: "Exponential tissue attenuation compensation"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 8
+  compute_cost: high
+  complexity: "O(N_x * N_y * N_z * M)"
+  failure_modes: "Memory exhaustion on fine grids without chunking; severe depth elongation for limited-aperture planar arrays."
+  validation_test: "Synthetic 3-D hemispherical array (16 antennas, 120 pairs) with 2 off-plane point scatterers: verify 3-D peak localization error <= 1 voxel and measured 3-D FWHM matches psf_theory within 20%."
+  psf_theory: "Delta_range = c / (2 B); Delta_lat = lambda_c / (2 sin(theta_az/2)); Delta_elev = lambda_c / (2 sin(theta_el/2))."
+  pipeline_position: "After 3-D skin/clutter removal; outputs 3-D volume consumed by MIP projection or 3-D blob detection."

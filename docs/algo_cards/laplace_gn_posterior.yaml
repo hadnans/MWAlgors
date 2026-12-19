@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Laplace Approximation / Gauss-Newton Hessian Posterior Covariance
+  proposed_algorithm_id: laplace_gn_posterior
+  category: "NEW:Uncertainty Quantification"
+  input_lane: multistatic_K
+  role: postprocessing
+  kind: postprocess
+  output_kind: "NEW:uncertainty_map"
+  regularizer: tikhonov
+  principle: "Sigma_post = (J^H Gamma_n^{-1} J + Gamma_prior^{-1})^{-1} evaluated at MAP estimate"
+  math_summary: |
+    $$p(\chi \mid \mathbf{y}) \approx \mathcal{N}\bigl(\chi_{\text{MAP}},\, \Sigma_{\text{post}}\bigr),\qquad
+    \Sigma_{\text{post}} = \bigl(J_{\text{MAP}}^H \Gamma_n^{-1} J_{\text{MAP}} + \Gamma_{\text{prior}}^{-1}\bigr)^{-1},\qquad
+    \sigma(\mathbf{r}_i) = \sqrt{[\Sigma_{\text{post}}]_{ii}}$$
+  params:
+    - {name: noise_var, type: float, default: 1e-4, min: 1e-10, max: 1.0, unit: "", help: "Measurement noise variance"}
+    - {name: prior_std, type: float, default: 1.0, min: 0.01, max: 20.0, unit: "", help: "Prior contrast standard deviation"}
+    - {name: low_rank_k, type: int, default: 50, min: 5, max: 300, unit: "", help: "Low-rank eigendecomposition rank for fast posterior covariance"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_forward_model]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(k * M * F * P + k^2 P) via low-rank Woodbury"
+  failure_modes: "Underestimates uncertainty for strongly multimodal nonlinear posteriors."
+  validation_test: "Linear Born forward test with known Gaussian noise: verify empirical coverage of 95% credible interval (+-1.96 sigma) across 50 noise draws is 93-97%."
+  psf_theory: "Posterior variance inversely proportional to Fisher information diag(J^H J)."
+  pipeline_position: "Directly after Born-Tikhonov, DBIM, or MR-GNI; outputs mean + per-pixel std map."

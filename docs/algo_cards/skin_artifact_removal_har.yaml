@@ -1,0 +1,28 @@
+- action: improve
+  improves: background_subtraction
+  name: Skin / Early-Time Artifact Removal Suite (Rotation Subtraction, Wiener/RLS, Entropy-Windowed HAR)
+  proposed_algorithm_id: skin_artifact_removal_har
+  category: D
+  input_lane: time_traces
+  role: preprocessing
+  kind: transform
+  output_kind: processed_signal
+  regularizer: wiener
+  principle: "x_clean,m(t) = x_m(t) - w_m^T X_{-m}(t) restricted to an entropy-derived early-time artifact window"
+  math_summary: |
+    1. **Hybrid Artifact Removal (HAR)** (Elahi et al., 2014): Compute normalized Shannon entropy $H(t)$ across channels to isolate the early-time artifact window $W_{\text{art}} = [0, t_{\min}]$, then estimate each channel's artifact via an adaptive Wiener filter over the remaining $M-1$ channels:
+    $$\mathbf{q}_m = \arg\min_{\mathbf{q}} \sum_{n \in W_{\text{art}}} \left(x_m[n] - \mathbf{q}^T \mathbf{b}_m[n]\right)^2, \qquad \tilde{x}_m[n] = x_m[n] - \mathbf{q}_m^T \mathbf{b}_m[n]$$
+    2. **Rotation Subtraction (RS)** (Klemm et al., 2009): $x_{\text{RS}, m} = x_m^{(\theta_1)} - x_m^{(\theta_2)}$.
+  params:
+    - {name: method, type: choice, default: har_wiener, min: null, max: null, unit: "", help: "har_wiener | rotation_subtraction | wiener_only | pca_ica"}
+    - {name: filter_order, type: int, default: 5, min: 1, max: 21, unit: taps, help: "Wiener FIR tap length per neighbor channel"}
+    - {name: entropy_smooth, type: int, default: 7, min: 3, max: 31, unit: samples, help: "Smoothing window for entropy curve minima detection"}
+    - {name: reg_delta, type: float, default: 1e-4, min: 1e-8, max: 1e-1, unit: "", help: "Tikhonov damping for Wiener normal equations"}
+  requirements: [requires_geometry]
+  min_channels: 4
+  compute_cost: low
+  complexity: "O(M^2 * N_t * filter_order)"
+  failure_modes: "Very shallow tumors overlapping early skin reflection can be partially attenuated; rotation subtraction requires symmetric array rotation."
+  validation_test: "2-D layered synthetic breast trace with strong skin echo (+30 dB above tumor): verify HAR suppresses skin peak >= 20 dB while attenuating tumor echo < 3 dB."
+  psf_theory: null
+  pipeline_position: "Directly after IFFT/ICZT time-domain conversion, before DAS/DMAS/MIST beamforming."

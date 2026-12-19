@@ -1,0 +1,28 @@
+- action: new
+  improves: null
+  name: Ensemble Kalman Inversion (EKI)
+  proposed_algorithm_id: eki_inversion
+  category: "NEW:Uncertainty Quantification"
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: "NEW:uncertainty_map"
+  regularizer: early_stopping
+  principle: "u_{n+1}^{(j)} = u_n^{(j)} + C_{up}(C_{pp} + Gamma)^{-1}(y_n^{(j)} - G(u_n^{(j)}))"
+  math_summary: |
+    $$\mathbf{p}_n^{(j)} = \mathcal{G}(u_n^{(j)}),\qquad
+    C_{up} = \frac{1}{J}\sum_{j=1}^J (u_n^{(j)} - \bar{u}_n)(\mathbf{p}_n^{(j)} - \bar{\mathbf{p}}_n)^H$$
+    $$u_{n+1}^{(j)} = u_n^{(j)} + C_{up}(C_{pp} + \Gamma)^{-1}\bigl(\mathbf{y} + \eta_n^{(j)} - \mathbf{p}_n^{(j)}\bigr)$$
+  params:
+    - {name: ensemble_size_J, type: int, default: 64, min: 16, max: 256, unit: "", help: "Ensemble particles"}
+    - {name: max_iter, type: int, default: 12, min: 1, max: 50, unit: "", help: "Artificial-time Kalman update iterations"}
+    - {name: noise_std, type: float, default: 0.01, min: 1e-6, max: 1.0, unit: "", help: "Measurement noise std for Gamma"}
+    - {name: discrepancy_tau, type: float, default: 1.05, min: 1.0, max: 2.0, unit: "", help: "Early stopping factor per Morozov discrepancy"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_background_reference, requires_forward_model]
+  min_channels: 8
+  compute_cost: very_high
+  complexity: "O(I * J * MoM_solve + I * (N^3 + J^2 P))"
+  failure_modes: "Ensemble collapse in small J; solutions restricted to linear span of initial ensemble."
+  validation_test: "2-D nonlinear MoM phantom with parameterized inclusion (position, radius, eps_r, sigma): verify mean converges within 10% and ensemble std shrinks monotonically."
+  psf_theory: null
+  pipeline_position: "Standalone derivative-free Bayesian solver for parameterized MWI phantoms."

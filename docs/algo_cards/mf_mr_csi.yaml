@@ -1,0 +1,29 @@
+- action: improve
+  improves: csi
+  name: Multi-Frequency & Frequency-Hopping Multiplicatively Regularized CSI (MF-MR-CSI)
+  proposed_algorithm_id: mf_mr_csi
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: multiplicative
+  principle: "F_n(w, chi) = [F_S(w) + F_D(w, chi)] * F_MR(chi)"
+  math_summary: |
+    $$F_S(w) = \sum_{f=1}^{F} \eta_{S,f} \sum_{t} \|E_{s,t,f} - G_{S,f} w_{t,f}\|_2^2,\qquad
+    F_D(w,\chi) = \sum_{f=1}^{F} \eta_{D,f} \sum_{t} \|\chi_f E_{i,t,f} - w_{t,f} + \chi_f G_{D,f} w_{t,f}\|_2^2$$
+    $$F_{MR}(\chi) = \frac{1}{V_D} \int_D \frac{|\nabla \chi(\mathbf{r})|^2 + \delta_n^2}{|\nabla \chi_{n-1}(\mathbf{r})|^2 + \delta_n^2}\, d\mathbf{r}$$
+  params:
+    - {name: mode, type: choice, default: frequency_hopping, min: null, max: null, unit: "", help: "simultaneous | frequency_hopping"}
+    - {name: n_iter_per_freq, type: int, default: 64, min: 10, max: 500, unit: "", help: "CG iterations per frequency stage"}
+    - {name: use_multiplicative_reg, type: bool, default: true, min: null, max: null, unit: "", help: "Enable adaptive weighted L2-TV multiplicative regularizer"}
+    - {name: positivity_constraint, type: bool, default: true, min: null, max: null, unit: "", help: "Enforce Re(eps_r)>=1 and sigma>=0"}
+    - {name: dispersion_model, type: choice, default: conductivity_scaling, min: null, max: null, unit: "", help: "none | conductivity_scaling | debye"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_background_reference, requires_forward_model]
+  min_channels: 8
+  compute_cost: high
+  complexity: "O(I * F * M * P log P) using 2-D FFT convolution for G_D"
+  failure_modes: "Severe model mismatch (3-D antenna effects approximated as 2-D line sources without incident-field calibration); wrong background permittivity."
+  validation_test: "2-D MoM TM Fresnel-like twin-dielectric cylinder phantom (eps_r=3.0 and 6.0) across 1-4 GHz with 5% Gaussian noise; assert NRMSE < 0.25 and positivity preserved."
+  psf_theory: null
+  pipeline_position: "After incident-field calibration / background subtraction; output feeds postprocessing mask or Laplace UQ."

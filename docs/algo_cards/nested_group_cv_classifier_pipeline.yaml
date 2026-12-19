@@ -1,0 +1,28 @@
+- action: improve
+  improves: ml_lab_classical_classifiers
+  name: Nested Group-CV Hyperparameter Tuning & Unbiased Evaluator
+  proposed_algorithm_id: nested_group_cv_classifier_pipeline
+  category: C
+  input_lane: features
+  role: feature_extraction
+  kind: analysis
+  output_kind: features
+  regularizer: none
+  principle: "E_true = (1/K_out) sum_k L(f_{theta*(D_tr^k)}(D_te^k)) strictly partitioned by phantom/subject group"
+  math_summary: |
+    Partition samples by group ID $g_i$ into $K_{\text{out}}$ outer folds. Inside each outer training split $D_{\text{tr}}^{(k)}$, tune $\theta$ via inner $K_{\text{in}}$-fold `GroupKFold`:
+    $$\theta^*_k = \arg\min_{\theta \in \Theta} \frac{1}{K_{\text{in}}} \sum_{j=1}^{K_{\text{in}}} \mathcal{L}(f_\theta, D_{\text{val}}^{(k,j)})$$
+    Refit scaler/PCA + estimator strictly inside $D_{\text{tr}}^{(k)}$ and evaluate on $D_{\text{te}}^{(k)}$.
+  params:
+    - {name: outer_splits, type: int, default: 5, min: 3, max: 10, unit: folds, help: "Outer GroupKFold splits"}
+    - {name: inner_splits, type: int, default: 3, min: 2, max: 5, unit: folds, help: "Inner GroupKFold splits"}
+    - {name: estimator, type: choice, default: svm_rbf, min: null, max: null, unit: "", help: "svm_linear | svm_rbf | random_forest | xgboost | logreg"}
+    - {name: scoring, type: choice, default: roc_auc, min: null, max: null, unit: "", help: "roc_auc | f1_macro | balanced_accuracy"}
+  requirements: []
+  min_channels: 1
+  compute_cost: low
+  complexity: "O(K_out * K_in * |Theta| * C_fit(N, d))"
+  failure_modes: "Fails if fewer than outer_splits unique groups exist (switch to LeaveOneGroupOut when N_groups < 10)."
+  validation_test: "Run on pure Gaussian noise X with random binary labels across 10 phantom groups: assert outer nested-CV ROC-AUC is centered near 0.50 (no leakage)."
+  psf_theory: null
+  pipeline_position: "Terminal evaluation node after PCA, wavelet scattering, or Riemannian tangent-space feature extraction."

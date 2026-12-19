@@ -1,0 +1,28 @@
+- action: new
+  improves: null
+  name: Compressive Sensing Random Frequency Subsampling + L1/NUFFT Reconstruction
+  proposed_algorithm_id: cs_freq_subsample_l1
+  category: "NEW:Array & Sampling Design"
+  input_lane: freq_complex
+  role: regularized_inverse
+  kind: image
+  output_kind: qualitative_map
+  regularizer: l1
+  principle: "min_x 0.5 || P_Omega A x - y_Omega ||_2^2 + lambda ||x||_1 via FISTA"
+  math_summary: |
+    For random/jittered frequency subset $\Omega \subset \{1,\dots,F\}$ ($F_{\text{sub}} \ll F$):
+    $$\hat{\mathbf{x}} = \arg\min_{\mathbf{x} \in \mathbb{C}^P} \frac{1}{2}\left\|\mathbf{P}_\Omega \mathbf{A}\mathbf{x} - \mathbf{y}_\Omega\right\|_2^2 + \lambda \|\mathbf{x}\|_1$$
+    Solved via FISTA with complex soft-thresholding $\mathcal{S}_\tau(z) = \frac{z}{|z|}\max(|z|-\tau, 0)$.
+  params:
+    - {name: subsample_frac, type: float, default: 0.3, min: 0.05, max: 1.0, unit: "", help: "Fraction of frequency points retained"}
+    - {name: lambda_l1, type: float, default: 0.05, min: 1e-5, max: 10.0, unit: "", help: "L1 penalty scaled relative to ||A^H y||_inf"}
+    - {name: max_iters, type: int, default: 50, min: 10, max: 500, unit: "", help: "Maximum FISTA iterations"}
+    - {name: seed, type: int, default: 42, min: 0, max: 100000, unit: "", help: "RNG seed for frequency mask"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(I * M * F_sub * P) or O(I * P log P) with NUFFT"
+  failure_modes: "Degrades on dense non-sparse distributed clutter when subsample_frac < 0.2; uniform subsampling creates grating lobes."
+  validation_test: "3 synthetic point scatterers at F=201 frequencies subsampled to 30% (F_sub=60): verify L1-CS recovers all 3 peaks <= 1 mm and PSLR > 15 dB better than direct backprojection."
+  psf_theory: null
+  pipeline_position: "Alternative to full-sweep BPA/RMA for accelerated stepped-frequency VNA acquisition."

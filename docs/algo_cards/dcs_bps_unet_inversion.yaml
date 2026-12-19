@@ -1,0 +1,28 @@
+- action: both
+  improves: hybrid_bim_cnn
+  name: Dominant Current Scheme & Backpropagation U-Net (DCS-UNet / BPS-UNet)
+  proposed_algorithm_id: dcs_bps_unet_inversion
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: learned_prior
+  principle: "chi_hat = U_theta(chi_DCS or chi_BPS)"
+  math_summary: |
+    Compute physics-informed initial guess before 2-D U-Net refinement:
+    $$\mathbf{J}^{\text{bp}}_l = \gamma_l \mathbf{G}_S^H \mathbf{E}^s_l, \qquad \chi_{\text{DCS}} = \frac{\sum_l (\mathbf{E}_l^i + \mathbf{G}_D \mathbf{J}_l^d)^* \mathbf{J}_l^d}{\sum_l |\mathbf{E}_l^i + \mathbf{G}_D \mathbf{J}_l^d|^2}$$
+    where $\mathbf{J}_l^d$ combines the first $L$ SVD modes of $\mathbf{G}_S$ with low-frequency $\mathbf{G}_D$ correction. Feed $[\text{Re}\,\chi_{\text{init}}, \text{Im}\,\chi_{\text{init}}]$ into $\mathcal{U}_\theta$ trained with MSE + optional MoM physics loss.
+  params:
+    - {name: scheme, type: choice, default: dcs, min: null, max: null, unit: "", help: "Physics initializer: dcs | bps"}
+    - {name: svd_modes, type: int, default: 15, min: 3, max: 64, unit: modes, help: "Number of dominant SVD modes L for DCS"}
+    - {name: base_channels, type: int, default: 32, min: 16, max: 64, unit: channels, help: "U-Net encoder base width"}
+    - {name: use_physics_loss, type: bool, default: true, min: null, max: null, unit: "", help: "Add MoM current/field consistency penalty"}
+  requirements: [requires_complex_phase, requires_multistatic, requires_forward_model, requires_training_data, requires_torch]
+  min_channels: 8
+  compute_cost: medium
+  complexity: "O(M^2 F + P^2) for DCS init + O(P * C^2) U-Net forward (<1 s inference)"
+  failure_modes: "Degrades on strongly out-of-distribution contrast (>2x training eps_r) or severe antenna model mismatch."
+  validation_test: "Training data recipe: 1,000-5,000 2-D MoM TM phantoms (64x64 grid, 16-32 antennas, eps_r in [1.5, 4.0] or breast Cole-Cole profiles, 5-20% AWGN). Validate NRMSE and SSIM against ground truth."
+  psf_theory: null
+  pipeline_position: "Directly on calibrated K(f) -> quantitative permittivity/conductivity map."

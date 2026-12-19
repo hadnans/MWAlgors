@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Riemannian Covariance Tangent-Space Feature Extractor
+  proposed_algorithm_id: riemannian_covariance_tangent_space
+  category: C
+  input_lane: multistatic_K
+  role: feature_extraction
+  kind: analysis
+  output_kind: features
+  regularizer: diagonal_loading
+  principle: "s_i = upper(log(P_ref^{-1/2} C_i P_ref^{-1/2}))"
+  math_summary: |
+    Form HPD/SPD covariance across frequencies $C_i = \frac{1}{F}\sum_{f=1}^F K_i(f) K_i(f)^H + \lambda I$, compute Riemannian geometric mean $P_{\text{ref}}$ minimizing $\sum_i \|\log(P^{-1/2} C_i P^{-1/2})\|_F^2$, and map to tangent space:
+    $$S_i = P_{\text{ref}}^{1/2} \log(P_{\text{ref}}^{-1/2} C_i P_{\text{ref}}^{-1/2}) P_{\text{ref}}^{1/2}$$
+  params:
+    - {name: reg_loading, type: float, default: 1e-4, min: 1e-8, max: 1e-1, unit: "", help: "Diagonal loading for strict positive definiteness"}
+    - {name: metric, type: choice, default: riemann, min: null, max: null, unit: "", help: "riemann | logeuclid | euclid"}
+    - {name: use_real_embedding, type: bool, default: true, min: null, max: null, unit: "", help: "Embed complex HPD into real 2Mx2M SPD matrix"}
+    - {name: freq_subband_bins, type: int, default: 1, min: 1, max: 8, unit: bands, help: "Frequency sub-bands to concatenate"}
+  requirements: [requires_complex_phase, requires_multistatic]
+  min_channels: 2
+  compute_cost: low
+  complexity: "O(N * F * M^2 + I * N * M^3)"
+  failure_modes: "Rank-deficient covariance when F < M (mitigated by diagonal loading); high dimensionality when M=32."
+  validation_test: "40 synthetic 2-D MoM scans (homogeneous vs 10 mm inclusion, 8 antennas, 20 dB SNR): verify SPD eigenvalues > 0, affine geodesic invariance, and group-CV AUC > 0.90."
+  psf_theory: null
+  pipeline_position: "After calibration/background subtraction on K(f); before nested_group_cv_classifier_pipeline."

@@ -1,0 +1,26 @@
+- action: new
+  improves: null
+  name: Linear Sampling Method (LSM) / Factorization Method
+  proposed_algorithm_id: lsm_factorization
+  category: B
+  input_lane: multistatic_K
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: tikhonov
+  principle: "Indicator I(z) = 1 / ||g_z||_2 where K g_z = Phi_z (LSM) or (K*K)^{1/4} g_z = Phi_z (FM)"
+  math_summary: |
+    $$\text{LSM: } (K^H K + \alpha I) g_z = K^H \Phi_z,\quad I_{\text{LSM}}(z) = \frac{1}{\|g_z\|_2}$$
+    $$\text{FM: } I_{\text{FM}}(z) = \left[\sum_{j=1}^{M} \frac{|\langle \Phi_z, v_j\rangle|^2}{\sigma_j}\right]^{-1}$$
+  params:
+    - {name: variant, type: choice, default: factorization, min: null, max: null, unit: "", help: "lsm | factorization"}
+    - {name: freq_index, type: optional_int, default: null, min: 0, max: 2000, unit: "", help: "Single frequency index or null to average across band"}
+    - {name: alpha_tikhonov, type: float, default: 1e-3, min: 1e-8, max: 1.0, unit: "", help: "Regularization for LSM normal equations"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic]
+  min_channels: 8
+  compute_cost: low
+  complexity: "O(F * (M^3 + P * M^2))"
+  failure_modes: "Degrades with sparse/limited-view antenna apertures (< 16 surrounding antennas) or high noise inflating small singular values."
+  validation_test: "2-D MoM TM multi-object phantom (one dielectric, one PEC); verify indicator peaks sharply inside both supports with IoU > 0.7 after thresholding."
+  psf_theory: null
+  pipeline_position: "Fast qualitative support prior to initialize Level-Set, DBIM, or MR-CSI bounding mask."

@@ -1,0 +1,29 @@
+- action: new
+  improves: null
+  name: Sparse Bayesian Learning (SBL / Block-SBL)
+  proposed_algorithm_id: sbl_bayesian_inversion
+  category: "NEW:Uncertainty Quantification"
+  input_lane: multistatic_K
+  role: regularized_inverse
+  kind: image
+  output_kind: "NEW:uncertainty_map"
+  regularizer: l1
+  principle: "Automatic Relevance Determination (ARD) Gaussian prior with EM hyperparameter updates"
+  math_summary: |
+    $$p(\mathbf{x}\mid\boldsymbol{\gamma}) = \mathcal{N}(\mathbf{0}, \operatorname{diag}(\boldsymbol{\gamma})),\qquad
+    \Sigma_x = \left(\sigma_n^{-2} A^H A + \operatorname{diag}(\boldsymbol{\gamma})^{-1}\right)^{-1},\qquad
+    \boldsymbol{\mu}_x = \sigma_n^{-2}\Sigma_x A^H \mathbf{y}$$
+    $$\gamma_i^{\text{new}} = |\mu_{x,i}|^2 + [\Sigma_x]_{ii}$$
+  params:
+    - {name: max_iter, type: int, default: 50, min: 5, max: 300, unit: "", help: "EM / Woodbury iterations"}
+    - {name: noise_var_init, type: float, default: 1e-3, min: 1e-8, max: 1.0, unit: "", help: "Initial noise variance"}
+    - {name: learn_noise_var, type: bool, default: true, min: null, max: null, unit: "", help: "Jointly estimate measurement noise variance"}
+    - {name: basis, type: choice, default: pixel, min: null, max: null, unit: "", help: "pixel | wavelet_block (for non-sparse tissues)"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_forward_model]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(I * N^2 P) via Woodbury identity when N << P"
+  failure_modes: "Dense inversion scales poorly without Woodbury pruning; pixel-basis SBL over-prunes extended continuous organs."
+  validation_test: "2-D Born sparse point-scatterer test (3 targets, 15 dB SNR): verify localization error < 0.15 lambda and posterior variance concentrated on scatterer support."
+  psf_theory: null
+  pipeline_position: "Alternative to ISTA/FISTA/OMP when automatic sparsity + variance map are needed."

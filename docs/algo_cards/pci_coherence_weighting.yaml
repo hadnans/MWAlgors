@@ -1,0 +1,27 @@
+- action: improve
+  improves: cf_das
+  name: Phase / Sign / Circular / Vector Coherence Factor Weighting (PCF, SCF, CCF, VCF)
+  proposed_algorithm_id: pci_coherence_weighting
+  category: A
+  input_lane: time_traces
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: multiplicative
+  principle: "I_PCI(r) = W(r) * I_DAS(r), where W(r) in [0, 1] measures instantaneous phase concentration across channels"
+  math_summary: |
+    Given delayed analytic signals $z_m(r) = s_m(\tau_m(r)) + j\,\mathcal{H}\{s_m(\tau_m(r))\}$ with phases $\phi_m(r)=\arg(z_m(r))$ and signs $b_m(r)=\operatorname{sgn}(\operatorname{Re}\{z_m(r)\})$:
+    $$\text{PCF}(r) = \max\!\left(0,\, 1 - \frac{\gamma}{\sigma_0}\,\operatorname{std}_m(\phi_m^{\text{aux}}(r))\right), \quad \sigma_0 = \frac{\pi}{\sqrt{3}}$$
+    $$\text{SCF}(r) = \left|1 - \sqrt{1 - \left(\frac{1}{M}\sum_{m=1}^M b_m(r)\right)^2}\right|^p, \qquad \text{VCF}(r) = \left|\frac{1}{M}\sum_{m=1}^M \frac{z_m(r)}{|z_m(r)| + \epsilon}\right|^p$$
+  params:
+    - {name: mode, type: choice, default: vcf, min: null, max: null, unit: "", help: "Coherence factor variant: pcf, scf, ccf, or vcf"}
+    - {name: exponent, type: float, default: 1.0, min: 0.25, max: 4.0, unit: "", help: "Sensitivity exponent p (or gamma for PCF)"}
+    - {name: smooth_sigma, type: float, default: 0.0, min: 0.0, max: 3.0, unit: px, help: "Optional Gaussian smoothing for SCF binarization artifacts"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 4
+  compute_cost: low
+  complexity: "O(P * M)"
+  failure_modes: "Over-suppresses weak diffuse scatterers when channels are misaligned by velocity errors or phase-center offsets; SCF exhibits local binarization speckle without smoothing."
+  validation_test: "Two point scatterers in homogeneous medium with uncorrelated Gaussian noise (SNR=10 dB): verify VCF/PCF strictly lowers sidelobe peak relative to DAS while preserving peak location within 0.5 px."
+  psf_theory: "No closed-form linear PSF (nonlinear multiplicative weighting); main-lobe width narrows monotonically with exponent p."
+  pipeline_position: "After time-domain clutter removal and DAS delay alignment; before CFAR or Otsu thresholding."

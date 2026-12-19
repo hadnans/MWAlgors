@@ -1,0 +1,26 @@
+- action: new
+  improves: null
+  name: Sim-to-Real Transfer Learning & Domain Adaptation Wrapper
+  proposed_algorithm_id: sim_to_real_domain_adaptation
+  category: C
+  input_lane: any
+  role: learned
+  kind: analysis
+  output_kind: features
+  regularizer: learned_prior
+  principle: "theta_real = argmin_{theta_head} L_task(D_meas) + lambda_adapt L_align(f(D_sim), f(D_meas))"
+  math_summary: |
+    1. Pretrain PyTorch backbone on randomized 2-D MoM synthetic dataset $\mathcal{D}_{\text{sim}}$ (500-5,000 phantoms).
+    2. Fine-tune on small measured VNA cohort $\mathcal{D}_{\text{meas}}$ (20-100 scans, grouped by phantom) with frozen early layers + CORAL covariance alignment loss $\mathcal{L}_{\text{CORAL}} = \frac{1}{4d^2}\|C_{\text{sim}} - C_{\text{meas}}\|_F^2$.
+  params:
+    - {name: freeze_encoder_epochs, type: int, default: 10, min: 0, max: 50, unit: epochs, help: "Epochs keeping encoder frozen"}
+    - {name: lr_ratio_encoder, type: float, default: 0.1, min: 0.01, max: 1.0, unit: ratio, help: "Encoder LR multiplier relative to head"}
+    - {name: coral_weight, type: float, default: 0.1, min: 0.0, max: 5.0, unit: "", help: "CORAL feature alignment weight"}
+  requirements: [requires_training_data, requires_torch]
+  min_channels: 2
+  compute_cost: medium
+  complexity: "O(E_ft * N_meas * C_forward)"
+  failure_modes: "Negative transfer if synthetic background/band does not overlap measured VNA setup."
+  validation_test: "Pretrain on 500 clean 2-D MoM phantoms; fine-tune on 30 shifted phantoms (+20% eps_b, 2 mm jitter): verify lower error than zero-shot sim and from-scratch 30-sample models."
+  psf_theory: null
+  pipeline_position: "Wraps physics_guided_synthetic_augmentation -> pretrained PyTorch model -> measured VNA cohort."

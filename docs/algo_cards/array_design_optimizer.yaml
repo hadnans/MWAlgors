@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Array Placement Optimization (CRB / Condition Number / Mutual Coherence)
+  proposed_algorithm_id: array_design_optimizer
+  category: "NEW:Array & Sampling Design"
+  input_lane: "NEW:array_geometry_spec (candidates[N_cand, 2|3], freq_grid[F], roi)"
+  role: "NEW:experiment_design"
+  kind: analysis
+  output_kind: features
+  regularizer: none
+  principle: "min_{S subset C, |S|=M} mu(A_S) (or kappa(A_S) or tr(CRB(S))) via greedy exchange / simulated annealing"
+  math_summary: |
+    Given candidate positions $\mathcal{C}$ and linearized sensing matrix $\mathbf{A}_S \in \mathbb{C}^{M^2 F \times P}$, minimize:
+    $$\mu(\mathbf{A}_S) = \max_{i \neq j} \frac{|\mathbf{a}_i^H \mathbf{a}_j|}{\|\mathbf{a}_i\|_2 \|\mathbf{a}_j\|_2} \quad \text{or} \quad \kappa(\mathbf{A}_S) = \frac{\sigma_{\max}(\mathbf{A}_S)}{\sigma_{\min}(\mathbf{A}_S)} \quad \text{or} \quad \operatorname{tr}(\mathbf{I}_F(S)^{-1})$$
+  params:
+    - {name: objective, type: choice, default: mutual_coherence, min: null, max: null, unit: "", help: "mutual_coherence | condition_number | crb_trace"}
+    - {name: n_select, type: int, default: 12, min: 2, max: 32, unit: antennas, help: "Target antenna count M"}
+    - {name: method, type: choice, default: greedy_exchange, min: null, max: null, unit: "", help: "greedy_exchange | simulated_annealing"}
+    - {name: n_restarts, type: int, default: 5, min: 1, max: 50, unit: "", help: "Random restarts"}
+  requirements: [requires_geometry]
+  min_channels: 2
+  compute_cost: medium
+  complexity: "O(n_restarts * M * N_cand * P^2)"
+  failure_modes: "Combinatorial local minima; ignores physical antenna footprint unless min_spacing_mm is enforced."
+  validation_test: "Select M=8 antennas from N_cand=24 circular positions: verify optimized array achieves strictly lower mutual coherence and lower DAS PSLR than uniform M=8."
+  psf_theory: "Returns predicted PSF (FWHM, PSLR, ISLR) directly from Gram matrix A_S^H A_S."
+  pipeline_position: "Pre-acquisition experiment design feeding synthetic generator or hardware setup."

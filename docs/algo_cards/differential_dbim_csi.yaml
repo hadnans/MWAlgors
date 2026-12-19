@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Differential DBIM / Differential CSI (Time-Lapse & Contrast-Enhanced)
+  proposed_algorithm_id: differential_dbim_csi
+  category: "NEW:Temporal / Differential Imaging"
+  input_lane: "NEW:multistatic_K_pair (S_ref, S_cur each [n_tx, n_rx, n_freq])"
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: tikhonov
+  principle: "Delta_S(t0,t1) = S(t1) - S(t0) inverted around baseline reference medium at t0"
+  math_summary: |
+    $$\Delta S_{pq}(t_0, t_1; \omega) \approx -j\omega\varepsilon_0 \int_D \mathbf{E}_p^{(t_0)}(\mathbf{r})\cdot \mathbf{E}_q^{(t_0)}(\mathbf{r})\,\Delta\chi(\mathbf{r})\,d\mathbf{r}$$
+    $$\Delta\hat{\chi} = (J_{t_0}^H J_{t_0} + \lambda^2 I)^{-1} J_{t_0}^H \Delta \mathbf{S}$$
+  params:
+    - {name: solver, type: choice, default: diff_dbim, min: null, max: null, unit: "", help: "diff_dbim | diff_csi"}
+    - {name: lambda_reg, type: optional_float, default: null, min: 1e-8, max: 10.0, unit: "", help: "Tikhonov lambda (null uses GCV)"}
+    - {name: use_multifreq, type: bool, default: true, min: null, max: null, unit: "", help: "Jointly invert across frequency band"}
+    - {name: artifact_filter, type: bool, default: true, min: null, max: null, unit: "", help: "Suppress antenna-drift/motion outlier channels"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_background_reference, requires_forward_model]
+  min_channels: 8
+  compute_cost: low
+  complexity: "O(P^2 * N) once baseline Jacobian J_{t0} is cached; O(P * N) per real-time frame"
+  failure_modes: "Antenna repositioning or patient motion between t0 and t1 breaks static-clutter cancellation; VNA cable drift needs reference tracking."
+  validation_test: "2-D MoM head phantom at t0 (baseline) and t1 (10 mm hemorrhagic inclusion added): verify inclusion localized with <5 mm error and zero static skull artifact."
+  psf_theory: null
+  pipeline_position: "Ingests paired calibrated multistatic_K snapshots (baseline t0, current t1); feeds time-series contrast tracking."

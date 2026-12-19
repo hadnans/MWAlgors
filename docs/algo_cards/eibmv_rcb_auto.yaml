@@ -1,0 +1,28 @@
+- action: improve
+  improves: robust_capon
+  name: Eigenspace-Based MVDR / RCB with Automatic Diagonal Loading
+  proposed_algorithm_id: eibmv_rcb_auto
+  category: A
+  input_lane: time_traces
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: diagonal_loading
+  principle: "w = (R_dl^-1 a) / (a^H R_dl^-1 a) projected onto dominant signal subspace E_s of spatially smoothed covariance R"
+  math_summary: |
+    Estimate forward-backward spatially smoothed covariance $\hat{\mathbf{R}}$ at pixel $r$ (subarray length $L$). Apply automatic diagonal loading $\gamma$ via the Li–Stoica–Wang uncertainty-set constraint $\|\hat{\mathbf{a}} - \mathbf{a}_0\|^2 \le \epsilon$:
+    $$\mathbf{R}_{\text{dl}} = \hat{\mathbf{R}} + \gamma \mathbf{I}, \qquad \mathbf{w}_{\text{MV}} = \frac{\mathbf{R}_{\text{dl}}^{-1}\mathbf{a}_0}{\mathbf{a}_0^H \mathbf{R}_{\text{dl}}^{-1}\mathbf{a}_0}, \qquad \mathbf{w}_{\text{EIBMV}} = \mathbf{E}_s \mathbf{E}_s^H \mathbf{w}_{\text{MV}}$$
+    retaining eigenvectors in $\mathbf{E}_s$ with eigenvalues $\ge \alpha \lambda_{\max}$.
+  params:
+    - {name: subarray_frac, type: float, default: 0.5, min: 0.25, max: 0.75, unit: "", help: "Subarray size L as fraction of channel count M"}
+    - {name: auto_loading_mode, type: choice, default: rcb_norm, min: null, max: null, unit: "", help: "rcb_norm (uncertainty sphere epsilon) | trace_frac"}
+    - {name: sv_epsilon, type: float, default: 0.5, min: 0.0, max: 5.0, unit: "", help: "Steering-vector norm error bound epsilon for RCB"}
+    - {name: eig_thresh_frac, type: float, default: 0.05, min: 0.001, max: 0.5, unit: "", help: "Eigenvalue cutoff alpha * lambda_max for signal subspace"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 8
+  compute_cost: high
+  complexity: "O(P * (M*L + L^3))"
+  failure_modes: "Target self-cancellation if sv_epsilon is too small or eig_thresh_frac drops a weak target eigenvalue into noise subspace; fails on coherent multipath without spatial smoothing."
+  validation_test: "Two point scatterers separated by 0.8*Rayleigh limit with 5% velocity error: verify EIBMV-RCB resolves both peaks without target cancellation where standard MVDR drops >6 dB."
+  psf_theory: null
+  pipeline_position: "Upgrades MVDR and Robust Capon on time-aligned channels; feeds into post-processing."

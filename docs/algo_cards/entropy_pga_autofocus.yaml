@@ -1,0 +1,29 @@
+- action: new
+  improves: null
+  name: Image-Entropy / Contrast Autofocus & Phase Gradient Autofocus (PGA)
+  proposed_algorithm_id: entropy_pga_autofocus
+  category: "NEW:Autofocus & Artefact Removal"
+  input_lane: freq_complex
+  role: preprocessing
+  kind: transform
+  output_kind: processed_signal
+  regularizer: none
+  principle: "min_{eps_r or phi(m)} E(I) = -sum_r p(r) ln p(r), where p(r) = |I(r)|^2 / sum |I|^2"
+  math_summary: |
+    1. **Minimum-Entropy Autofocus** (unknown bulk permittivity $\epsilon_r$):
+    $$H(\epsilon_r) = -\sum_{r} \frac{|I(r; \epsilon_r)|^2}{\mathcal{E}} \ln\!\left(\frac{|I(r; \epsilon_r)|^2}{\mathcal{E}}\right)$$
+    2. **Phase Gradient Autofocus (PGA)** (Wahl et al., 1994) for residual aperture phase errors $\phi_e(m)$:
+    $$\Delta \hat{\phi}(m) = \arg\left(\sum_k g_k^*[m] g_k[m+1]\right), \qquad \hat{\phi}_e(m) = \sum_{u<m} \Delta\hat{\phi}(u)$$
+  params:
+    - {name: mode, type: choice, default: min_entropy_eps, min: null, max: null, unit: "", help: "min_entropy_eps | max_contrast_eps | pga_phase"}
+    - {name: eps_min, type: float, default: 1.0, min: 1.0, max: 60.0, unit: "", help: "Lower bound for relative permittivity search"}
+    - {name: eps_max, type: float, default: 25.0, min: 2.0, max: 80.0, unit: "", help: "Upper bound for relative permittivity search"}
+    - {name: pga_iters, type: int, default: 5, min: 1, max: 20, unit: "", help: "Max iterations for PGA loop"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(I * P * M)"
+  failure_modes: "PGA requires at least one isolated bright dominant scatterer; minimum-entropy can lock onto unremoved skin clutter."
+  validation_test: "Synthetic point targets in unknown eps_r=12.0 medium with random channel phase errors up to +-60 deg: verify min_entropy_eps recovers eps_r within +-5% and PGA reduces residual phase RMSE to <5 deg."
+  psf_theory: null
+  pipeline_position: "After skin/clutter removal and before final high-resolution DAS/DMAS/RMA imaging."

@@ -1,0 +1,28 @@
+- action: improve
+  improves: clean
+  name: Cyclic Richardson-Lucy & Sparsity-Promoted CLEAN Deconvolution
+  proposed_algorithm_id: richardson_lucy_clean
+  category: A
+  input_lane: image
+  role: postprocessing
+  kind: postprocess
+  output_kind: qualitative_map
+  regularizer: early_stopping
+  principle: "x^(k+1) = x^(k) * [ H^T ( y / (H x^(k) + eps) ) ] using theoretical or measured PSF kernel H"
+  math_summary: |
+    Given nonnegative qualitative image $y(r)$ and PSF $h$:
+    $$x^{(k+1)}(r) = x^{(k)}(r) \cdot \left[\frac{y(r)}{(h * x^{(k)})(r) + \epsilon} * h(-r)\right]$$
+    Cyclic RL / Sparsity-CLEAN iteratively extracts dominant point-like scatterers while suppressing sidelobes without negative ringing.
+  params:
+    - {name: method, type: choice, default: richardson_lucy, min: null, max: null, unit: "", help: "richardson_lucy | cyclic_rl | clean_sparse"}
+    - {name: n_iter, type: int, default: 20, min: 1, max: 200, unit: "", help: "Iteration count (early-stopping regularization)"}
+    - {name: damping, type: float, default: 0.1, min: 0.01, max: 1.0, unit: "", help: "Loop gain / relaxation factor"}
+    - {name: psf_fwhm_mm, type: optional_float, default: null, min: 0.5, max: 50.0, unit: mm, help: "Override PSF kernel FWHM if not supplied by psf_theory"}
+  requirements: [requires_nonnegative_data]
+  min_channels: 1
+  compute_cost: low
+  complexity: "O(I * P log P)"
+  failure_modes: "Over-iteration amplifies high-frequency noise into granular spikes; degrades if PSF is strongly space-variant."
+  validation_test: "Convolve 3 synthetic point scatterers with known Gaussian/sinc PSF + 20 dB SNR noise: verify FWHM shrinks >= 30% and peak positions remain within 0.5 px."
+  psf_theory: null
+  pipeline_position: "Post-processing after DAS, DMAS, BPA, or RMA; before CFAR or Otsu thresholding."

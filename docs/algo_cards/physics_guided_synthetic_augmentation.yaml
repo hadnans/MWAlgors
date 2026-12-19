@@ -1,0 +1,28 @@
+- action: new
+  improves: null
+  name: Physics-Guided 2-D MoM Synthetic Data & Loss Pipeline
+  proposed_algorithm_id: physics_guided_synthetic_augmentation
+  category: C
+  input_lane: any
+  role: preprocessing
+  kind: transform
+  output_kind: processed_signal
+  regularizer: learned_prior
+  principle: "L = L_chi(chi_hat, chi) + lambda_J L_current(J_hat, J) + lambda_E L_field(E_hat, E)"
+  math_summary: |
+    Generates paired $(K(f), \chi, J, E^t)$ tuples via 2-D MoM TM solver with domain randomization (Cole-Cole perturbation, antenna jitter $\delta r$, AWGN) and provides physics-guided loss (Liu et al. 2022):
+    $$\mathcal{L}(\theta) = \|\hat{\chi} - \chi\|_2^2 + \lambda_J \| \hat{\chi} \odot E^t - J \|_2^2 + \lambda_E \| G_D(\hat{\chi} \odot E^t) - E^s_{\text{DOI}} \|_2^2$$
+  params:
+    - {name: n_samples, type: int, default: 500, min: 50, max: 10000, unit: phantoms, help: "Randomized 2-D MoM phantoms"}
+    - {name: pos_jitter_mm, type: float, default: 1.5, min: 0.0, max: 5.0, unit: mm, help: "Random antenna positioning error"}
+    - {name: snr_db_min, type: float, default: 10.0, min: 0.0, max: 40.0, unit: dB, help: "Minimum AWGN SNR"}
+    - {name: lambda_current, type: float, default: 0.5, min: 0.0, max: 5.0, unit: "", help: "Induced-current loss weight"}
+    - {name: lambda_field, type: float, default: 0.5, min: 0.0, max: 5.0, unit: "", help: "DOI scattered-field loss weight"}
+  requirements: [requires_forward_model, requires_geometry, requires_torch]
+  min_channels: 2
+  compute_cost: high
+  complexity: "O(N_samples * F * N_cells^2)"
+  failure_modes: "2-D TM vs 3-D measured antenna mismatch if domain randomization is omitted."
+  validation_test: "Generate 100 synthetic 2-D MoM phantoms: verify reciprocity |S_ij - S_ji| < 1e-6, finite J/E^t tensors, and reproducible group IDs."
+  psf_theory: null
+  pipeline_position: "Offline pre-training generator feeding all PyTorch plugins."

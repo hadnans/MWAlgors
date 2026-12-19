@@ -1,0 +1,26 @@
+- action: new
+  improves: null
+  name: Antenna Phase-Center & Radiation-Pattern Compensation
+  proposed_algorithm_id: antenna_phase_center_comp
+  category: D
+  input_lane: freq_complex
+  role: calibration
+  kind: transform
+  output_kind: processed_signal
+  regularizer: none
+  principle: "S_comp(tx, rx, f) = S_meas(tx, rx, f) * exp(+j k(f) [d_pc,tx(f) + d_pc,rx(f)]) / [G_tx G_rx]"
+  math_summary: |
+    Compensate frequency-dependent near-field phase-center drift $\Delta d_m(f)$ (dispersive electrical length of UWB Vivaldi/bowtie antennas) and optional embedded element pattern $G_m(\hat{\mathbf{u}}_{mr}, f)$:
+    $$S_{\text{comp}, mn}(f) = S_{\text{meas}, mn}(f) \cdot \exp\!\left(+j k(f)\left[\Delta d_m(f) + \Delta d_n(f)\right]\right) \cdot \frac{1}{G_m(\hat{\mathbf{u}}_{mr}, f) G_n(\hat{\mathbf{u}}_{nr}, f) + \epsilon_G}$$
+  params:
+    - {name: phase_center_mode, type: choice, default: constant_offset, min: null, max: null, unit: "", help: "constant_offset | poly_freq | table_file"}
+    - {name: electrical_length_mm, type: float, default: 0.0, min: -100.0, max: 100.0, unit: mm, help: "Fixed electrical length offset per antenna"}
+    - {name: pattern_floor, type: float, default: 0.1, min: 0.01, max: 1.0, unit: "", help: "Gain floor epsilon_G preventing noise blow-up in pattern nulls"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 1
+  compute_cost: trivial
+  complexity: "O(M^2 * F)"
+  failure_modes: "Wrong sign on electrical length doubles range error; dividing by unregularized pattern nulls amplifies thermal noise."
+  validation_test: "Inject known 15 mm electrical length delay into synthetic UWB point-scatterer S-parameters: verify compensation restores range peak to within 0.5 mm of true target position."
+  psf_theory: null
+  pipeline_position: "Directly after VNA SOLT/2x-Thru calibration, before IFFT or BPA/RMA."

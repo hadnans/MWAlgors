@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Refracted-Ray / Multi-Layer Refraction-Compensated Beamforming
+  proposed_algorithm_id: refracted_ray_beamformer
+  category: A
+  input_lane: time_traces
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: none
+  principle: "tau_m(r) = sum_l d_{m,l}(r) / v_l where interface crossing points satisfy Snell's law"
+  math_summary: |
+    For planar layers of thickness $h_l$ and relative permittivity $\epsilon_{r,l}$ ($v_l = c / \sqrt{\epsilon_{r,l}}$), the refraction point $x_i$ on each interface satisfies Fermat's principle:
+    $$\frac{\partial \tau_m}{\partial x_i} = 0 \iff \sqrt{\epsilon_{r,l}}\sin\theta_l = \sqrt{\epsilon_{r,l+1}}\sin\theta_{l+1}$$
+    Solved via fast 1-D Newton-Raphson (or closed-form 2-layer quartic) to build exact delay tables for DAS, CF-DAS, or DMAS.
+  params:
+    - {name: layer_thicknesses_mm, type: str, default: "2.0", min: null, max: null, unit: mm, help: "Comma-separated intermediate layer thicknesses"}
+    - {name: layer_eps_r, type: str, default: "36.0,10.0", min: null, max: null, unit: "", help: "Comma-separated relative permittivities from antenna to target"}
+    - {name: combiner, type: choice, default: das, min: null, max: null, unit: "", help: "das | das_cf | dmas_fast"}
+  requirements: [requires_complex_phase, requires_geometry]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(P * M * N_L * I_newton)"
+  failure_modes: "Degrades when interface geometry is strongly curved/rough or layer permittivity/thickness estimates are off by >20%."
+  validation_test: "2-layer synthetic geometry (air eps_r=1 over eps_r=9, slab thickness 100 mm): verify depth localization error <= 2 mm vs >10 mm error for straight-ray DAS."
+  psf_theory: null
+  pipeline_position: "Drop-in replacement for straight-ray DAS/DMAS when multilayer dielectric interfaces exist."

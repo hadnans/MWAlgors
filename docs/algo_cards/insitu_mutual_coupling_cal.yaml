@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: In-Situ Self-Calibration & Antenna Mutual Coupling Compensation
+  proposed_algorithm_id: insitu_mutual_coupling_cal
+  category: D
+  input_lane: multistatic_K
+  role: calibration
+  kind: transform
+  output_kind: processed_signal
+  regularizer: tikhonov
+  principle: "K_cal(f) = C_tx^-1 (K_meas(f) - K_coup(f)) C_rx^-1, jointly estimating gain/phase errors and coupling"
+  math_summary: |
+    $$\mathbf{K}_{\text{meas}}(f) = \mathbf{G}(f)\mathbf{C}(f)\mathbf{K}_{\text{true}}(f)\mathbf{C}^T(f)\mathbf{G}(f) + \mathbf{K}_{\text{direct}}(f) + \mathbf{N}(f)$$
+    Subtract empty-chamber $\mathbf{K}_{\text{direct}}(f)$, then alternate between target estimation and Tikhonov-regularized least squares for per-port gain/phase $\mathbf{G}=\operatorname{diag}(g_m e^{j\phi_m})$ and banded-Toeplitz mutual coupling $\mathbf{C}$.
+  params:
+    - {name: mode, type: choice, default: gain_phase_only, min: null, max: null, unit: "", help: "gain_phase_only | coupling_matrix | joint_alternating"}
+    - {name: coupling_bandwidth, type: int, default: 2, min: 0, max: 6, unit: ports, help: "Adjacent neighbors in Toeplitz coupling model"}
+    - {name: reg_lambda, type: float, default: 1e-2, min: 1e-6, max: 1.0, unit: "", help: "Tikhonov regularization stabilizing inversion"}
+    - {name: max_iters, type: int, default: 10, min: 1, max: 50, unit: "", help: "Alternating calibration iterations"}
+  requirements: [requires_complex_phase, requires_multistatic]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(I * F * M^3)"
+  failure_modes: "Scale/rotation ambiguity without at least one reference constraint; ill-conditioned if C has near-zero singular values."
+  validation_test: "Inject random +-2 dB gain, +-25 deg phase errors, and -12 dB adjacent coupling into 16-antenna K(f): verify calibrated K recovers true TR-MUSIC peaks to <1 mm and reduces Frobenius error >= 80%."
+  psf_theory: null
+  pipeline_position: "Between VNA import/SOLT and multistatic imaging / inverse scattering."

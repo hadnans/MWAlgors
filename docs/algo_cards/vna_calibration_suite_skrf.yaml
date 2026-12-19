@@ -1,0 +1,29 @@
+- action: improve
+  improves: solt_trl_2xthru_afr
+  name: Runnable SOLT / TRL / 2x-Thru (IEEE P370) / AFR De-Embedding Plugin Suite
+  proposed_algorithm_id: vna_calibration_suite_skrf
+  category: D
+  input_lane: freq_complex
+  role: calibration
+  kind: transform
+  output_kind: processed_signal
+  regularizer: none
+  principle: "Wraps scikit-rf OnePort/TwoPort SOLT, TRL, and IEEE Std 370-2020 SE/MM 2x-Thru de-embedding into runnable plugins"
+  math_summary: |
+    For 2-port error-box model $\mathbf{T}_{\text{meas}} = \mathbf{T}_A \mathbf{T}_{\text{DUT}} \mathbf{T}_B$:
+    - **SOLT/TRL**: Solve 8-term/12-term error network from Touchstone standards via `skrf.calibration`.
+    - **IEEE P370 2x-Thru (NZC/ZC)**: Bisect 2x-Thru in time domain to extract fixture error boxes $\mathbf{S}_{F1}, \mathbf{S}_{F2}$, then de-embed:
+    $$\mathbf{T}_{\text{DUT}} = \mathbf{T}_{F1}^{-1} \mathbf{T}_{\text{FIX-DUT-FIX}} \mathbf{T}_{F2}^{-1}$$
+    Enforces IEEE Std 370 self-de-embedding check ($|S_{21}| < \pm 0.1$ dB, $|\angle S_{21}| < \pm 1^\circ$).
+  params:
+    - {name: method, type: choice, default: ieee_p370_2xthru_nzc, min: null, max: null, unit: "", help: "solt | trl | ieee_p370_2xthru_nzc | ieee_p370_2xthru_zc | afr"}
+    - {name: standards_path, type: str, default: "", min: null, max: null, unit: "", help: "Path to folder of Touchstone (.s1p/.s2p) standards"}
+    - {name: zc_correction, type: bool, default: false, min: null, max: null, unit: "", help: "Enable impedance-correction (ZC) mode for mismatched fixtures"}
+  requirements: [requires_complex_phase, requires_calibration_standards]
+  min_channels: 1
+  compute_cost: trivial
+  complexity: "O(M * F log F)"
+  failure_modes: "TRL breaks near half-wavelength electrical lengths; 2x-Thru degrades under fixture asymmetry >5% without ZC mode."
+  validation_test: "Synthetic cascaded 2-port fixture + known Beatty/resistor DUT in scikit-rf: verify de-embedded DUT matches truth to <0.05 dB / <0.5 deg across 0.5-12 GHz."
+  psf_theory: null
+  pipeline_position: "First node on raw VNA Touchstone data after S-parameter physicality audit."

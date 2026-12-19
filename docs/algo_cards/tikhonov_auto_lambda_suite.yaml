@@ -1,0 +1,29 @@
+- action: improve
+  improves: born_tikhonov
+  name: Automatic Regularization Parameter Selection Suite (L-curve, GCV, Morozov, UPRE)
+  proposed_algorithm_id: tikhonov_auto_lambda_suite
+  category: B
+  input_lane: multistatic_K
+  role: regularized_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: tikhonov
+  principle: "x_lambda = argmin_x { ||A x - b||_2^2 + lambda^2 ||L x||_2^2 } with data-driven lambda*"
+  math_summary: |
+    $$\text{SVD: } A = U\Sigma V^H,\quad f_i(\lambda) = \frac{\sigma_i^2}{\sigma_i^2 + \lambda^2},\quad c_i = u_i^H b$$
+    $$\text{L-curve: } \lambda^* = \arg\max_\lambda \kappa\bigl(\log\|Ax_\lambda-b\|_2,\; \log\|x_\lambda\|_2\bigr), \qquad \text{GCV: } \lambda^* = \arg\min_\lambda \frac{\sum_i ((1-f_i)c_i)^2}{\bigl(N - \sum_i f_i\bigr)^2}$$
+    $$\text{Morozov: } \|Ax_{\lambda^*} - b\|_2 = \tau\sqrt{N}\sigma_n, \qquad \text{UPRE: } \lambda^* = \arg\min_\lambda \left[\|Ax_\lambda - b\|_2^2 + 2\sigma_n^2\sum_i f_i - N\sigma_n^2\right]$$
+  params:
+    - {name: lambda_method, type: choice, default: gcv, min: null, max: null, unit: "", help: "Selection rule: l_curve, gcv, morozov, upre"}
+    - {name: noise_std, type: optional_float, default: null, min: 0.0, max: 1.0, unit: "", help: "Known additive noise std (required for morozov/upre)"}
+    - {name: morozov_tau, type: float, default: 1.1, min: 1.0, max: 2.0, unit: "", help: "Safety factor tau for Morozov discrepancy principle"}
+    - {name: reg_order, type: int, default: 0, min: 0, max: 2, unit: "", help: "Derivative order of L (0=identity, 1=gradient, 2=Laplacian)"}
+    - {name: n_grid, type: int, default: 60, min: 16, max: 200, unit: "", help: "Log-spaced lambda candidates for bracketing"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_forward_model]
+  min_channels: 4
+  compute_cost: low
+  complexity: "O(min(N P^2, N^2 P) + n_grid * min(N, P)), where N = M*F"
+  failure_modes: "GCV under-smooths under correlated clutter; Morozov over-smooths if noise_std is overestimated; L-curve loses distinct corner on very smooth profiles."
+  validation_test: "2-D Born forward synthetic dataset with 2 weak-contrast cylinders (eps_r diff <= 0.5) at SNR 10/20/30 dB; verify recovered lambda* tracks oracle NRMSE-optimal lambda within 0.5 decades."
+  psf_theory: "Resolution kernel R_lambda = V diag(f_i(lambda*)) V^H"
+  pipeline_position: "After background subtraction and Born operator assembly; baseline before nonlinear CSI/DBIM."

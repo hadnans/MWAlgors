@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Bootstrap / Jackknife Resampling Confidence Maps
+  proposed_algorithm_id: bootstrap_confidence_map
+  category: "NEW:Uncertainty Quantification"
+  input_lane: any
+  role: postprocessing
+  kind: postprocess
+  output_kind: "NEW:uncertainty_map"
+  regularizer: none
+  principle: "Resample channels or frequencies B times -> pixelwise mean, std, IQR, and 95% CI maps"
+  math_summary: |
+    $$\bar{I}(\mathbf{r}) = \frac{1}{B}\sum_{b=1}^{B} \hat{I}^{(b)}(\mathbf{r}),\qquad
+    \text{CV}(\mathbf{r}) = \frac{\operatorname{std}_b(\hat{I}^{(b)}(\mathbf{r}))}{|\bar{I}(\mathbf{r})| + \epsilon}$$
+  params:
+    - {name: method, type: choice, default: bootstrap, min: null, max: null, unit: "", help: "bootstrap | jackknife"}
+    - {name: axis, type: choice, default: channels, min: null, max: null, unit: "", help: "channels | frequencies | both"}
+    - {name: n_resamples, type: int, default: 50, min: 8, max: 500, unit: "", help: "Number of bootstrap replicates B"}
+    - {name: seed, type: int, default: 42, min: 0, max: 99999, unit: "", help: "RNG seed"}
+  requirements: [requires_geometry]
+  min_channels: 4
+  compute_cost: medium
+  complexity: "O(B * cost(base_algorithm))"
+  failure_modes: "Underestimates systematic bias (e.g. wrong velocity) affecting all channels identically; slow if wrapping nonlinear solvers."
+  validation_test: "Wrap DAS on 2-D point-scatterer + 1 faulty noisy channel: verify faulty channel elevates CV(r) along its hyperbola while true target keeps CV < 0.2."
+  psf_theory: null
+  pipeline_position: "Meta-wrapper around any fast Category A/B plugin; outputs reliability mask before detection."

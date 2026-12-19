@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Deep Image Prior + 2-D MoM Untrained Physics Inversion (DIP-MoM)
+  proposed_algorithm_id: dip_mom_untrained_inversion
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: early_stopping
+  principle: "theta* = argmin_theta || F_MoM(f_theta(z)) - E^s ||_2^2 + alpha * TV(f_theta(z)) (ZERO training data)"
+  math_summary: |
+    Fix random noise input $z$ and optimize weights $\theta$ of an untrained convolutional generator $f_\theta$ directly against the differentiable 2-D MoM forward operator $\mathcal{F}_{\text{MoM}}$:
+    $$\theta^* = \arg\min_\theta \frac{1}{2} \|\mathcal{F}_{\text{MoM}}(f_\theta(z)) - E^s\|_2^2 + \alpha\,\text{TV}(f_\theta(z)), \qquad \hat{\chi} = f_{\theta^*}(z)$$
+  params:
+    - {name: n_iters, type: int, default: 300, min: 50, max: 2000, unit: iters, help: "Optimization iterations (early stopping prevents noise overfitting)"}
+    - {name: lr, type: float, default: 1e-2, min: 1e-4, max: 5e-2, unit: "", help: "Adam learning rate"}
+    - {name: tv_weight, type: float, default: 1e-4, min: 0.0, max: 1e-1, unit: "", help: "Isotropic TV regularization weight alpha"}
+    - {name: use_born_forward, type: bool, default: false, min: null, max: null, unit: "", help: "Use fast linear Born operator instead of full MoM for preview"}
+  requirements: [requires_complex_phase, requires_multistatic, requires_forward_model, requires_torch]
+  min_channels: 4
+  compute_cost: high
+  complexity: "O(I * (C_MoM + C_CNN_backprop)) per reconstruction"
+  failure_modes: "Running too many iterations overfits measurement noise; slower per-sample runtime than amortized U-Net inference."
+  validation_test: "Zero training data needed. Run on 1 synthetic 2-D MoM phantom (2 cylinders, 16 antennas, 20 dB SNR). Verify monotonic data-residual drop and NRMSE < 0.25 with early stopping."
+  psf_theory: null
+  pipeline_position: "Standalone quantitative inversion on K(f) when zero training data exist."

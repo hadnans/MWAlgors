@@ -1,0 +1,26 @@
+- action: new
+  improves: null
+  name: FFT Twofold Subspace-Based Optimization Method (FFT-SOM)
+  proposed_algorithm_id: fft_som
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: subspace_rank
+  principle: "I_t = I_t^+ (SVD signal subspace) + I_t^- (noise-subspace residual via FFT-CG)"
+  math_summary: |
+    $$G_S = U \Sigma V^H \implies I_t^+ = \sum_{j=1}^{L} \frac{u_j^H E_{s,t}}{\sigma_j} v_j,\qquad I_t^- = V_n \alpha_t$$
+    $$\min_{\chi,\,\{\alpha_t\}} \sum_t \left(\frac{\|G_S V_n \alpha_t + G_S I_t^+ - E_{s,t}\|_2^2}{\|E_{s,t}\|_2^2} + \frac{\|V_n\alpha_t - \chi(E_{i,t} + G_D(I_t^+ + V_n\alpha_t))\|_2^2}{\|I_t^+\|_2^2}\right)$$
+  params:
+    - {name: subspace_rank_L, type: int, default: 6, min: 1, max: 32, unit: "", help: "Number of dominant singular values L in G_S"}
+    - {name: n_iter, type: int, default: 50, min: 5, max: 300, unit: "", help: "Alternating CG optimization iterations"}
+    - {name: fft_pad_factor, type: int, default: 2, min: 1, max: 4, unit: "", help: "Zero-padding factor for 2-D FFT Green's convolution"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_background_reference, requires_forward_model]
+  min_channels: 8
+  compute_cost: high
+  complexity: "O(I * M * P log P + M^2 P)"
+  failure_modes: "L too large injects measurement noise into I_t^+; L too small slows convergence."
+  validation_test: "2-D MoM TM 'Austria'-style high-contrast ring+cylinder benchmark (eps_r=2.0-3.5) with 10% noise; verify NRMSE < 0.15 within 50 iterations."
+  psf_theory: null
+  pipeline_position: "Direct quantitative competitor to MR-CSI for high-contrast multiple-scattering scenes."

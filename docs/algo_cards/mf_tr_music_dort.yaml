@@ -1,0 +1,27 @@
+- action: improve
+  improves: tr_music
+  name: Multi-Frequency TR-MUSIC & DORT Subspace Imaging
+  proposed_algorithm_id: mf_tr_music_dort
+  category: A
+  input_lane: multistatic_K
+  role: reconstruction
+  kind: image
+  output_kind: qualitative_map
+  regularizer: subspace_rank
+  principle: "P_MF-TR-MUSIC(r) = 1 / sum_f ||U_n(f)^H g(r, f)||^2; DORT selectively focuses via dominant singular vectors u_i(f)"
+  math_summary: |
+    At each selected frequency $f_k$, compute SVD of multistatic response matrix $\mathbf{K}(f_k) = \mathbf{U}\boldsymbol{\Sigma}\mathbf{V}^H$. Partition signal subspace $\mathbf{U}_s(f_k)$ (rank $r_k$ via MDL/AIC) and noise subspace $\mathbf{U}_n(f_k)$:
+    $$I_{\text{MF-TR-MUSIC}}(r) = \left(\frac{1}{F_s}\sum_{k=1}^{F_s} \frac{\|\mathbf{U}_n(f_k)^H \mathbf{g}(r, f_k)\|_2^2}{\|\mathbf{g}(r, f_k)\|_2^2}\right)^{-1}, \qquad I_{\text{DORT}, i}(r) = \sum_k |\sigma_i(f_k) \mathbf{u}_i^H(f_k)\mathbf{g}(r, f_k)|^2$$
+  params:
+    - {name: mode, type: choice, default: mf_tr_music, min: null, max: null, unit: "", help: "mf_tr_music | dort_selective | hybrid"}
+    - {name: rank_rule, type: choice, default: mdl, min: null, max: null, unit: "", help: "Automatic signal subspace rank selection: mdl | aic | energy | fixed"}
+    - {name: freq_stride, type: int, default: 4, min: 1, max: 50, unit: "", help: "Subsampling stride across measured frequency sweep"}
+    - {name: n_scatterers, type: optional_int, default: null, min: 1, max: 16, unit: "", help: "Manual model order when rank_rule=fixed"}
+  requirements: [requires_complex_phase, requires_multistatic, requires_geometry]
+  min_channels: 8
+  compute_cost: medium
+  complexity: "O(F_s * M^3 + P * F_s * M^2)"
+  failure_modes: "Degrades for extended/strongly mutually coupled targets violating point-scatterer rank assumption or under low SNR breaking subspace separation."
+  validation_test: "3 point scatterers in 2-D multistatic geometry (M=16): verify multi-frequency TR-MUSIC with MDL rank selection detects all 3 targets with localization error < 0.2*lambda_c."
+  psf_theory: null
+  pipeline_position: "Consumes calibrated multistatic K(f) after background subtraction; outputs qualitative super-resolution map."

@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Neyman-Pearson K-Distribution & Weibull Adaptive Clutter Threshold
+  proposed_algorithm_id: clutter_adaptive_np_threshold
+  category: "NEW:Detection & Decision"
+  input_lane: image
+  role: "NEW:detection"
+  kind: postprocess
+  output_kind: "NEW:detection_report"
+  regularizer: none
+  principle: "T* = F_clutter^{-1}(1 - P_fa | theta_hat)"
+  math_summary: |
+    Fit background clutter intensity (trimming top target candidates):
+    - **Weibull:** $p(x; c, b) = \frac{c}{b}(x/b)^{c-1}\exp(-(x/b)^c) \implies T^* = b\,(-\ln P_{fa})^{1/c}$.
+    - **Compound K-distribution:** $p(x; \nu, b) = \frac{2 b}{\Gamma(\nu)} \left(\frac{bx}{2}\right)^{\nu} K_{\nu-1}(bx)$, fitted via log-moments (Destrempes et al. 2013), solving survival function $Q(T^*) = P_{fa}$.
+  params:
+    - {name: distribution, type: choice, default: weibull, min: null, max: null, unit: "", help: "weibull | k_distribution | rayleigh"}
+    - {name: p_fa, type: float, default: 1e-3, min: 1e-6, max: 1e-1, unit: prob, help: "Target false-alarm probability"}
+    - {name: trim_top_pct, type: float, default: 5.0, min: 0.0, max: 20.0, unit: pct, help: "Top brightest pixels trimmed before background fit"}
+  requirements: []
+  min_channels: 1
+  compute_cost: trivial
+  complexity: "O(P log P)"
+  failure_modes: "Small background pixel count or unmasked large target biases shape parameter nu/c."
+  validation_test: "Draw 10,000 samples from synthetic Weibull (c=1.2) and K-distribution (nu=1.5): assert recovered parameters within 10% and empirical P_fa within 1.5x of target."
+  psf_theory: null
+  pipeline_position: "After qualitative imaging maps (DAS/DMAS/BPA) or before ROC reporting."

@@ -1,0 +1,27 @@
+- action: new
+  improves: null
+  name: Algorithm-Unrolled Subspace / Sparse Inversion (SOM-Net / LISTA)
+  proposed_algorithm_id: unrolled_som_cie_net
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: learned_prior
+  principle: "z^(k+1) = z^(k) + U_{theta_k}(z^(k), grad L_phys(z^(k)))"
+  math_summary: |
+    Unrolls $K$ iterations of an iterative inverse solver into differentiable layers:
+    - **LISTA (Gregor & LeCun 2010):** $z^{(k+1)} = \mathcal{S}_{\tau_k}(W_e E^s - S_k z^{(k)})$.
+    - **SOM-Net (Liu et al. 2022):** Decompose $\mathbf{J} = \mathbf{J}^+ + V^- \boldsymbol{\alpha}^-$, initialize from deterministic current and BP, and run $K=4$ physics-coupled CNN updates minimizing $\mathcal{L}_J + \mathcal{L}_E + \lambda_1 \mathcal{L}_{\text{SSIM}} + \lambda_2 \mathcal{L}_{\text{MSE}}$.
+  params:
+    - {name: unroll_type, type: choice, default: som_net, min: null, max: null, unit: "", help: "lista_born | som_net | cie_unroll"}
+    - {name: n_stages, type: int, default: 4, min: 2, max: 10, unit: stages, help: "Number of unrolled iterations K"}
+    - {name: svd_modes, type: int, default: 15, min: 5, max: 40, unit: modes, help: "Deterministic subspace rank L for SOM-Net"}
+  requirements: [requires_complex_phase, requires_multistatic, requires_forward_model, requires_training_data, requires_torch]
+  min_channels: 8
+  compute_cost: medium
+  complexity: "O(K * (M^2 F + P * C^2)) inference"
+  failure_modes: "Diverges if unrolled past trained depth K without contraction constraints; sensitive to major aperture changes."
+  validation_test: "Training data recipe: 500-5,000 2-D MoM TM phantoms (16-32 antennas, eps_r in [1.5, 2.5]). Verify NMSE/SSIM gain over classical ISTA/SOM at equal wall-clock time."
+  psf_theory: null
+  pipeline_position: "Quantitative inversion lane replacing/complementing classical CSI/SOM/ISTA."

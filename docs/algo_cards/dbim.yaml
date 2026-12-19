@@ -1,0 +1,28 @@
+- action: new
+  improves: null
+  name: Distorted Born Iterative Method (DBIM)
+  proposed_algorithm_id: dbim
+  category: B
+  input_lane: multistatic_K
+  role: nonlinear_inverse
+  kind: image
+  output_kind: quantitative_contrast
+  regularizer: tikhonov
+  principle: "delta_chi_k = argmin { ||E_s - F(chi_k) - J_k delta_chi||_2^2 + lambda^2 ||delta_chi||_2^2 }"
+  math_summary: |
+    $$\mathbf{E}_s^{(k)} = \mathbf{E}_s - \mathbf{F}(\chi_k),\qquad
+    J_{k}(r,t;\mathbf{r}') = \omega^2\mu_0\, G_k(\mathbf{r}_r,\mathbf{r}')\, E_t^{(k)}(\mathbf{r}',\mathbf{r}_t)$$
+    $$\chi_{k+1} = \chi_k + (J_k^H J_k + \lambda_k^2 I)^{-1} J_k^H \mathbf{E}_s^{(k)}$$
+  params:
+    - {name: n_outer_iter, type: int, default: 12, min: 1, max: 50, unit: "", help: "Number of DBIM background updates (MoM forward solves)"}
+    - {name: inner_reg, type: choice, default: gcv, min: null, max: null, unit: "", help: "fixed | gcv | l_curve | morozov"}
+    - {name: step_relax, type: float, default: 0.8, min: 0.1, max: 1.0, unit: "", help: "Damping factor alpha on delta_chi update"}
+    - {name: use_freq_hopping, type: bool, default: true, min: null, max: null, unit: "", help: "Step sequentially from lowest to highest frequency"}
+  requirements: [requires_complex_phase, requires_geometry, requires_multistatic, requires_background_reference, requires_forward_model]
+  min_channels: 8
+  compute_cost: very_high
+  complexity: "O(I_outer * (F * M * P^2 + P^3)) for dense MoM LU per outer iteration"
+  failure_modes: "Diverges under high noise if lambda_k is too small; expensive Green's function recomputation at every outer step."
+  validation_test: "2-D MoM TM layered dielectric cylinder (eps_r=2.5, 4.0) with 3% noise; verify residual monotonic decrease and NRMSE < 0.20."
+  psf_theory: null
+  pipeline_position: "After calibration/background subtraction; produces quantitative map + Jacobian J_k for Laplace UQ."
