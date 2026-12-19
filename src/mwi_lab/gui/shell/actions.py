@@ -17,6 +17,7 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QMainWindow
 
 from mwi_lab.gui.theme import icon as theme_icon
+from mwi_lab.gui.shell.workspace import WORKSPACES, WorkspaceSpec
 
 # Fixed menu order for `_build_menu_bar`.
 CATEGORY_ORDER: tuple[str, ...] = ("File", "Edit", "View", "Help")
@@ -99,7 +100,11 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         "view.command_palette", "Command Palette...", "View", "_on_open_command_palette",
         shortcut="Ctrl+K", icon="search",
     ),
-    ActionSpec("view.toggle_sidebar", "Toggle Sidebar", "View", "_on_toggle_sidebar"),
+    ActionSpec("view.toggle_sidebar", "Toggle Project Explorer", "View", "_on_toggle_sidebar", icon="panel-left"),
+    ActionSpec(
+        "view.reset_layout", "Reset Layout", "View", "_on_reset_layout",
+        icon="refresh-cw",
+    ),
     # ---- Help ----
     ActionSpec("help.welcome", "Welcome & Guided Tour", "Help", "_on_show_welcome", icon="help-circle"),
     ActionSpec(
@@ -107,7 +112,19 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         icon="help-circle",
     ),
     ActionSpec("help.about", "About mwi_lab", "Help", "_on_about", icon="info"),
+) + tuple(
+    ActionSpec(
+        f"window.workspace.{ws.id}", f"Go to {ws.title}", "View", f"_goto_workspace_{ws.id}",
+        shortcut=ws.shortcut, icon=ws.icon,
+    )
+    for ws in WORKSPACES
 )
+
+
+def workspace_goto_handlers(workspaces: Sequence[WorkspaceSpec] = WORKSPACES) -> dict[str, str]:
+    """Maps the method name each `window.workspace.<id>` action expects to
+    exist on the window, to the workspace id it should activate."""
+    return {f"_goto_workspace_{ws.id}": ws.id for ws in workspaces}
 
 
 class ActionRegistry(QObject):

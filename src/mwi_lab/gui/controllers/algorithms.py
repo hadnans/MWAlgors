@@ -38,7 +38,7 @@ class AlgorithmsController:
     def _on_find_algorithm(self) -> None:
         idx = self.stack.indexOf(self.algorithms_panel)
         if idx >= 0:
-            self.sidebar.setCurrentRow(idx)
+            self.tabs.setCurrentIndex(idx)
         self.algorithms_panel.ed_search.setFocus()
         self.algorithms_panel.ed_search.selectAll()
 
@@ -46,7 +46,7 @@ class AlgorithmsController:
         self.psf_panel.select(aid)
         idx = self.stack.indexOf(self.psf_panel)
         if idx >= 0:
-            self.sidebar.setCurrentRow(idx)
+            self.tabs.setCurrentIndex(idx)
 
     def _refresh_compatibility_badge(self) -> None:
         aid = self._selected_algo_id()

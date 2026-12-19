@@ -100,6 +100,13 @@ def test_compat_surface_panels_and_children(main_window):
     assert hasattr(win.geometry_panel, "sp_nx")
 
 
+def test_compat_surface_tabs_select_workspace(main_window):
+    win = main_window
+    win.tabs.setCurrentIndex(7)
+    assert win.stack.widget(7) is win.algorithms_panel
+    assert win.shell.current_workspace == "imaging"
+
+
 def test_compat_surface_state_handlers_and_aliases(main_window):
     win = main_window
     for attr in STATE_ATTRS:

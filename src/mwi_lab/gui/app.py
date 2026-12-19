@@ -14,19 +14,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QStackedWidget,
-    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -36,7 +31,18 @@ from mwi_lab.algorithms.registry import RegisteredAlgorithm, build_algorithm_reg
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.experiments.manager import ExperimentManager
 from mwi_lab.gui.dialogs import CommandPaletteDialog, ShortcutsHelpDialog, WelcomeDialog
-from mwi_lab.gui.shell import ActionRegistry, CATEGORY_ORDER, DEFAULT_ACTIONS
+from mwi_lab.gui.shell import (
+    WORKSPACES,
+    ActionRegistry,
+    CATEGORY_ORDER,
+    CommandBar,
+    DEFAULT_ACTIONS,
+    LayoutStore,
+    all_pages,
+    build_central_widget,
+    build_shell,
+    workspace_goto_handlers,
+)
 from mwi_lab.gui.errors import install_global_excepthook, report_exception
 from mwi_lab.gui.panels import (
     AlgorithmsPanel,
@@ -58,7 +64,7 @@ from mwi_lab.gui.plotting import MarkerPlotWidget, MarkerTableWidget
 from mwi_lab.gui.session import save_session
 from mwi_lab.gui.state import AppState
 from mwi_lab.gui.theme import ThemeName, apply_theme, style_plot_widget
-from mwi_lab.gui.widgets import SidebarTabsProxy, make_secondary_button, safe_text
+from mwi_lab.gui.widgets import EmptyStateWidget, make_secondary_button, safe_text
 from mwi_lab.gui.workers import TaskDispatcher
 from mwi_lab.logging_config import configure_logging, get_logger
 from mwi_lab.gui.controllers import (
@@ -128,12 +134,15 @@ class MWILabMainWindow(
         self._dataset_dependent_buttons: list[QPushButton] = []
         self._result_dependent_buttons: list[QPushButton] = []
 
+        self._build_panels()
+        self._build_shell()
+        self._bind_workspace_handlers()
         self._build_menu_bar()
-        self._build_top_bar()
-        self._build_ui()
+        self._build_command_bar()
         self._build_docks()
         self._build_status_bar()
         self._install_shortcuts()
+        self._restore_layout()
 
         self.algorithms_panel.populate_registry(self.registry)
         self.psf_panel.populate_registry(self.registry)
@@ -154,96 +163,10 @@ class MWILabMainWindow(
         self._wire_cursor_status()
         _log.info("Main window initialised (%d panels)", self.tabs.count())
 
-    # ---- Menu, Top Bar, Shortcuts, Docks & Status Bar ----
-    def _build_menu_bar(self) -> None:
-        self.action_registry = ActionRegistry(self, DEFAULT_ACTIONS)
-        menubar = self.menuBar()
-
-        for category in CATEGORY_ORDER:
-            menu = menubar.addMenu(f"&{category}")
-            for action in self.action_registry.by_category(category):
-                menu.addAction(action)
-                self.addAction(action)  # keep shortcuts active window-wide
-            if category == "View":
-                self._view_menu = menu
-
-        self.act_toggle_theme = self.action_registry.qaction("view.toggle_theme")
-
-    def _build_top_bar(self) -> None:
-        tb = QToolBar("Workspace Bar", self)
-        tb.setMovable(False)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
-
-        self.lbl_top_dataset = QLabel("Dataset: None")
-        self.lbl_top_dataset.setProperty("role", "status_pill")
-        self.lbl_top_pipeline = QLabel("Pipeline: 0 steps")
-        self.lbl_top_pipeline.setProperty("role", "status_pill")
-
-        btn_palette = make_secondary_button("Command Palette (Ctrl+K)", "Quick jump & actions (Ctrl+K).", self._on_open_command_palette)
-        btn_theme = make_secondary_button("Theme", "Switch Dark / Light theme (Ctrl+T).", self._on_toggle_theme)
-        btn_help = make_secondary_button("Tour / Help", "Guided tour and keyboard shortcuts.", self._on_show_welcome)
-
-        tb.addWidget(self.lbl_top_dataset)
-        tb.addWidget(self.lbl_top_pipeline)
-        spacer = QWidget()
-        spacer.setSizePolicy(spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred)
-        tb.addWidget(spacer)
-        tb.addWidget(btn_palette)
-        tb.addWidget(btn_theme)
-        tb.addWidget(btn_help)
-
-    def _build_status_bar(self) -> None:
-        sb = self.statusBar()
-        self.lbl_status_msg = QLabel("Ready")
-        self.lbl_status_msg.setProperty("role", "muted")
-
-        self.lbl_sb_cursor = QLabel("Cursor: -")
-        self.lbl_sb_cursor.setProperty("role", "status_pill")
-
-        self.lbl_sb_dataset = QLabel("Dataset: None")
-        self.lbl_sb_dataset.setProperty("role", "status_pill")
-
-        self.lbl_sb_ports = QLabel("Channels: - | Pts: -")
-        self.lbl_sb_ports.setProperty("role", "status_pill")
-
-        self.lbl_sb_freq = QLabel("Freq: -")
-        self.lbl_sb_freq.setProperty("role", "status_pill")
-
-        self.lbl_sb_compute = QLabel("Compute: CPU")
-        self.lbl_sb_compute.setProperty("role", "status_pill")
-
-        self.lbl_sb_ml = QLabel(
-            f"PyTorch: {'Yes' if HAS_TORCH else 'No'} | XGBoost: {'Yes' if HAS_XGBOOST else 'No'}"
-        )
-        self.lbl_sb_ml.setProperty("role", "status_pill")
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 0)
-        self.progress_bar.setVisible(False)
-        self.progress_bar.setFixedWidth(150)
-
-        sb.addWidget(self.lbl_status_msg, 1)
-        sb.addPermanentWidget(self.progress_bar)
-        sb.addPermanentWidget(self.lbl_sb_cursor)
-        sb.addPermanentWidget(self.lbl_sb_dataset)
-        sb.addPermanentWidget(self.lbl_sb_ports)
-        sb.addPermanentWidget(self.lbl_sb_freq)
-        sb.addPermanentWidget(self.lbl_sb_compute)
-        sb.addPermanentWidget(self.lbl_sb_ml)
-
-    def _build_ui(self) -> None:
-        central = QWidget()
-        root = QHBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        self.sidebar = QListWidget()
-        self.sidebar.setObjectName("SidebarNav")
-        self.sidebar.setFixedWidth(218)
-
-        self.stack = QStackedWidget()
-        self.tabs = SidebarTabsProxy(self.sidebar, self.stack)
-
+    # ---- Shell, Menu, Command Bar, Shortcuts, Docks & Status Bar ----
+    def _build_panels(self) -> None:
+        """Construct the 15 panel instances (unchanged from the flat-sidebar
+        era). `_build_shell` re-hosts them into workspace document tabs."""
         go_data = lambda: self.tabs.setCurrentIndex(0)
 
         self.data_panel = DataPanel(
@@ -325,49 +248,138 @@ class MWILabMainWindow(
         self.txt_pipeline_log = self.pipelines_panel.txt_pipeline_log
         self.txt_rec = self.recommender_panel.txt_rec
 
-        style = self.style()
-        pages: list[tuple[str, QStyle.StandardPixmap, QWidget]] = [
-            ("Data & Multi-S2P", QStyle.StandardPixmap.SP_DirOpenIcon, self.data_panel),
-            ("S11 / S21 Curves", QStyle.StandardPixmap.SP_FileDialogInfoView, self.sparam_panel),
-            ("Validation", QStyle.StandardPixmap.SP_DialogApplyButton, self.validation_panel),
-            ("Tissue & Physics", QStyle.StandardPixmap.SP_DriveNetIcon, self.tissue_panel),
-            ("Preprocessing", QStyle.StandardPixmap.SP_BrowserReload, self.preprocessing_panel),
-            ("DSP Toolbox", QStyle.StandardPixmap.SP_MediaPlay, self.dsp_panel),
-            ("Geometry", QStyle.StandardPixmap.SP_FileDialogDetailedView, self.geometry_panel),
-            ("Algorithms", QStyle.StandardPixmap.SP_ComputerIcon, self.algorithms_panel),
-            ("PSF Explorer", QStyle.StandardPixmap.SP_FileDialogContentsView, self.psf_panel),
-            ("Hybrid Pipelines", QStyle.StandardPixmap.SP_ArrowForward, self.pipelines_panel),
-            ("Comparison", QStyle.StandardPixmap.SP_FileDialogListView, self.comparison_panel),
-            ("Optimization", QStyle.StandardPixmap.SP_FileDialogContentsView, self.optimization_panel),
-            ("ML / DL Lab", QStyle.StandardPixmap.SP_DesktopIcon, self.mldl_panel),
-            ("Recommender", QStyle.StandardPixmap.SP_MessageBoxQuestion, self.recommender_panel),
-            ("Export & Tests", QStyle.StandardPixmap.SP_DialogSaveButton, self.export_panel),
-        ]
-
-        for label, icon_enum, widget in pages:
-            item = QListWidgetItem(style.standardIcon(icon_enum), label)
-            self.sidebar.addItem(item)
-            self.stack.addWidget(widget)
+        for widget in (
+            self.data_panel, self.sparam_panel, self.validation_panel, self.tissue_panel,
+            self.preprocessing_panel, self.dsp_panel, self.geometry_panel, self.algorithms_panel,
+            self.psf_panel, self.pipelines_panel, self.comparison_panel, self.optimization_panel,
+            self.mldl_panel, self.recommender_panel, self.export_panel,
+        ):
             if hasattr(widget, "dataset_buttons"):
                 self._dataset_dependent_buttons.extend(getattr(widget, "dataset_buttons"))
             if hasattr(widget, "result_buttons"):
                 self._result_dependent_buttons.extend(getattr(widget, "result_buttons"))
 
-        self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.sidebar.setCurrentRow(0)
+    def _build_shell(self) -> None:
+        """Activity bar + per-workspace document tabs (Phase 3), replacing the
+        old flat `QListWidget` sidebar + `QStackedWidget`."""
+        self.shell = build_shell(self, WORKSPACES)
+        self.tabs = self.shell.tabs_proxy
+        self.stack = self.shell.legacy_stack
+        self.setCentralWidget(build_central_widget(self.shell))
+        self.shell.activity_bar.workspace_requested.connect(self._on_workspace_activated)
 
-        root.addWidget(self.sidebar)
-        root.addWidget(self.stack, 1)
-        self.setCentralWidget(central)
+    def _on_workspace_activated(self, workspace_id: str) -> None:
+        if hasattr(self, "command_bar"):
+            self.command_bar.set_workspace(workspace_id)
+
+    def _bind_workspace_handlers(self) -> None:
+        """Give every `window.workspace.<id>` action a window method to call,
+        before `_build_menu_bar` builds the `ActionRegistry` that needs it."""
+        for method_name, workspace_id in workspace_goto_handlers().items():
+            setattr(
+                self,
+                method_name,
+                lambda _checked=False, wid=workspace_id: self.shell.activity_bar.workspace_requested.emit(wid),
+            )
+
+    def _build_menu_bar(self) -> None:
+        self.action_registry = ActionRegistry(self, DEFAULT_ACTIONS)
+        menubar = self.menuBar()
+
+        for category in CATEGORY_ORDER:
+            menu = menubar.addMenu(f"&{category}")
+            for action in self.action_registry.by_category(category):
+                menu.addAction(action)
+                self.addAction(action)  # keep shortcuts active window-wide
+            if category == "View":
+                self._view_menu = menu
+
+        self.act_toggle_theme = self.action_registry.qaction("view.toggle_theme")
+
+    def _build_command_bar(self) -> None:
+        self.command_bar = CommandBar(
+            self.action_registry, self._on_open_command_palette, self._on_toggle_theme, self,
+        )
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.command_bar)
+        # Compatibility aliases: these used to be the top bar's own labels.
+        self.lbl_top_dataset = self.command_bar.lbl_dataset
+        self.lbl_top_pipeline = self.command_bar.lbl_pipeline
+        self.shell.activity_bar.workspace_requested.emit("data")
+
+    def _build_status_bar(self) -> None:
+        sb = self.statusBar()
+        self.lbl_status_msg = QLabel("Ready")
+        self.lbl_status_msg.setProperty("role", "muted")
+
+        self.lbl_sb_cursor = QLabel("Cursor: -")
+        self.lbl_sb_cursor.setProperty("role", "status_pill")
+
+        self.lbl_sb_dataset = QLabel("Dataset: None")
+        self.lbl_sb_dataset.setProperty("role", "status_pill")
+
+        self.lbl_sb_ports = QLabel("Channels: - | Pts: -")
+        self.lbl_sb_ports.setProperty("role", "status_pill")
+
+        self.lbl_sb_freq = QLabel("Freq: -")
+        self.lbl_sb_freq.setProperty("role", "status_pill")
+
+        self.lbl_sb_compute = QLabel("Compute: CPU")
+        self.lbl_sb_compute.setProperty("role", "status_pill")
+
+        self.lbl_sb_ml = QLabel(
+            f"PyTorch: {'Yes' if HAS_TORCH else 'No'} | XGBoost: {'Yes' if HAS_XGBOOST else 'No'}"
+        )
+        self.lbl_sb_ml.setProperty("role", "status_pill")
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setVisible(False)
+        self.progress_bar.setFixedWidth(150)
+
+        sb.addWidget(self.lbl_status_msg, 1)
+        sb.addPermanentWidget(self.progress_bar)
+        sb.addPermanentWidget(self.lbl_sb_cursor)
+        sb.addPermanentWidget(self.lbl_sb_dataset)
+        sb.addPermanentWidget(self.lbl_sb_ports)
+        sb.addPermanentWidget(self.lbl_sb_freq)
+        sb.addPermanentWidget(self.lbl_sb_compute)
+        sb.addPermanentWidget(self.lbl_sb_ml)
 
     def _build_docks(self) -> None:
-        # Right Dock: Marker Table + History
-        self.dock_inspector = QDockWidget(safe_text("Markers & Inspector"), self)
-        self.dock_inspector.setMinimumWidth(330)
-        self.dock_inspector.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea)
-        insp_w = QWidget()
-        insp_l = QVBoxLayout(insp_w)
-        insp_l.setContentsMargins(6, 6, 6, 6)
+        # Left Dock: Project Explorer (placeholder; Phase 4 adds ProjectModel/ProjectExplorer)
+        self.dock_project = QDockWidget(safe_text("Project"), self)
+        self.dock_project.setObjectName("dock_project")
+        self.dock_project.setMinimumWidth(200)
+        self.dock_project.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.dock_project.setWidget(
+            EmptyStateWidget(
+                title="Project Explorer",
+                subtitle="Datasets, processing steps, results and pipelines will appear here (Phase 4).",
+                button_text="",
+                on_action=None,
+            )
+        )
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_project)
+
+        # Right Dock: Properties (Phase 5) + Markers (alias: dock_inspector)
+        self.dock_properties = QDockWidget(safe_text("Properties & Markers"), self)
+        self.dock_properties.setObjectName("dock_properties")
+        self.dock_properties.setMinimumWidth(300)
+        self.dock_properties.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.dock_inspector = self.dock_properties  # compatibility alias (Section 3 / pre-Phase-3 name)
+
+        right_tabs = QTabWidget()
+
+        self._properties_placeholder = EmptyStateWidget(
+            title="Properties",
+            subtitle="Parameters for the selected page or item will appear here (Phase 5).",
+            button_text="",
+            on_action=None,
+        )
+
+        markers_w = QWidget()
+        markers_l = QVBoxLayout(markers_w)
+        markers_l.setContentsMargins(6, 6, 6, 6)
 
         self.marker_table = MarkerTableWidget()
         for name, plt in self._all_marker_plots().items():
@@ -380,15 +392,18 @@ class MWILabMainWindow(
         btn_row.addWidget(btn_cp)
         btn_row.addWidget(btn_sv)
 
-        insp_l.addWidget(QLabel("Active Plot Markers (Cross-Plot Readout):"))
-        insp_l.addWidget(self.marker_table, 1)
-        insp_l.addLayout(btn_row)
-        self.dock_inspector.setWidget(insp_w)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_inspector)
-        self.dock_inspector.hide()  # clean default workspace; toggle via View menu
+        markers_l.addWidget(QLabel("Active Plot Markers (Cross-Plot Readout):"))
+        markers_l.addWidget(self.marker_table, 1)
+        markers_l.addLayout(btn_row)
 
-        # Bottom Dock: Log Console + Task Manager
-        self.dock_console = QDockWidget(safe_text("Log Console & Task Manager"), self)
+        right_tabs.addTab(self._properties_placeholder, "Properties")
+        right_tabs.addTab(markers_w, "Markers")
+        self.dock_properties.setWidget(right_tabs)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_properties)
+
+        # Bottom Dock: Console, Tasks, Problems (Phase 4), History (Phase 4)
+        self.dock_console = QDockWidget(safe_text("Console, Tasks & History"), self)
+        self.dock_console.setObjectName("dock_console")
         self.dock_console.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea)
         con_tabs = QTabWidget()
 
@@ -406,19 +421,61 @@ class MWILabMainWindow(
         task_l.addWidget(self.tbl_tasks)
         task_l.addWidget(btn_cancel_all, 0, Qt.AlignmentFlag.AlignRight)
 
-        con_tabs.addTab(self.txt_console_log, "Log Console")
-        con_tabs.addTab(task_w, "Task Manager")
+        self._problems_placeholder = EmptyStateWidget(
+            title="Problems",
+            subtitle="Dataset validation issues will appear here (Phase 4).",
+            button_text="",
+            on_action=None,
+        )
+        self._history_placeholder = EmptyStateWidget(
+            title="History",
+            subtitle="Dataset processing steps will appear here (Phase 4).",
+            button_text="",
+            on_action=None,
+        )
+
+        con_tabs.addTab(self.txt_console_log, "Console")
+        con_tabs.addTab(task_w, "Tasks")
+        con_tabs.addTab(self._problems_placeholder, "Problems")
+        con_tabs.addTab(self._history_placeholder, "History")
         self.dock_console.setWidget(con_tabs)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_console)
-        self.dock_console.hide()
+
+        # All docks visible by default (Phase 3 target layout, Section 4.1).
+        self.resizeDocks([self.dock_project], [220], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_properties], [340], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_console], [160], Qt.Orientation.Vertical)
 
         self._view_menu.addSeparator()
-        self._view_menu.addAction(self.dock_inspector.toggleViewAction())
+        self._view_menu.addAction(self.dock_project.toggleViewAction())
+        self._view_menu.addAction(self.dock_properties.toggleViewAction())
         self._view_menu.addAction(self.dock_console.toggleViewAction())
 
         self._qt_log_handler = _QtLogHandler(self._append_console_log)
         self._qt_log_handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", "%H:%M:%S"))
         logging.getLogger("mwi_lab").addHandler(self._qt_log_handler)
+
+    def _on_reset_layout(self) -> None:
+        """`view.reset_layout`: restore default dock areas, sizes and visibility."""
+        for dock, area in (
+            (self.dock_project, Qt.DockWidgetArea.LeftDockWidgetArea),
+            (self.dock_properties, Qt.DockWidgetArea.RightDockWidgetArea),
+            (self.dock_console, Qt.DockWidgetArea.BottomDockWidgetArea),
+        ):
+            dock.setFloating(False)
+            self.addDockWidget(area, dock)
+            dock.setVisible(True)
+        self.resizeDocks([self.dock_project], [220], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_properties], [340], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.dock_console], [160], Qt.Orientation.Vertical)
+        self.resize(1420, 880)
+
+    def _restore_layout(self) -> None:
+        self.layout_store = LayoutStore()
+        restored = self.layout_store.restore(self)
+        workspace_id = restored.get("workspace_id") if restored else None
+        if workspace_id and workspace_id in self.shell.workspace_index:
+            self.shell.activity_bar.workspace_requested.emit(workspace_id)
 
     def _append_console_log(self, msg: str) -> None:
         if hasattr(self, "txt_console_log") and not self.txt_console_log.isHidden():
@@ -484,14 +541,13 @@ class MWILabMainWindow(
     # ---- Command Palette, Theme, Welcome, About ----
     def _on_open_command_palette(self) -> None:
         goto: list[tuple[str, Any]] = []
-        for idx in range(self.sidebar.count()):
-            lbl = self.sidebar.item(idx).text()
-            goto.append((f"Go to: {lbl}", lambda i=idx: self.tabs.setCurrentIndex(i)))
+        for page in all_pages():
+            goto.append((f"Go to: {page.title}", lambda i=page.legacy_index: self.tabs.setCurrentIndex(i)))
         goto.extend([
             ("Action: Generate Synthetic Point Scatterer", self._on_generate_point_scatterer),
             ("Action: Generate 2D MoM Phantom", self._on_generate_2d_phantom),
-            ("Action: Open Marker Table Dock", lambda: self.dock_inspector.show()),
-            ("Action: Open Log & Task Dock", lambda: self.dock_console.show()),
+            ("Action: Open Properties & Markers Dock", lambda: self.dock_properties.show()),
+            ("Action: Open Console & Tasks Dock", lambda: self.dock_console.show()),
         ])
         CommandPaletteDialog(self.action_registry, goto, self).exec()
 
@@ -499,7 +555,7 @@ class MWILabMainWindow(
         ShortcutsHelpDialog(self.action_registry, self).exec()
 
     def _on_toggle_sidebar(self) -> None:
-        self.sidebar.setVisible(not self.sidebar.isVisible())
+        self.dock_project.setVisible(not self.dock_project.isVisible())
 
     def _capability_flags(self) -> set[str]:
         """Flags consumed by `ActionRegistry.refresh_enabled`: see `ActionSpec.needs`."""
@@ -620,6 +676,7 @@ class MWILabMainWindow(
 
         for fwin in self.findChildren(FloatingPlotWindow):
             fwin.close()
+        self.layout_store.save(self, self.current_theme, "comfortable", self.shell.current_workspace)
         logging.getLogger("mwi_lab").removeHandler(self._qt_log_handler)
         self.tasks.cancel_all()
         self.tasks.wait_all(timeout_s=5.0)
