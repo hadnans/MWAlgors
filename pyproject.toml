@@ -44,6 +44,9 @@ mwi-lab = "mwi_lab.cli.main:cli"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"mwi_lab.gui" = ["resources/icons/*.svg", "resources/icons/*.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

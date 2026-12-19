@@ -20,6 +20,7 @@ a = Analysis(
     datas=[
         ("../docs", "docs"),
         ("../Qwen algorithms Explanation.md", "."),
+        ("../src/mwi_lab/gui/resources/icons", "mwi_lab/gui/resources/icons"),
     ],
     hiddenimports=hidden,
     hookspath=[],
