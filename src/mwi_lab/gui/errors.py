@@ -171,8 +171,21 @@ def _thread_hook(args: threading.ExceptHookArgs) -> None:
     show_error_dialog(text, title=f"Thread Error ({getattr(args.thread, 'name', '?')})")
 
 
+#: Harmless, very frequent Qt messages (thread-timer noise from worker threads, offscreen fonts) -> DEBUG.
+_QT_NOISE = ("registerTimer", "QObject::startTimer", "QObject::killTimer", "propagateSizeHints", "QFont::")
+_noise_counts: dict[str, int] = {}
+
+
 def _qt_message_handler(mode: object, context: object, message: str) -> None:
     from PySide6.QtCore import QtMsgType
+
+    for pat in _QT_NOISE:
+        if pat in message:
+            n = _noise_counts.get(pat, 0) + 1
+            _noise_counts[pat] = n
+            if n in (1, 10, 100, 1000):  # keep a trace without flooding the log
+                _log.debug("[Qt noise x%d] %s", n, message)
+            return
 
     cat = getattr(context, "category", "qt")
     line = getattr(context, "line", 0)

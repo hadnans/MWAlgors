@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QToolBar,
@@ -119,6 +120,73 @@ def _unit_scale_to_si(unit: str) -> tuple[str, float]:
     return "other", 1.0
 
 
+_SI_BASE = {"freq": "Hz", "time": "s", "dist": "m"}
+
+
+def format_si(value: float, unit: str = "", precision: int = 4) -> str:
+    """Engineering-unit formatting: 8.74e-11 s -> '87.4 ps', 2.45e9 Hz -> '2.45 GHz', -18.6 dB -> '-18.60 dB'.
+
+    Already-prefixed units (GHz, ns, mm) are converted to their SI base first so the prefix is chosen
+    from the value itself. Non-SI units (dB, deg, %) print with fixed decimals.
+    """
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not np.isfinite(v):
+        return "—"
+    u = (unit or "").strip()
+    if not u:
+        return f"{v:.{precision}g}"
+    if u.lower() in ("db", "dbm", "dbi", "deg", "°", "%", "rad"):
+        return f"{v:.2f} {u}"
+    kind, scale = _unit_scale_to_si(u)
+    if kind in _SI_BASE:
+        return pg.siFormat(v * scale, precision=precision, suffix=_SI_BASE[kind])
+    return f"{v:.{precision}g} {u}"
+
+
+class LegendSample(pg.ItemSample):
+    """Legend swatch: thick rounded line + the curve's symbol; a struck-out ghost when the curve is hidden."""
+
+    def paint(self, p: Any, *args: Any) -> None:  # noqa: D401 - Qt API
+        from PySide6.QtGui import QPen
+
+        opts = self.item.opts
+        p.setRenderHint(p.RenderHint.Antialiasing)
+        pen = pg.mkPen(opts.get("pen"))
+        col = pen.color()
+        if not self.item.isVisible():
+            col.setAlpha(70)
+        q = QPen(col)
+        q.setWidthF(3.0)
+        q.setCapStyle(Qt.PenCapStyle.RoundCap)
+        q.setStyle(pen.style())
+        p.setPen(q)
+        p.drawLine(2, 10, 18, 10)
+        if not self.item.isVisible():
+            q2 = QPen(pg.mkColor("#94A3B8"))
+            q2.setWidthF(1.2)
+            p.setPen(q2)
+            p.drawLine(3, 16, 17, 4)
+
+
+def short_curve_names(names: list[str]) -> dict[str, str]:
+    """Drop the prefix all names share (e.g. 'dataset_name [P1->P1] S11' -> '[P1->P1] S11')."""
+    if len(names) < 2:
+        return {n: n for n in names}
+    import os.path
+
+    pre = os.path.commonprefix(names)
+    cut = max(pre.rfind(" "), pre.rfind("_"), pre.rfind("/"))
+    pre = pre[: cut + 1] if cut >= 0 else ""
+    return {n: (n[len(pre):] or n) for n in names}
+
+
+def _auto_legend_columns(n: int) -> int:
+    return 1 if n <= 4 else (2 if n <= 10 else 3)
+
+
 @dataclass
 class _Curve:
     name: str
@@ -148,7 +216,11 @@ class Marker:
             brush=pg.mkBrush(color),
             pen=pg.mkPen("#FFFFFF", width=1.2),
         )
-        self.label = pg.TextItem(anchor=(0, 0), color=color, fill=pg.mkBrush(17, 22, 29, 185))
+        self.label = pg.TextItem(anchor=(0, 0), color=color, fill=pg.mkBrush(17, 22, 29, 215), border=pg.mkPen(color, width=1))
+        f = self.label.textItem.font()
+        f.setPointSizeF(8.5)
+        self.label.setFont(f)
+        self.label.setZValue(60)
         self.line.sigPositionChanged.connect(self._moved)
         self.line.sigPositionChangeFinished.connect(self._move_finished)
 
@@ -405,6 +477,14 @@ class PlotDetachController:
             self._slot_info = ("splitter", parent_w, idx, sizes)
             parent_w.replaceWidget(idx, ph)
             parent_w.setSizes(sizes)
+        elif isinstance(parent_w, QStackedWidget):
+            idx = parent_w.indexOf(self.target)
+            was_current = parent_w.currentWidget() is self.target
+            self._slot_info = ("stack", parent_w, idx, was_current)
+            parent_w.removeWidget(self.target)
+            parent_w.insertWidget(idx, ph)
+            if was_current:
+                parent_w.setCurrentWidget(ph)
         else:
             lay = parent_w.layout()
             if isinstance(lay, QGridLayout):
@@ -460,6 +540,14 @@ class PlotDetachController:
                 if cur_idx >= 0:
                     sp.replaceWidget(cur_idx, self.target)
                     sp.setSizes(sizes)
+            elif kind == "stack":
+                _, st, _idx, _cur = slot
+                cur_idx = st.indexOf(ph)
+                show_it = st.currentWidget() is ph
+                st.removeWidget(ph)
+                st.insertWidget(max(0, cur_idx), self.target)
+                if show_it:
+                    st.setCurrentWidget(self.target)
             elif kind == "grid":
                 _, lay, r, c, rs, cs = slot
                 lay.removeWidget(ph)
@@ -512,6 +600,7 @@ class MarkerPlotWidget(pg.PlotWidget):
     cursor_readout = Signal(str)
     region_changed = Signal(float, float, dict)
     region_action_requested = Signal(str, float, float)  # ("gate"|"crop", x0, x1)
+    curves_visibility_changed = Signal()
 
     def __init__(
         self,
@@ -542,7 +631,25 @@ class MarkerPlotWidget(pg.PlotWidget):
         if y_label:
             self.setLabel("left", y_label, units=y_unit or None)
         self.showGrid(x=True, y=True, alpha=0.25)
-        self.legend = self.addLegend(offset=(-10, 10), labelTextColor=pg.getConfigOption("foreground"))
+        fg = pg.mkColor(pg.getConfigOption("foreground"))
+        bg = pg.mkColor(pg.getConfigOption("background"))
+        bg.setAlpha(215)
+        border = pg.mkColor(fg)
+        border.setAlpha(60)
+        self.legend = self.addLegend(
+            offset=(-10, 10),
+            labelTextColor=fg,
+            labelTextSize="9pt",
+            brush=pg.mkBrush(bg),
+            pen=pg.mkPen(border, width=1),
+            sampleType=LegendSample,
+            verSpacing=-4,
+            horSpacing=14,
+        )
+        self.legend.setToolTip("Click a swatch to hide/show its curve. Drag to move the legend.")
+        self.legend.sigSampleClicked.connect(self._on_legend_sample_clicked)
+        self.legend_position: str = "top-right"
+        self.legend.setVisible(False)  # shown once a curve exists
 
         self._curves: dict[str, _Curve] = {}
         self.markers: list[Marker] = []
@@ -626,8 +733,44 @@ class MarkerPlotWidget(pg.PlotWidget):
         pen = pg.mkPen(col, width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(col, width=width * self._line_width_scale)
         item = self.plot(x_draw, y_draw, pen=pen, name=name)
         self._curves[name] = _Curve(name=name, x=x_full, y=y_full, item=item, color=col, width=width)
+        if self.legend is not None:
+            self.legend.setColumnCount(_auto_legend_columns(len(self._curves)))
+            self.legend.setVisible(self.legend_position != "hidden")
         self._refresh_labels()
         return item
+
+    # ---- legend ----
+    def _on_legend_sample_clicked(self, item: Any) -> None:
+        for c in self._curves.values():
+            if c.item is item:
+                c.visible = bool(item.isVisible())
+        self._refresh_labels()
+        self.curves_visibility_changed.emit()
+
+    def show_all_curves(self) -> None:
+        for name in self._curves:
+            self.set_curve_visible(name, True)
+        if self.legend is not None:
+            self.legend.update()
+        self.curves_visibility_changed.emit()
+
+    def set_legend_position(self, where: str) -> None:
+        """'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'hidden'."""
+        self.legend_position = where
+        if self.legend is None:
+            return
+        if where == "hidden":
+            self.legend.setVisible(False)
+            return
+        self.legend.setVisible(True)
+        anchors = {
+            "top-right": ((1, 0), (1, 0), (-10, 10)),
+            "top-left": ((0, 0), (0, 0), (10, 10)),
+            "bottom-right": ((1, 1), (1, 1), (-10, -30)),
+            "bottom-left": ((0, 1), (0, 1), (10, -30)),
+        }
+        item_pos, parent_pos, offset = anchors.get(where, anchors["top-right"])
+        self.legend.anchor(itemPos=item_pos, parentPos=parent_pos, offset=offset)
 
     def clear_curves(self) -> None:
         for c in self._curves.values():
@@ -635,6 +778,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         self._curves.clear()
         if self.legend is not None:
             self.legend.clear()
+            self.legend.setVisible(False)
         self._hide_crosshair()
         self._refresh_labels()
 
@@ -982,14 +1126,7 @@ class MarkerPlotWidget(pg.PlotWidget):
 
     # ---- internals ----
     def _fmt(self, v: float, unit: str) -> str:
-        if not np.isfinite(v):
-            return "—"
-        if not unit:
-            return f"{v:.4g}"
-        # Only use pg.siFormat for bare SI base units; already-prefixed units (GHz, ns, dB) print directly
-        if unit in ("Hz", "s", "m"):
-            return f"{pg.siFormat(v, precision=4, suffix=unit)}"
-        return f"{v:.4g} {unit}"
+        return format_si(v, unit)
 
     def _snap_marker(self, m: Marker) -> None:
         x_snap = self._nearest_sample_x(m.x)
@@ -1006,13 +1143,14 @@ class MarkerPlotWidget(pg.PlotWidget):
         ref = next((r for r in self.markers if r.marker_id == self.delta_ref_id), None)
         visible_names = [n for n, c in self._curves.items() if c.visible]
         names = visible_names if len(visible_names) <= self.max_label_curves else visible_names[:1]
+        short = short_curve_names(visible_names)
 
         first_y = float("nan")
         for idx_n, name in enumerate(names):
             y = self.value_at(name, m.x)
             if idx_n == 0:
                 first_y = y
-            txt = f"{name}: {self._fmt(y, self.y_unit)}"
+            txt = f"{short.get(name, name)}: {self._fmt(y, self.y_unit)}"
             if ref is not None and ref is not m:
                 dy = y - self.value_at(name, ref.x)
                 txt += f" (Δy {self._fmt(dy, self.y_unit)})"
@@ -1029,17 +1167,55 @@ class MarkerPlotWidget(pg.PlotWidget):
             lines.append(f"Δx: {self._fmt(dx, self.x_unit)}{extra}")
 
         m.label.setText("\n".join(lines))
-        (_, _), (y0, y1) = self.viewRange()
-        idx = self.markers.index(m) if m in self.markers else 0
-        rows = max(1, len(lines))
-        step = 0.08 * rows * (y1 - y0)
+        m._n_lines = len(lines)  # type: ignore[attr-defined]
+        m._n_chars = max((len(t) for t in lines), default=1)  # type: ignore[attr-defined]
         x_draw = float(m.line.value())
-        m.label.setPos(x_draw, y1 - (idx % 4) * step)
         if np.isfinite(first_y):
             m.dot.setData([x_draw], [first_y])
             m.dot.setVisible(True)
         else:
             m.dot.setVisible(False)
+        self._layout_marker_labels()
+
+    def _layout_marker_labels(self) -> None:
+        """Greedy non-overlapping placement of marker chips (rows from the top, flip left at the right edge)."""
+        if not self.markers:
+            return
+        try:
+            px_w, px_h = self.getPlotItem().vb.viewPixelSize()
+        except Exception:  # noqa: BLE001 - view not laid out yet
+            return
+        (x0, x1), (_, y1) = self.viewRange()
+        vb = self.getPlotItem().vb
+        leg_box: tuple[float, float, float, float] | None = None
+        if self.legend is not None and self.legend.isVisible() and self._curves:
+            r = self.legend.sceneBoundingRect()
+            p0 = vb.mapSceneToView(r.topLeft())
+            p1 = vb.mapSceneToView(r.bottomRight())
+            leg_box = (min(p0.x(), p1.x()), max(p0.x(), p1.x()), min(p0.y(), p1.y()), max(p0.y(), p1.y()))
+        rows: list[list[tuple[float, float]]] = []
+        for m in sorted(self.markers, key=lambda mk: float(mk.line.value())):
+            xd = float(m.line.value())
+            w = (6.4 * getattr(m, "_n_chars", 12) + 14) * px_w
+            h = (13.5 * getattr(m, "_n_lines", 1) + 8) * px_h
+            flip = xd + w > x1 and xd - w >= x0
+            a, b = (xd - w, xd) if flip else (xd, xd + w)
+            def _blocked(row: int) -> bool:
+                if row < len(rows) and any(not (b < lo or a > hi) for lo, hi in rows[row]):
+                    return True
+                if leg_box is not None and not (b < leg_box[0] or a > leg_box[1]):
+                    top, bot = y1 - row * h, y1 - (row + 1) * h
+                    return not (bot > leg_box[3] or top < leg_box[2])
+                return False
+
+            r = 0
+            while _blocked(r) and r < 40:
+                r += 1
+            while len(rows) <= r:
+                rows.append([])
+            rows[r].append((a, b))
+            m.label.setAnchor((1, 0) if flip else (0, 0))
+            m.label.setPos(xd, y1 - r * h)
 
     def _on_range_changed(self) -> None:
         self._refresh_labels()
@@ -1221,12 +1397,19 @@ class MarkerTableWidget(QTableWidget):
 
     def __init__(self, plots: Optional[list[MarkerPlotWidget]] = None, parent: Any = None) -> None:
         super().__init__(0, 8, parent)
-        self.setHorizontalHeaderLabels(["Plot", "Marker", "x", "Curve", "y", "dX", "dY", "Equiv / Slope"])
-        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.horizontalHeader().setStretchLastSection(True)
+        self.setHorizontalHeaderLabels(["Plot", "Marker", "x", "Curve", "y", "Δx", "Δy", "Equiv / Slope"])
+        hh = self.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for col in (0, 3, 7):
+            hh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        for col in (1,):
+            hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrap(False)
+        self.setAlternatingRowColors(False)
         self.verticalHeader().setVisible(False)
         self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.setSortingEnabled(True)
+        self.setSortingEnabled(False)
         self._plots: list[tuple[str, MarkerPlotWidget]] = []
         for p in plots or []:
             self.track(p, p.getPlotItem().titleLabel.text or "plot")
@@ -1238,17 +1421,33 @@ class MarkerTableWidget(QTableWidget):
         plot.markers_changed.connect(self.refresh)
 
     def refresh(self) -> None:
+        """One block of rows per plot (plot name shown once), values in engineering units."""
+        from PySide6.QtGui import QBrush, QColor
+
         sorting = self.isSortingEnabled()
         self.setSortingEnabled(False)
-        rows = [(n, r) for n, p in self._plots for r in p.marker_readout()]
+        rows = [(n, p, r) for n, p in self._plots for r in p.marker_readout()]
         self.setRowCount(len(rows))
-        for i, (n, r) in enumerate(rows):
-            dx = f"{r['dx']:.6g}" if "dx" in r else "—"
-            dy = f"{r['dy']:.6g}" if "dy" in r else "—"
+        prev_plot = None
+        shade = False
+        for i, (n, p, r) in enumerate(rows):
+            if n != prev_plot:
+                shade = not shade
+            dx = format_si(r["dx"], p.x_unit) if "dx" in r else "—"
+            dy = format_si(r["dy"], p.y_unit) if "dy" in r else "—"
             eq = str(r.get("equiv", f"slope={r['slope']:.4g}" if "slope" in r and np.isfinite(r["slope"]) else "—"))
-            vals = [n, r["marker"], f"{r['x']:.6g}", r["curve"], f"{r['y']:.6g}", dx, dy, eq]
+            vals = [n if n != prev_plot else "", r["marker"], format_si(r["x"], p.x_unit), r["curve"],
+                    format_si(r["y"], p.y_unit), dx, dy, eq]
+            m = next((mk for mk in p.markers if f"M{mk.marker_id}" == r["marker"]), None)
             for j, v in enumerate(vals):
-                self.setItem(i, j, QTableWidgetItem(v))
+                it = QTableWidgetItem(v)
+                it.setToolTip(f"{n} · {r['marker']} · {r['curve']}")
+                if shade:
+                    it.setBackground(QBrush(QColor(127, 127, 127, 22)))
+                if j == 1 and m is not None:
+                    it.setForeground(QBrush(QColor(m.color)))
+                self.setItem(i, j, it)
+            prev_plot = n
         self.setSortingEnabled(sorting)
 
     def to_dataframe(self) -> pd.DataFrame:

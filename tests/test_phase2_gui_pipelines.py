@@ -83,7 +83,7 @@ def test_pyside6_gui_launches_and_operates_offscreen():
 
     app = QApplication.instance() or QApplication([])
     win = MWILabMainWindow()
-    assert win.tabs.count() == 14  # + Tissue & Physics (Feature 1)
+    assert win.tabs.count() == 15  # + Tissue & Physics (Feature 1) + PSF Explorer
 
     # Verify dataset-dependent buttons are disabled before a dataset is loaded
     assert not win.preprocessing_panel.btn_ifft.isEnabled()

@@ -185,6 +185,7 @@ class MWILabMainWindow(QMainWindow):
         self._install_shortcuts()
 
         self.algorithms_panel.populate_registry(self.registry)
+        self.psf_panel.populate_registry(self.registry)
         self._on_algo_changed()
         self._update_dataset_buttons(False)
         self._update_result_buttons(False)
@@ -257,6 +258,16 @@ class MWILabMainWindow(QMainWindow):
         act_palette.triggered.connect(self._on_open_command_palette)
         act_sidebar = QAction("Toggle Sidebar", self)
         act_sidebar.triggered.connect(lambda: self.sidebar.setVisible(not self.sidebar.isVisible()))
+        act_run = QAction("Run Selected Algorithm", self)
+        act_run.setShortcut(QKeySequence("F5"))
+        act_run.triggered.connect(self._on_run_algorithm)
+        act_find = QAction("Find Algorithm...", self)
+        act_find.setShortcut(QKeySequence("Ctrl+F"))
+        act_find.triggered.connect(self._on_find_algorithm)
+        self.addAction(act_run)
+        self.addAction(act_find)
+        view_menu.addAction(act_find)
+        view_menu.addAction(act_run)
         view_menu.addAction(self.act_toggle_theme)
         view_menu.addAction(act_palette)
         view_menu.addAction(act_sidebar)
@@ -388,6 +399,13 @@ class MWILabMainWindow(QMainWindow):
             on_scale_changed=self._redraw_image,
             on_cancel_algorithm=self._on_cancel_algorithm,
         )
+        from mwi_lab.gui.panels.psf_panel import PSFPanel
+
+        self.psf_panel = PSFPanel(
+            get_context=lambda: (self.registry, self.dataset, self._current_domain()),
+            run_async=self._run_async,
+        )
+        self.algorithms_panel.psf_requested.connect(self._on_open_psf)
         self.pipelines_panel = PipelinesPanel(
             on_validate=self._on_validate_pipeline,
             on_run=self._on_run_pipeline,
@@ -432,6 +450,7 @@ class MWILabMainWindow(QMainWindow):
             ("DSP Toolbox", QStyle.StandardPixmap.SP_MediaPlay, self.dsp_panel),
             ("Geometry", QStyle.StandardPixmap.SP_FileDialogDetailedView, self.geometry_panel),
             ("Algorithms", QStyle.StandardPixmap.SP_ComputerIcon, self.algorithms_panel),
+            ("PSF Explorer", QStyle.StandardPixmap.SP_FileDialogContentsView, self.psf_panel),
             ("Hybrid Pipelines", QStyle.StandardPixmap.SP_ArrowForward, self.pipelines_panel),
             ("Comparison", QStyle.StandardPixmap.SP_FileDialogListView, self.comparison_panel),
             ("Optimization", QStyle.StandardPixmap.SP_FileDialogContentsView, self.optimization_panel),
@@ -1392,26 +1411,22 @@ class MWILabMainWindow(QMainWindow):
         aid = self._selected_algo_id()
         if aid not in self.registry:
             return
-        entry = self.registry[aid]
-        self.algorithms_panel.build_param_form(entry.default_params)
-        self.algorithms_panel.txt_params.setPlainText(json.dumps(entry.default_params, indent=2))
-        doc = entry.manifest.documentation
-        lines = [
-            f"Name: {entry.manifest.name}",
-            f"Qwen Ref #: {entry.manifest.original_number or 'Extension'} | Status: {entry.manifest.implementation_status}",
-            f"Category: {entry.manifest.category}",
-            f"Domain Required: {entry.manifest.requires_domain} | Complex Phase: {entry.manifest.requires_complex_phase}",
-            "",
-            f"Physical Intuition: {doc.get('physical_intuition', '')}",
-            f"Math: {doc.get('math_summary', '')}",
-            f"Symbols: {doc.get('symbols', '')}",
-            f"Assumptions: {doc.get('assumptions', '')}",
-            f"Pros/Cons: {doc.get('pros_cons', '')}",
-            f"Complexity: {doc.get('complexity', '')}",
-            f"Failure Modes: {doc.get('failure_modes', '')}",
-        ]
-        self.algorithms_panel.txt_edu.setPlainText("\n".join(lines))
+        # Header strip, typed parameter form, principle / requirements / PSF tabs come from the algorithm file.
+        self.algorithms_panel.show_algorithm(aid)
         self._refresh_compatibility_badge()
+
+    def _on_find_algorithm(self) -> None:
+        idx = self.stack.indexOf(self.algorithms_panel)
+        if idx >= 0:
+            self.sidebar.setCurrentRow(idx)
+        self.algorithms_panel.ed_search.setFocus()
+        self.algorithms_panel.ed_search.selectAll()
+
+    def _on_open_psf(self, aid: str) -> None:
+        self.psf_panel.select(aid)
+        idx = self.stack.indexOf(self.psf_panel)
+        if idx >= 0:
+            self.sidebar.setCurrentRow(idx)
 
     def _refresh_compatibility_badge(self) -> None:
         aid = self._selected_algo_id()
@@ -1451,6 +1466,11 @@ class MWILabMainWindow(QMainWindow):
                 QMessageBox.warning(self, "Invalid Parameters JSON", str(exc))
             return
 
+        entry = self.registry.get(aid)
+        if entry is not None and entry.kind != "image":
+            self._run_non_image_algorithm(aid, params)
+            return
+
         ds = self.dataset
         domain = self._current_domain()
         ctx = dict(self.context_flags)
@@ -1484,6 +1504,51 @@ class MWILabMainWindow(QMainWindow):
             guard_dataset=True,
         )
 
+    def _run_non_image_algorithm(self, aid: str, params: dict[str, Any]) -> None:
+        """transform -> new dataset step, analysis -> curves, postprocess -> applied to the last image."""
+        from mwi_lab.algorithms.registry import run_entry
+
+        entry = self.registry[aid]
+        if entry.kind == "unavailable":
+            msg = f"{entry.manifest.name}: {entry.manifest.implementation_status}"
+            self.state.status_message.emit(msg)
+            self._show_error("Not runnable here", msg + "\n\n" + self.algorithms_panel.txt_req.toPlainText())
+            return
+        ds = self.dataset
+        assert ds is not None
+        comp = check_algorithm_compatibility(entry.manifest, ds, context=self.context_flags)
+        if not comp.can_run:
+            self._show_error("Incompatible", f"{comp.status}: " + "; ".join(comp.reasons))
+            return
+        if entry.kind == "postprocess" and self.last_result is None:
+            self._show_error("No image yet", f"'{aid}' post-processes an image: run an imaging algorithm first.")
+            return
+        domain = self._current_domain()
+        last = self.last_result
+
+        def _task() -> Any:
+            return run_entry(self.registry, aid, ds, domain, params, last_result=last)
+
+        def _done(out: Any) -> None:
+            self.algorithms_panel.btn_cancel.setEnabled(False)
+            if entry.kind == "transform" and isinstance(out, MWIDataset):
+                self._push_dataset_step(out)
+                self.state.status_message.emit(f"Applied {aid}: dataset updated ({len(out.processing_history)} steps)")
+            elif entry.kind == "analysis" and isinstance(out, dict):
+                self.algorithms_panel.show_analysis(out)
+                self.state.status_message.emit(f"{aid}: analysis ready")
+            elif isinstance(out, ReconstructionResult):
+                self.last_result = out
+                self._update_result_buttons(True)
+                self._redraw_image()
+                self.algorithms_panel.show_metrics({"algorithm_id": out.algorithm_id, "runtime_s": out.runtime_s})
+                self.state.status_message.emit(f"{aid}: applied to the last image")
+
+        self.algorithms_panel.btn_cancel.setEnabled(True)
+        self._active_algo_task_id = self._run_async(
+            _task, _done, f"Running {aid}...", trigger_widgets=[self.algorithms_panel.btn_run], guard_dataset=True
+        )
+
     def _apply_algo_record(self, rec: Any, ds: MWIDataset) -> None:
         self.last_result = rec.result
         self.last_metrics = rec.metrics
@@ -1492,7 +1557,7 @@ class MWILabMainWindow(QMainWindow):
         if ds.ground_truth and isinstance(ds.ground_truth.get("targets"), list):
             gt_xy = [(float(t["x"]), float(t["y"])) for t in ds.ground_truth["targets"] if "x" in t and "y" in t]
         self.algorithms_panel.redraw_image(self.last_result, ground_truth_xy=gt_xy)
-        self.algorithms_panel.txt_metrics.setPlainText(json.dumps(rec.metrics, indent=2, default=str))
+        self.algorithms_panel.show_metrics(rec.metrics)
         self.comparison_panel.refresh_history(self.experiment_mgr.records)
 
     def _on_cancel_algorithm(self) -> None:

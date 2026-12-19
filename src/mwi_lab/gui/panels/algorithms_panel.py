@@ -1,34 +1,65 @@
-"""Manifest-Driven Algorithms & Educational Lab Panel."""
+"""Algorithms panel: task-oriented browser (role -> input lane), typed parameter form, inspector, results.
+
+Layout
+------
+Left column
+    Workflow bar ......... Calibrate / Preprocess / Reconstruct / Regularize / Post-process / Features & ML
+    Browser .............. QTreeWidget grouped by ROLE, each row shows the INPUT LANE chip + status dot
+    Header strip ......... lane / role / output / regularizer / kind / PSF badges of the selection
+    Inspector tabs ....... Parameters (ParamSpec form, JSON under "Advanced") | Principle | Requirements | PSF
+Right column
+    Result stack ......... image view (image / postprocess kinds) or analysis plot (analysis kind)
+    Metric cards ......... key numbers instead of a JSON dump (raw JSON stays available)
+
+Everything here is driven by the algorithm file's SPEC / PARAMS / KIND, so adding an algorithm file
+adds it to this panel with no GUI change.
+"""
 
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QPixmap, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from mwi_lab.algorithms._core.spec import (
+    KINDS,
+    LANES,
+    OUTPUT_KINDS,
+    REGULARIZERS,
+    ROLES,
+    lane_color,
+    lane_label,
+    role_label,
+)
 from mwi_lab.algorithms.registry import RegisteredAlgorithm
 from mwi_lab.core.compatibility import check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
-from mwi_lab.gui.plotting import ImageMarkerWidget
+from mwi_lab.gui.plotting import ImageMarkerWidget, MarkerPlotWidget, format_si
 from mwi_lab.gui.widgets import (
     constrain_input,
     make_card,
@@ -40,16 +71,97 @@ from mwi_lab.gui.widgets import (
     safe_text,
 )
 
+#: Workflow-bar chip -> roles it shows.
+WORKFLOW_FILTERS: list[tuple[str, tuple[str, ...]]] = [
+    ("All", ()),
+    ("Calibrate", ("calibration",)),
+    ("Preprocess", ("preprocessing",)),
+    ("Reconstruct", ("reconstruction",)),
+    ("Regularize / Invert", ("regularized_inverse", "nonlinear_inverse")),
+    ("Post-process", ("postprocessing",)),
+    ("Features & ML", ("feature_extraction", "learned")),
+]
+
+STATUS_COLORS = {"ok": "#22C55E", "warn": "#F59E0B", "blocked": "#475569", "unknown": "#94A3B8", "unavailable": "#EF4444"}
+
+PSF_TEXT = {
+    "linear": "True linear PSF: the image of a point target. Its axial width follows the bandwidth (t) and its "
+              "cross-range width follows aperture and wavelength (f).",
+    "effective": "Effective PSF: the algorithm is nonlinear or adapts to the data, so its response to one point "
+                 "target is only a guide; it changes with clutter, SNR and the number of targets.",
+    "resolution_kernel": "Model-resolution kernel R = V F Vᴴ: a regularized inverse blurs the true contrast by R. "
+                         "Raising λ shrinks the filter factors F and widens the kernel.",
+    "none": "No meaningful PSF (nonlinear / learned / preprocessing). Inspect a point-target reconstruction instead.",
+}
+
+
+def _dot_icon(color: str, size: int = 10) -> QIcon:
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(color))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(0, 0, size - 1, size - 1)
+    p.end()
+    return QIcon(pm)
+
+
+def _badge(text: str, color: str, tooltip: str = "") -> str:
+    """Coloured-dot label that reads well on dark and light themes (Qt rich text has no rgba borders)."""
+    del tooltip  # QLabel rich text ignores per-span tooltips; the widget tooltip carries the detail
+    return f'<span style="color:{color}; font-weight:600;">●</span>&nbsp;{text}'
+
+
+class MetricCard(QFrame):
+    """Small 'label / big value' tile."""
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("metric_card")
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(0)
+        self.lbl_title = QLabel(title)
+        self.lbl_title.setProperty("role", "muted")
+        self.lbl_value = QLabel("—")
+        f = self.lbl_value.font()
+        f.setPointSizeF(f.pointSizeF() * 1.35)
+        f.setBold(True)
+        self.lbl_value.setFont(f)
+        lay.addWidget(self.lbl_title)
+        lay.addWidget(self.lbl_value)
+
+    def set_value(self, text: str, tooltip: str = "") -> None:
+        self.lbl_value.setText(text)
+        self.setToolTip(tooltip)
+
+
+#: (metrics key, card title, unit, scale)
+METRIC_CARDS: list[tuple[str, str, str, float]] = [
+    ("localization_error_m", "Localization error", "m", 1.0),
+    ("SCR_dB", "SCR", "dB", 1.0),
+    ("CNR_dB", "CNR", "dB", 1.0),
+    ("SMR_dB", "SMR", "dB", 1.0),
+    ("fwhm_x_m", "FWHM x", "m", 1.0),
+    ("fwhm_y_m", "FWHM y", "m", 1.0),
+    ("runtime_s", "Runtime", "s", 1.0),
+    ("peak_memory_mb", "Peak memory", "MB", 1.0),
+]
+
 
 class AlgorithmsPanel(QWidget):
-    """Manifest-driven algorithm browser, dynamic param form, compatibility gating, cancelable execution, and 2D ImageMarkerWidget."""
+    """Task-oriented algorithm browser, typed parameter form, inspector and result view."""
+
+    psf_requested = Signal(str)
 
     def __init__(
         self,
         on_algo_changed: Callable[[], None],
         on_run_algorithm: Callable[[], None],
         on_scale_changed: Callable[[], None],
-        on_cancel_algorithm: Optional[Callable[[], None]] = None,
+        on_cancel_algorithm: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -58,81 +170,179 @@ class AlgorithmsPanel(QWidget):
         self._on_scale_changed = on_scale_changed
         self._registry: dict[str, RegisteredAlgorithm] = {}
         self._param_widgets: dict[str, QWidget] = {}
+        self._param_types: dict[str, str] = {}
         self._syncing_params = False
-        self._last_result: Optional[ReconstructionResult] = None
+        self._last_result: ReconstructionResult | None = None
         self._last_gt: list[tuple[float, float]] = []
+        self._role_filter: tuple[str, ...] = ()
+        self._compat: dict[str, tuple[str, str]] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(8)
         root.addWidget(
             make_page_header(
-                "Algorithms & Educational Lab",
-                "Search & filter all 39+ registered algorithms; incompatible methods are gated with exact physical rules.",
+                "Algorithms",
+                "Pick a task, then an algorithm. The coloured chip shows what data it reads: "
+                "time traces s(t), complex spectrum S(f), the multistatic matrix K(f), or an image.",
             )
         )
 
+        # ---- workflow bar ----
+        wf = QHBoxLayout()
+        wf.setSpacing(4)
+        self.workflow_buttons: list[QPushButton] = []
+        for i, (label, roles) in enumerate(WORKFLOW_FILTERS):
+            b = QPushButton(("→ " if i > 1 else "") + label.replace("&", "&&"))
+            b.setCheckable(True)
+            b.setChecked(i == 0)
+            b.setProperty("role", "workflow_chip")
+            b.setToolTip("Show all algorithms" if not roles else "Show: " + ", ".join(role_label(r) for r in roles))
+            b.clicked.connect(lambda _=False, r=roles, btn=b: self._set_role_filter(r, btn))
+            wf.addWidget(b)
+            self.workflow_buttons.append(b)
+        wf.addStretch(1)
+        root.addLayout(wf)
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left column: Browser + Dynamic Params + Educational Panel
+        # ===== left column =====
         left_inner = QWidget()
         left = QVBoxLayout(left_inner)
         left.setContentsMargins(0, 0, 8, 0)
         left.setSpacing(8)
 
-        c_cfg, l_cfg = make_card("Manifest-Driven Algorithm Browser")
-
+        c_br, l_br = make_card("Algorithm browser")
         filter_row = QHBoxLayout()
         self.ed_search = QLineEdit()
-        self.ed_search.setPlaceholderText("Search algorithms (e.g. DMAS, MUSIC, Born)...")
+        self.ed_search.setPlaceholderText("Search (DMAS, MUSIC, Tikhonov, #12 …)   Ctrl+F")
+        self.ed_search.setClearButtonEnabled(True)
         self.ed_search.textChanged.connect(self._filter_list)
-        self.cb_category = QComboBox()
-        self.cb_category.addItem("All Categories")
-        constrain_input(self.cb_category, 140, 180)
+        self.cb_category = QComboBox()  # input-lane filter
+        self.cb_category.addItem("All inputs", userData="")
+        for lane, (lbl, col, desc) in LANES.items():
+            self.cb_category.addItem(_dot_icon(col), lbl, userData=lane)
+            self.cb_category.setItemData(self.cb_category.count() - 1, desc, Qt.ItemDataRole.ToolTipRole)
+        self.cb_category.setToolTip("Filter by the data the algorithm consumes.")
+        constrain_input(self.cb_category, 160, 220)
         self.cb_category.currentIndexChanged.connect(self._filter_list)
+        self.chk_runnable = QCheckBox("Runnable only")
+        self.chk_runnable.setToolTip("Hide algorithms that cannot run on the loaded dataset.")
+        self.chk_runnable.toggled.connect(self._filter_list)
         filter_row.addWidget(self.ed_search, 1)
-        filter_row.addWidget(self.cb_category)
-        l_cfg.addLayout(filter_row)
+        l_br.addLayout(filter_row)
+        filter_row2 = QHBoxLayout()
+        filter_row2.addWidget(QLabel("Input:"))
+        filter_row2.addWidget(self.cb_category, 1)
+        filter_row2.addWidget(self.chk_runnable)
+        l_br.addLayout(filter_row2)
 
-        self.lst_algos = QListWidget()
-        self.lst_algos.setMaximumHeight(160)
-        self.lst_algos.currentItemChanged.connect(self._on_list_selected)
-        l_cfg.addWidget(self.lst_algos)
+        self.tree_algos = QTreeWidget()
+        self.tree_algos.setColumnCount(3)
+        self.tree_algos.setHeaderLabels(["Algorithm", "Input", "Qwen #"])
+        self.tree_algos.setRootIsDecorated(True)
+        self.tree_algos.setUniformRowHeights(True)
+        self.tree_algos.setMinimumHeight(220)
+        self.tree_algos.setAlternatingRowColors(True)
+        self.tree_algos.header().setStretchLastSection(False)
+        self.tree_algos.header().setSectionResizeMode(0, self.tree_algos.header().ResizeMode.Stretch)
+        self.tree_algos.header().setSectionResizeMode(1, self.tree_algos.header().ResizeMode.ResizeToContents)
+        self.tree_algos.header().setSectionResizeMode(2, self.tree_algos.header().ResizeMode.ResizeToContents)
+        self.tree_algos.currentItemChanged.connect(self._on_tree_selected)
+        l_br.addWidget(self.tree_algos, 1)
 
-        f_cfg = QFormLayout()
-        f_cfg.setSpacing(8)
-        f_cfg.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        legend = QLabel(
+            " &nbsp; ".join(_badge(v[0], v[1]) for k, v in LANES.items() if k != "any")
+            + "&nbsp;&nbsp; status: "
+            + " ".join(f'<span style="color:{c}">●</span>&nbsp;{t}' for t, c in
+                       [("runs", STATUS_COLORS["ok"]), ("warnings", STATUS_COLORS["warn"]),
+                        ("blocked", STATUS_COLORS["blocked"]), ("needs data/model", STATUS_COLORS["unavailable"])])
+        )
+        legend.setWordWrap(True)
+        legend.setTextFormat(Qt.TextFormat.RichText)
+        l_br.addWidget(legend)
 
+        f_sel = QFormLayout()
+        f_sel.setSpacing(6)
         self.cb_algo = QComboBox()
         self.cb_algo.setMinimumWidth(220)
-        self.cb_algo.setMaximumWidth(380)
-        self.cb_algo.setToolTip("Select any registered algorithm (Qwen #1-#39 and extensions).")
+        self.cb_algo.setToolTip("Quick pick: any registered algorithm.")
         self.cb_algo.currentIndexChanged.connect(self._on_combo_selected)
-
         self.lbl_compat = QLabel("Compatibility: Load a dataset first")
         self.lbl_compat.setProperty("role", "status_pill")
         self.lbl_compat.setWordWrap(True)
+        f_sel.addRow("Selected:", self.cb_algo)
+        f_sel.addRow("Status:", self.lbl_compat)
+        l_br.addLayout(f_sel)
+        left.addWidget(c_br, 2)
 
-        f_cfg.addRow("Selected:", self.cb_algo)
-        f_cfg.addRow("Status:", self.lbl_compat)
-        l_cfg.addLayout(f_cfg)
+        # header strip + inspector
+        c_ins, l_ins = make_card("Inspector")
+        self.lbl_badges = QLabel("")
+        self.lbl_badges.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_badges.setWordWrap(True)
+        l_ins.addWidget(self.lbl_badges)
+        self.lbl_principle = QLabel("")
+        self.lbl_principle.setWordWrap(True)
+        self.lbl_principle.setProperty("role", "muted")
+        l_ins.addWidget(self.lbl_principle)
 
-        # Dynamic manifest parameter form
+        self.inspector = QTabWidget()
+        # Parameters tab
+        tab_p = QWidget()
+        lp = QVBoxLayout(tab_p)
+        lp.setContentsMargins(4, 6, 4, 4)
         self.param_form_host = QWidget()
         self.param_form = QFormLayout(self.param_form_host)
         self.param_form.setContentsMargins(0, 4, 0, 4)
         self.param_form.setSpacing(6)
-        l_cfg.addWidget(self.param_form_host)
-
-        l_cfg.addWidget(QLabel("Parameters (JSON):"))
+        self.param_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lp.addWidget(self.param_form_host)
+        self.chk_advanced = QCheckBox("Advanced: edit raw JSON")
+        self.chk_advanced.setToolTip("The exact dictionary passed to the algorithm. Edits here override the form.")
+        lp.addWidget(self.chk_advanced)
         self.txt_params = QPlainTextEdit("{}")
-        self.txt_params.setMaximumHeight(75)
-        self.txt_params.setToolTip("Editable JSON dictionary passed to the selected algorithm runner.")
-        l_cfg.addWidget(self.txt_params)
+        self.txt_params.setMaximumHeight(110)
+        self.txt_params.setToolTip("Editable JSON dictionary passed to the selected algorithm.")
+        self.txt_params.setVisible(False)
+        self.chk_advanced.toggled.connect(self.txt_params.setVisible)
+        lp.addWidget(self.txt_params)
+        self.btn_reset = QPushButton("Reset to defaults")
+        self.btn_reset.setToolTip("Restore the algorithm file's default parameters.")
+        self.btn_reset.clicked.connect(self._reset_params)
+        lp.addWidget(self.btn_reset, 0, Qt.AlignmentFlag.AlignLeft)
+        lp.addStretch(1)
+        self.inspector.addTab(tab_p, "Parameters")
+        # Principle tab
+        self.txt_edu = QPlainTextEdit()
+        self.txt_edu.setReadOnly(True)
+        self.inspector.addTab(self.txt_edu, "Principle")
+        # Requirements tab
+        self.txt_req = QPlainTextEdit()
+        self.txt_req.setReadOnly(True)
+        self.inspector.addTab(self.txt_req, "Requirements")
+        # PSF tab
+        tab_psf = QWidget()
+        lpsf = QVBoxLayout(tab_psf)
+        self.lbl_psf = QLabel("")
+        self.lbl_psf.setWordWrap(True)
+        self.lbl_psf.setTextFormat(Qt.TextFormat.RichText)
+        lpsf.addWidget(self.lbl_psf)
+        self.btn_psf = QPushButton("Open in PSF tab")
+        self.btn_psf.setToolTip("Simulate a point target and compare the measured PSF with the t/f theory.")
+        self.btn_psf.clicked.connect(lambda: self.psf_requested.emit(self.current_id()))
+        lpsf.addWidget(self.btn_psf, 0, Qt.AlignmentFlag.AlignLeft)
+        lpsf.addStretch(1)
+        self.inspector.addTab(tab_psf, "PSF")
+        self.inspector.setMinimumHeight(240)
+        l_ins.addWidget(self.inspector, 1)
 
+        self.lbl_kind = QLabel("")
+        self.lbl_kind.setProperty("role", "muted")
         self.btn_run = make_primary_button(
             "Run Selected Algorithm",
-            "Execute the chosen algorithm on a background QThreadPool worker.",
+            "Run the selected algorithm in the background (F5). Transforms update the dataset, "
+            "analyses plot curves, post-processing works on the last image.",
             on_run_algorithm,
         )
         self.btn_cancel = make_danger_button(
@@ -142,33 +352,28 @@ class AlgorithmsPanel(QWidget):
         )
         self.btn_cancel.setEnabled(False)
         self.dataset_buttons.append(self.btn_run)
-        l_cfg.addLayout(right_aligned_row(self.btn_cancel, self.btn_run))
-        left.addWidget(c_cfg)
+        run_row = QHBoxLayout()
+        run_row.addWidget(self.lbl_kind, 1)
+        run_row.addLayout(right_aligned_row(self.btn_cancel, self.btn_run))
+        l_ins.addLayout(run_row)
+        left.addWidget(c_ins, 3)
 
-        c_edu, l_edu = make_card("Educational Panel (Physics, Math, Symbols, Failure Modes)")
-        self.txt_edu = QPlainTextEdit()
-        self.txt_edu.setReadOnly(True)
-        self.txt_edu.setMinimumHeight(140)
-        l_edu.addWidget(self.txt_edu, 1)
-        left.addWidget(c_edu, 1)
-
-        # Right column: Display controls + ImageMarkerWidget + Metrics
+        # ===== right column =====
         right_w = QWidget()
         right = QVBoxLayout(right_w)
         right.setContentsMargins(8, 0, 0, 0)
         right.setSpacing(8)
 
-        c_img, l_img = make_card("Reconstruction Image & Line Profile Cuts")
+        c_img, l_img = make_card("Result")
         top_img = QHBoxLayout()
-        top_img.addWidget(QLabel("Intensity Scale:"))
+        top_img.addWidget(QLabel("Scale:"))
         self.cb_scale = QComboBox()
         self.cb_scale.addItems(["dB", "Normalized Linear [0..1]"])
-        self.cb_scale.setToolTip("Switch between log-compressed dB scale and linear normalized intensity.")
-        constrain_input(self.cb_scale, 150, 200)
+        self.cb_scale.setToolTip("Log-compressed dB or linear normalized intensity.")
+        constrain_input(self.cb_scale, 130, 190)
         self.cb_scale.currentIndexChanged.connect(on_scale_changed)
         top_img.addWidget(self.cb_scale)
-
-        top_img.addWidget(QLabel("dB Floor:"))
+        top_img.addWidget(QLabel("Floor:"))
         self.sp_db_floor = QDoubleSpinBox()
         self.sp_db_floor.setRange(-80.0, -5.0)
         self.sp_db_floor.setSingleStep(5.0)
@@ -177,7 +382,6 @@ class AlgorithmsPanel(QWidget):
         constrain_input(self.sp_db_floor, 90, 120)
         self.sp_db_floor.valueChanged.connect(lambda *_: self.redraw_image(self._last_result, self._last_gt))
         top_img.addWidget(self.sp_db_floor)
-
         top_img.addWidget(QLabel("Colormap:"))
         self.cb_cmap = QComboBox()
         self.cb_cmap.addItems(["inferno", "viridis", "plasma", "cividis", "gray"])
@@ -185,187 +389,422 @@ class AlgorithmsPanel(QWidget):
         self.cb_cmap.currentIndexChanged.connect(lambda *_: self.redraw_image(self._last_result, self._last_gt))
         top_img.addWidget(self.cb_cmap)
         top_img.addStretch(1)
+        self.lbl_result_title = QLabel("")
+        self.lbl_result_title.setProperty("role", "muted")
+        top_img.addWidget(self.lbl_result_title)
         l_img.addLayout(top_img)
 
+        self.result_stack = QStackedWidget()
         self.img_view = ImageMarkerWidget()
-        l_img.addWidget(self.img_view, 1)
+        self.plot_analysis = MarkerPlotWidget(title="Analysis")
+        self.result_stack.addWidget(self.img_view)
+        self.result_stack.addWidget(self.plot_analysis)
+        l_img.addWidget(self.result_stack, 1)
         right.addWidget(c_img, 1)
 
-        c_met, l_met = make_card("Quantitative Metrics")
+        c_met, l_met = make_card("Metrics")
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self.metric_cards: dict[str, MetricCard] = {}
+        for i, (key, title, _u, _s) in enumerate(METRIC_CARDS):
+            card = MetricCard(title)
+            self.metric_cards[key] = card
+            grid.addWidget(card, i // 4, i % 4)
+        l_met.addLayout(grid)
+        self.chk_raw_metrics = QCheckBox("Show all metrics (JSON)")
+        l_met.addWidget(self.chk_raw_metrics)
         self.txt_metrics = QPlainTextEdit()
         self.txt_metrics.setReadOnly(True)
         self.txt_metrics.setMaximumHeight(130)
+        self.txt_metrics.setVisible(False)
+        self.chk_raw_metrics.toggled.connect(self.txt_metrics.setVisible)
         l_met.addWidget(self.txt_metrics)
         right.addWidget(c_met)
 
         splitter.addWidget(make_scroll_column(left_inner))
         splitter.addWidget(right_w)
-        splitter.setSizes([500, 620])
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 6)
+        splitter.setSizes([600, 720])
         root.addWidget(splitter, 1)
+
+    # ------------------------------------------------------------------ registry / browser
+    def current_id(self) -> str:
+        d = self.cb_algo.currentData()
+        return str(d) if d else ""
 
     def populate_registry(self, registry: dict[str, RegisteredAlgorithm]) -> None:
         self._registry = registry
         self.cb_algo.blockSignals(True)
         self.cb_algo.clear()
-        cats: list[str] = []
         for aid, entry in registry.items():
-            qnum = f"#{entry.manifest.original_number} " if entry.manifest.original_number else ""
-            self.cb_algo.addItem(safe_text(f"{aid} — {qnum}{entry.manifest.name}"), userData=aid)
-            if entry.manifest.category not in cats:
-                cats.append(entry.manifest.category)
+            m = entry.manifest
+            qnum = f"#{m.original_number} " if m.original_number else ""
+            self.cb_algo.addItem(_dot_icon(lane_color(m.input_lane)), safe_text(f"{qnum}{m.name}  ({aid})"), userData=aid)
         self.cb_algo.blockSignals(False)
+        self._filter_list()
 
-        self.cb_category.blockSignals(True)
-        self.cb_category.clear()
-        self.cb_category.addItem("All Categories")
-        self.cb_category.addItems(cats)
-        self.cb_category.blockSignals(False)
+    def _set_role_filter(self, roles: tuple[str, ...], btn: QPushButton) -> None:
+        for b in self.workflow_buttons:
+            b.setChecked(b is btn)
+        self._role_filter = roles
         self._filter_list()
 
     def _filter_list(self) -> None:
-        self.update_compatibility(None, {}) if not self._registry else None
         q = self.ed_search.text().strip().lower()
-        cat = self.cb_category.currentText()
-        cur_aid = self.cb_algo.currentData()
+        lane = self.cb_category.currentData() or ""
+        cur = self.current_id()
+        runnable_only = self.chk_runnable.isChecked()
 
-        self.lst_algos.blockSignals(True)
-        self.lst_algos.clear()
+        self.tree_algos.blockSignals(True)
+        self.tree_algos.clear()
+        groups: dict[str, QTreeWidgetItem] = {}
+        role_order = sorted(ROLES, key=lambda r: (ROLES[r][1], list(ROLES).index(r)))
+        sel_item: QTreeWidgetItem | None = None
         for aid, entry in self._registry.items():
-            if cat != "All Categories" and entry.manifest.category != cat:
+            m = entry.manifest
+            if self._role_filter and m.role not in self._role_filter:
                 continue
-            qnum = f"#{entry.manifest.original_number} " if entry.manifest.original_number else ""
-            label = f"[{entry.manifest.category}] {aid} — {qnum}{entry.manifest.name}"
-            if q and q not in label.lower():
+            if lane and m.input_lane != lane:
                 continue
-            it = QListWidgetItem(safe_text(label))
-            it.setData(Qt.ItemDataRole.UserRole, aid)
-            self.lst_algos.addItem(it)
-            if aid == cur_aid:
-                self.lst_algos.setCurrentItem(it)
-        self.lst_algos.blockSignals(False)
+            hay = f"{aid} {m.name} #{m.original_number} {m.category} {m.regularizer} {lane_label(m.input_lane)}".lower()
+            if q and q not in hay:
+                continue
+            status, tip = self._compat.get(aid, ("unknown", "Load a dataset to evaluate compatibility."))
+            if entry.kind == "unavailable":
+                status, tip = "unavailable", entry.manifest.implementation_status
+            if runnable_only and status not in ("ok", "warn"):
+                continue
+            if m.role not in groups:
+                g = QTreeWidgetItem([role_label(m.role), "", ""])
+                g.setFlags(g.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                f = g.font(0)
+                f.setBold(True)
+                g.setFont(0, f)
+                g.setToolTip(0, ROLES.get(m.role, ("", 0, ""))[2])
+                groups[m.role] = g
+            it = QTreeWidgetItem([m.name, lane_label(m.input_lane), str(m.original_number or "—")])
+            it.setData(0, Qt.ItemDataRole.UserRole, aid)
+            it.setIcon(0, _dot_icon(STATUS_COLORS[status]))
+            it.setToolTip(0, f"{aid}: {tip}")
+            it.setForeground(1, QBrush(QColor(lane_color(m.input_lane))))
+            it.setToolTip(1, LANES.get(m.input_lane, ("", "", ""))[2])
+            if status == "blocked":
+                it.setForeground(0, QBrush(QColor(STATUS_COLORS["blocked"])))
+            groups[m.role].addChild(it)
+            if aid == cur:
+                sel_item = it
+        for r in role_order:
+            if r in groups:
+                self.tree_algos.addTopLevelItem(groups[r])
+                groups[r].setText(0, f"{role_label(r)}  ({groups[r].childCount()})")
+        self.tree_algos.expandAll()
+        if sel_item is not None:
+            self.tree_algos.setCurrentItem(sel_item)
+        self.tree_algos.blockSignals(False)
 
-    def update_compatibility(self, dataset: Optional[MWIDataset], context: dict[str, Any]) -> None:
-        for i in range(self.lst_algos.count()):
-            it = self.lst_algos.item(i)
-            aid = it.data(Qt.ItemDataRole.UserRole)
-            entry = self._registry.get(aid)
-            if entry is None:
-                continue
-            if dataset is None:
-                it.setForeground(QColor("#94A3B8"))
-                it.setToolTip("Load a dataset to evaluate compatibility.")
-                continue
-            comp = check_algorithm_compatibility(entry.manifest, dataset, context=context)
-            if comp.can_run:
-                it.setForeground(QColor("#E6EDF5") if not comp.warnings else QColor("#F59E0B"))
-                it.setToolTip("; ".join(comp.warnings) if comp.warnings else "Compatible")
-            else:
-                it.setForeground(QColor("#64748B"))
-                it.setToolTip(f"{comp.status}: " + "; ".join(comp.reasons))
+    def update_compatibility(self, dataset: MWIDataset | None, context: dict[str, Any]) -> None:
+        self._compat.clear()
+        if dataset is not None:
+            for aid, entry in self._registry.items():
+                comp = check_algorithm_compatibility(entry.manifest, dataset, context=context)
+                if comp.can_run:
+                    self._compat[aid] = ("warn", "; ".join(comp.warnings)) if comp.warnings else ("ok", "Compatible")
+                else:
+                    self._compat[aid] = ("blocked", f"{comp.status}: " + "; ".join(comp.reasons))
+        self._filter_list()
 
-    def _on_list_selected(self, current: Optional[QListWidgetItem], _prev: Optional[QListWidgetItem]) -> None:
+    def _on_tree_selected(self, current: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None) -> None:
         if current is None:
             return
-        aid = current.data(Qt.ItemDataRole.UserRole)
+        aid = current.data(0, Qt.ItemDataRole.UserRole)
+        if not aid:
+            return
         idx = self.cb_algo.findData(aid)
         if idx >= 0 and idx != self.cb_algo.currentIndex():
             self.cb_algo.setCurrentIndex(idx)
 
     def _on_combo_selected(self) -> None:
-        aid = self.cb_algo.currentData()
-        for i in range(self.lst_algos.count()):
-            if self.lst_algos.item(i).data(Qt.ItemDataRole.UserRole) == aid:
-                self.lst_algos.blockSignals(True)
-                self.lst_algos.setCurrentRow(i)
-                self.lst_algos.blockSignals(False)
-                break
+        aid = self.current_id()
+        it = self._find_tree_item(aid)
+        if it is not None:
+            self.tree_algos.blockSignals(True)
+            self.tree_algos.setCurrentItem(it)
+            self.tree_algos.blockSignals(False)
+        self.show_algorithm(aid)
         self._on_algo_changed()
 
-    def build_param_form(self, default_params: dict[str, Any]) -> None:
-        """Dynamically generate typed parameter inputs from the algorithm manifest."""
+    def _find_tree_item(self, aid: str) -> QTreeWidgetItem | None:
+        for i in range(self.tree_algos.topLevelItemCount()):
+            g = self.tree_algos.topLevelItem(i)
+            for j in range(g.childCount()):
+                if g.child(j).data(0, Qt.ItemDataRole.UserRole) == aid:
+                    return g.child(j)
+        return None
+
+    # ------------------------------------------------------------------ inspector
+    def show_algorithm(self, aid: str) -> None:
+        """Fill header strip, parameters, principle, requirements and PSF tabs from the algorithm file."""
+        entry = self._registry.get(aid)
+        if entry is None:
+            return
+        m = entry.manifest
+        doc = m.documentation or {}
+        badges = [
+            _badge("Input: " + lane_label(m.input_lane), lane_color(m.input_lane), LANES.get(m.input_lane, ("", "", ""))[2]),
+            _badge(role_label(m.role), "#0EA5E9", ROLES.get(m.role, ("", 0, ""))[2]),
+            _badge("Output: " + OUTPUT_KINDS.get(m.output_kind, m.output_kind), "#A3A3A3"),
+        ]
+        if m.regularizer != "none":
+            reg = REGULARIZERS.get(m.regularizer, m.regularizer)
+            if m.regularization_param:
+                reg += f" ({m.regularization_param})"
+            badges.append(_badge("Regularizer: " + reg, "#EAB308"))
+        badges.append(_badge("PSF: " + m.psf_kind.replace("_", " "), "#F472B6", PSF_TEXT.get(m.psf_kind, "")))
+        if m.original_number:
+            badges.append(_badge(f"Qwen #{m.original_number}", "#64748B"))
+        self.lbl_badges.setText(" &nbsp;&nbsp; ".join(badges))
+        self.lbl_badges.setToolTip(
+            "\n".join([
+                LANES.get(m.input_lane, ("", "", ""))[2],
+                ROLES.get(m.role, ("", 0, ""))[2],
+                PSF_TEXT.get(m.psf_kind, ""),
+            ])
+        )
+        self.lbl_principle.setText(safe_text(m.principle or doc.get("physical_intuition", "")))
+        self.lbl_kind.setText(KINDS.get(entry.kind, entry.kind))
+
+        self.build_param_form(entry.default_params, getattr(entry, "params", []) or [])
+        self.txt_params.setPlainText(json.dumps(entry.default_params, indent=2, default=str))
+
+        lines = [
+            f"Name: {m.name}",
+            f"Qwen Ref #: {m.original_number or 'Extension'} | Status: {m.implementation_status}",
+            f"File: {entry.module or '—'}",
+            "",
+            f"Physical Intuition: {doc.get('physical_intuition', '')}",
+            f"Math: {doc.get('math_summary', '')}",
+            f"Symbols: {doc.get('symbols', '')}",
+            f"Assumptions: {doc.get('assumptions', '')}",
+            f"Pros/Cons: {doc.get('pros_cons', '')}",
+            f"Complexity: {doc.get('complexity', '')}",
+            f"Failure Modes: {doc.get('failure_modes', '')}",
+        ]
+        self.txt_edu.setPlainText("\n".join(lines))
+
+        req = [
+            f"Reads: {lane_label(m.input_lane)} — {LANES.get(m.input_lane, ('', '', ''))[2]}",
+            f"Needs complex phase: {'yes' if m.requires_complex_phase else 'no'}",
+            f"Needs imaging domain: {'yes' if m.requires_domain else 'no'}",
+            f"Needs geometry: {'yes' if m.requires_geometry else 'no'} | multistatic: {'yes' if m.requires_multistatic else 'no'}",
+            f"Needs background reference: {'yes' if m.requires_background_reference else 'no'}",
+            f"Needs forward model: {'yes' if m.requires_forward_model else 'no'}",
+            f"Needs calibration standards: {'yes' if m.requires_calibration_standards else 'no'}",
+            f"Needs training data: {'yes' if m.requires_training_data else 'no'}",
+            f"Min channels / frequencies: {m.min_channels} / {m.min_frequencies}",
+            f"Compute cost: {m.compute_cost}",
+        ]
+        how = ""
+        if entry.module:
+            import importlib
+
+            try:
+                how = str(getattr(importlib.import_module(entry.module), "HOW_TO_RUN", "") or "")
+            except Exception:  # noqa: BLE001
+                how = ""
+        if entry.kind == "unavailable":
+            req += ["", f"Not runnable here: {m.implementation_status}.", how]
+        self.txt_req.setPlainText("\n".join(r for r in req if r is not None))
+
+        self.lbl_psf.setText(
+            f"<b>{m.psf_kind.replace('_', ' ').capitalize()}</b><br>{PSF_TEXT.get(m.psf_kind, '')}"
+        )
+        self.btn_psf.setEnabled(m.psf_kind != "none" and entry.kind == "image")
+
+    # ------------------------------------------------------------------ parameter form
+    def build_param_form(self, default_params: dict[str, Any], specs: list[Any] | None = None) -> None:
+        """Typed inputs from the algorithm's PARAMS (ParamSpec); falls back to the default's Python type."""
         while self.param_form.count():
             child = self.param_form.takeAt(0)
             if child.widget() is not None:
                 child.widget().deleteLater()
         self._param_widgets.clear()
+        self._param_types.clear()
+        spec_map = {s.name: s for s in (specs or [])}
 
         for key, val in default_params.items():
-            if isinstance(val, bool):
-                w = QCheckBox()
-                w.setChecked(val)
-                w.stateChanged.connect(self._sync_form_to_json)
-            elif isinstance(val, int):
-                w = QSpinBox()
-                w.setRange(-10_000, 100_000)
-                w.setValue(val)
-                constrain_input(w, 130, 180)
-                w.valueChanged.connect(self._sync_form_to_json)
-            elif isinstance(val, float):
-                w = QDoubleSpinBox()
-                w.setRange(-1e6, 1e6)
-                w.setDecimals(5)
-                w.setSingleStep(max(abs(val) * 0.1, 1e-3))
-                w.setValue(val)
-                constrain_input(w, 130, 180)
-                w.valueChanged.connect(self._sync_form_to_json)
-            else:
-                w = QLineEdit(str(val))
-                constrain_input(w, 130, 200)
-                w.textChanged.connect(self._sync_form_to_json)
+            s = spec_map.get(key)
+            ptype = s.type if s is not None else (
+                "bool" if isinstance(val, bool) else "int" if isinstance(val, int) else
+                "float" if isinstance(val, float) else "str"
+            )
+            if s is not None and ptype == "optional_float" and val is not None:
+                ptype = "optional_float"
+            w = self._make_param_widget(ptype, val, s)
             self._param_widgets[key] = w
-            self.param_form.addRow(f"{key}:", w)
+            self._param_types[key] = ptype
+            label = s.display_label if s is not None else key
+            if s is not None and s.unit:
+                label += f" [{s.unit}]"
+            lbl = QLabel(label + ":")
+            tip = (s.help if s is not None and s.help else key)
+            if s is not None and (s.min is not None or s.max is not None):
+                tip += f"\nRange: {s.min if s.min is not None else '−∞'} … {s.max if s.max is not None else '∞'}"
+            lbl.setToolTip(tip)
+            w.setToolTip(tip)
+            self.param_form.addRow(lbl, w)
 
-    def _sync_form_to_json(self) -> None:
-        if self._syncing_params:
-            return
+    def _make_param_widget(self, ptype: str, val: Any, s: Any) -> QWidget:
+        if ptype == "bool":
+            w = QCheckBox()
+            w.setChecked(bool(val))
+            w.stateChanged.connect(self._sync_form_to_json)
+            return w
+        if ptype == "choice" and s is not None and s.choices:
+            w = QComboBox()
+            w.addItems([str(c) for c in s.choices])
+            if str(val) in s.choices:
+                w.setCurrentText(str(val))
+            constrain_input(w, 130, 200)
+            w.currentIndexChanged.connect(self._sync_form_to_json)
+            return w
+        if ptype == "int":
+            w = QSpinBox()
+            lo = int(s.min) if s is not None and s.min is not None else -10_000
+            hi = int(s.max) if s is not None and s.max is not None else 1_000_000
+            w.setRange(lo, hi)
+            w.setValue(int(val))
+            if s is not None and s.step:
+                w.setSingleStep(int(s.step))
+            constrain_input(w, 110, 160)
+            w.valueChanged.connect(self._sync_form_to_json)
+            return w
+        if ptype == "float" and not (s is not None and s.log_scale):
+            w = QDoubleSpinBox()
+            lo = float(s.min) if s is not None and s.min is not None else -1e6
+            hi = float(s.max) if s is not None and s.max is not None else 1e6
+            w.setRange(lo, hi)
+            w.setDecimals(6 if abs(float(val)) < 0.01 else 4)
+            w.setSingleStep(float(s.step) if s is not None and s.step else max(abs(float(val)) * 0.1, 1e-3))
+            w.setValue(float(val))
+            constrain_input(w, 110, 160)
+            w.valueChanged.connect(self._sync_form_to_json)
+            return w
+        # log-scale floats, optional numbers, strings, complex: free text (validated on run)
+        w = QLineEdit("" if val is None else (f"{val:.4g}" if isinstance(val, float) else str(val)))
+        if ptype.startswith("optional"):
+            w.setPlaceholderText("auto")
+        constrain_input(w, 110, 200)
+        w.textChanged.connect(self._sync_form_to_json)
+        return w
+
+    def form_params(self) -> dict[str, Any]:
         d: dict[str, Any] = {}
         for k, w in self._param_widgets.items():
+            t = self._param_types.get(k, "str")
             if isinstance(w, QCheckBox):
                 d[k] = w.isChecked()
-            elif isinstance(w, QSpinBox):
-                d[k] = w.value()
-            elif isinstance(w, QDoubleSpinBox):
+            elif isinstance(w, QComboBox):
+                d[k] = w.currentText()
+            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
                 d[k] = w.value()
             elif isinstance(w, QLineEdit):
                 txt = w.text().strip()
+                if txt == "" and t.startswith("optional"):
+                    d[k] = None
+                    continue
                 try:
                     d[k] = json.loads(txt)
                 except Exception:  # noqa: BLE001
                     d[k] = txt
-        self.txt_params.setPlainText(json.dumps(d, indent=2))
+        return d
+
+    def _sync_form_to_json(self) -> None:
+        if self._syncing_params:
+            return
+        self.txt_params.setPlainText(json.dumps(self.form_params(), indent=2, default=str))
+
+    def _reset_params(self) -> None:
+        entry = self._registry.get(self.current_id())
+        if entry is not None:
+            self.set_params_dict(dict(entry.default_params))
 
     def set_params_dict(self, params: dict[str, Any]) -> None:
-        """Load a dict (e.g. from Optimization best-config) into both dynamic form and JSON."""
+        """Load a dict (e.g. from Optimization best-config) into both the form and the JSON."""
         self._syncing_params = True
         try:
             for k, val in params.items():
                 w = self._param_widgets.get(k)
                 if isinstance(w, QCheckBox):
                     w.setChecked(bool(val))
+                elif isinstance(w, QComboBox):
+                    w.setCurrentText(str(val))
                 elif isinstance(w, QSpinBox) and isinstance(val, (int, float)):
                     w.setValue(int(val))
                 elif isinstance(w, QDoubleSpinBox) and isinstance(val, (int, float)):
                     w.setValue(float(val))
                 elif isinstance(w, QLineEdit):
-                    w.setText(str(val))
+                    w.setText("" if val is None else str(val))
             self.txt_params.setPlainText(json.dumps(params, indent=2, default=str))
         finally:
             self._syncing_params = False
 
+    # ------------------------------------------------------------------ results
+    def show_metrics(self, metrics: dict[str, Any]) -> None:
+        self.txt_metrics.setPlainText(json.dumps(metrics, indent=2, default=str))
+        flat: dict[str, Any] = {}
+        for k, v in (metrics or {}).items():
+            if isinstance(v, dict):
+                for k2, v2 in v.items():
+                    flat.setdefault(k2, v2)
+            else:
+                flat[k] = v
+        for key, title, unit, scale in METRIC_CARDS:
+            v = flat.get(key)
+            card = self.metric_cards[key]
+            if isinstance(v, (int, float)) and np.isfinite(v):
+                card.set_value(format_si(float(v) * scale, unit) if unit else f"{float(v):.4g}", key)
+            else:
+                card.set_value("—", f"{key}: not available for this run")
+
+    def show_analysis(self, out: dict[str, Any]) -> None:
+        """Plot an analysis dict {'x', 'curves', 'x_label', ...} and list its summary as metric text."""
+        self.result_stack.setCurrentWidget(self.plot_analysis)
+        p = self.plot_analysis
+        p.clear_curves()
+        p.setTitle(safe_text(str(out.get("title", "Analysis"))))
+        p.x_unit = str(out.get("x_unit", ""))
+        p.y_unit = str(out.get("y_unit", ""))
+        p.setLabel("bottom", str(out.get("x_label", "")), units=p.x_unit or None)
+        p.setLabel("left", str(out.get("y_label", "")), units=p.y_unit or None)
+        x = np.asarray(out.get("x", []), dtype=np.float64)
+        for name, y in (out.get("curves") or {}).items():
+            y = np.asarray(y)
+            if np.iscomplexobj(y):
+                y = np.abs(y)
+            xx = x if x.size == y.size else np.arange(y.size, dtype=np.float64)
+            p.plot_curve(xx, y.astype(np.float64), safe_text(str(name)))
+        p.autoRange()
+        summary = out.get("summary") or {}
+        self.lbl_result_title.setText(", ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in list(summary.items())[:4]))
+        self.txt_metrics.setPlainText(json.dumps(summary, indent=2, default=str))
+
     def redraw_image(
         self,
         result: ReconstructionResult | None,
-        ground_truth_xy: Optional[list[tuple[float, float]]] = None,
+        ground_truth_xy: list[tuple[float, float]] | None = None,
     ) -> None:
         self._last_result = result
         if ground_truth_xy is not None:
             self._last_gt = list(ground_truth_xy)
         if result is None:
             return
+        self.result_stack.setCurrentWidget(self.img_view)
+        self.lbl_result_title.setText(safe_text(f"{result.algorithm_name}"))
 
         floor = self.sp_db_floor.value()
         cmap = self.cb_cmap.currentText()
-        pk_xy: Optional[tuple[float, float]] = None
+        pk_xy: tuple[float, float] | None = None
         if isinstance(result.target_localization, dict) and "x" in result.target_localization and "y" in result.target_localization:
             pk_xy = (float(result.target_localization["x"]), float(result.target_localization["y"]))
 
