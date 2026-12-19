@@ -61,6 +61,7 @@ from mwi_lab.gui.panels import (
 )
 from mwi_lab.gui.panels.tissue_panel import TissuePanel
 from mwi_lab.gui.plotting import MarkerPlotWidget, MarkerTableWidget
+from mwi_lab.gui.project import HistoryView, ProblemsView, ProjectExplorer, ProjectModel
 from mwi_lab.gui.session import save_session
 from mwi_lab.gui.state import AppState
 from mwi_lab.gui.theme import ThemeName, apply_theme, style_plot_widget
@@ -346,19 +347,23 @@ class MWILabMainWindow(
         sb.addPermanentWidget(self.lbl_sb_ml)
 
     def _build_docks(self) -> None:
-        # Left Dock: Project Explorer (placeholder; Phase 4 adds ProjectModel/ProjectExplorer)
+        # Left Dock: Project Explorer (Phase 4)
         self.dock_project = QDockWidget(safe_text("Project"), self)
         self.dock_project.setObjectName("dock_project")
         self.dock_project.setMinimumWidth(200)
         self.dock_project.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        self.dock_project.setWidget(
-            EmptyStateWidget(
-                title="Project Explorer",
-                subtitle="Datasets, processing steps, results and pipelines will appear here (Phase 4).",
-                button_text="",
-                on_action=None,
-            )
+        self.project_model = ProjectModel(
+            self.state, lambda: self.experiment_mgr.records, self._all_marker_plots, self
         )
+        self.project_explorer = ProjectExplorer(
+            self.state,
+            self.project_model,
+            on_open_result=self._on_open_project_result,
+            on_export=self._on_project_export,
+            on_delete_result=self._on_delete_project_result,
+            confirm=lambda text: os_headless() or self._confirm_dialog("Project", text),
+        )
+        self.dock_project.setWidget(self.project_explorer)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_project)
 
         # Right Dock: Properties (Phase 5) + Markers (alias: dock_inspector)
@@ -421,23 +426,13 @@ class MWILabMainWindow(
         task_l.addWidget(self.tbl_tasks)
         task_l.addWidget(btn_cancel_all, 0, Qt.AlignmentFlag.AlignRight)
 
-        self._problems_placeholder = EmptyStateWidget(
-            title="Problems",
-            subtitle="Dataset validation issues will appear here (Phase 4).",
-            button_text="",
-            on_action=None,
-        )
-        self._history_placeholder = EmptyStateWidget(
-            title="History",
-            subtitle="Dataset processing steps will appear here (Phase 4).",
-            button_text="",
-            on_action=None,
-        )
+        self.problems_view = ProblemsView(self.state, self.validation_panel._on_row_clicked)
+        self.history_view = HistoryView(self.state)
 
         con_tabs.addTab(self.txt_console_log, "Console")
         con_tabs.addTab(task_w, "Tasks")
-        con_tabs.addTab(self._problems_placeholder, "Problems")
-        con_tabs.addTab(self._history_placeholder, "History")
+        con_tabs.addTab(self.problems_view, "Problems")
+        con_tabs.addTab(self.history_view, "History")
         self.dock_console.setWidget(con_tabs)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_console)
 
@@ -454,6 +449,28 @@ class MWILabMainWindow(
         self._qt_log_handler = _QtLogHandler(self._append_console_log)
         self._qt_log_handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", "%H:%M:%S"))
         logging.getLogger("mwi_lab").addHandler(self._qt_log_handler)
+
+    def _confirm_dialog(self, title: str, text: str) -> bool:
+        return QMessageBox.question(self, title, text) == QMessageBox.StandardButton.Yes
+
+    def _on_open_project_result(self, rec: Any) -> None:
+        """Project explorer: show a stored result in Imaging > Algorithms."""
+        if self.dataset is not None:
+            self._apply_algo_record(rec, self.dataset)
+        self.tabs.setCurrentIndex(self.stack.indexOf(self.algorithms_panel))
+
+    def _on_project_export(self, kind: str) -> None:
+        if kind == "result":
+            self._on_export_image()
+        else:
+            self._on_export_dataset()
+
+    def _on_delete_project_result(self, rec: Any) -> None:
+        if rec in self.experiment_mgr.records:
+            self.experiment_mgr.records.remove(rec)
+        for key in [k for k, v in self._algo_cache.items() if v is rec]:
+            del self._algo_cache[key]
+        self.comparison_panel.refresh_history(self.experiment_mgr.records)
 
     def _on_reset_layout(self) -> None:
         """`view.reset_layout`: restore default dock areas, sizes and visibility."""

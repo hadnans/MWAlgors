@@ -170,8 +170,7 @@ class AlgorithmsController:
         )
 
     def _apply_algo_record(self, rec: Any, ds: MWIDataset) -> None:
-        self.last_result = rec.result
-        self.last_metrics = rec.metrics
+        self.state.set_result(rec.result, rec.metrics)
         self._update_result_buttons(True)
         gt_xy: list[tuple[float, float]] = []
         if ds.ground_truth and isinstance(ds.ground_truth.get("targets"), list):
@@ -239,4 +238,5 @@ class AlgorithmsController:
             return
         p = self.pipelines_panel.current_pipeline()
         save_pipeline(p, path)
+        self.state.add_saved_pipeline(path)
         QMessageBox.information(self, "Saved", f"Pipeline saved to {path}")

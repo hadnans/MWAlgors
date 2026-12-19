@@ -55,6 +55,7 @@ class AppState(QObject):
         self.background_medium: Optional[BackgroundMedium] = None
         self.recent_files: list[str] = []
         self.markers_by_plot: dict[str, list[dict[str, Any]]] = {}
+        self.saved_pipelines: list[str] = []
 
     def dataset_hash(self) -> str:
         """Compact fingerprint of the active dataset for result caching."""
@@ -124,6 +125,23 @@ class AppState(QObject):
         self.history_changed.emit()
         return True
 
+    def revert_to(self, step_index: int) -> bool:
+        """Revert to the state after `step_index` applied steps (0 = right after loading).
+
+        Built on the undo stack; the skipped states land on the redo stack so the
+        revert itself can be redone. Emits once. False if nothing would change.
+        """
+        if step_index < 0 or step_index >= len(self.undo_stack):
+            return False
+        self.generation += 1
+        while len(self.undo_stack) > step_index:
+            if self.dataset is not None:
+                self.redo_stack.append(self.dataset.copy())
+            self.dataset = self.undo_stack.pop()
+        self.dataset_changed.emit(self.dataset)
+        self.history_changed.emit()
+        return True
+
     def reset_to_raw(self) -> bool:
         if self.raw_dataset is None:
             return False
@@ -146,6 +164,13 @@ class AppState(QObject):
     def set_background_medium(self, medium: Optional[BackgroundMedium]) -> None:
         self.background_medium = medium
         self.background_medium_changed.emit(medium)
+
+    # ---- saved pipelines ----
+    def add_saved_pipeline(self, path: str) -> None:
+        p = str(path)
+        if p not in self.saved_pipelines:
+            self.saved_pipelines.append(p)
+        self.history_changed.emit()
 
     # ---- recent files ----
     def add_recent_file(self, path: str, max_items: int = 12) -> None:
