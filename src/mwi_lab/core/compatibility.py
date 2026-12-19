@@ -51,6 +51,14 @@ class AlgorithmManifest:
     min_frequencies: int = 1
     compute_cost: Literal["trivial", "low", "medium", "high", "very_high"] = "low"
     documentation: dict[str, Any] = field(default_factory=dict)
+    # ---- Classification (see algorithms/_core/spec.py for allowed values & labels) ----
+    input_lane: str = "any"            # time_traces | freq_complex | multistatic_K | image | features | any
+    role: str = "reconstruction"       # calibration | preprocessing | reconstruction | regularized_inverse | ...
+    output_kind: str = "qualitative_map"  # qualitative_map | quantitative_contrast | processed_signal | features | mask
+    regularizer: str = "none"          # none | tikhonov | tsvd | l1 | tv | multiplicative | early_stopping | ...
+    regularization_param: Optional[str] = None  # name of the lambda-like knob in PARAMS, if any
+    principle: str = ""                # one-line formula / working principle
+    psf_kind: str = "none"             # linear | effective | resolution_kernel | none (see PSF tab)
 
 
 @dataclass

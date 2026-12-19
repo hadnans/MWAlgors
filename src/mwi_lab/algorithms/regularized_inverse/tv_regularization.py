@@ -1,0 +1,122 @@
+"""Total Variation (TV) Regularization.
+
+Lane: Multistatic matrix K(f) | Role: Regularized inverse | Output: Quantitative contrast chi / permittivity
+
+Principle: min ||A chi - d||_2^2 + lambda sum sqrt(|Dx chi|^2 + |Dy chi|^2 + eps^2)
+
+Edge-preserving IRLS Total Variation regularization favoring piecewise-constant targets.
+
+Assumptions: Piecewise-constant dielectric inclusions.
+Failure modes: Over-smoothing smooth gradients.
+
+How to edit: change the math in the kernel / ``run()`` below; add or change a knob in ``PARAMS``
+(the GUI form updates itself). Principle test: ``tests/algorithms/test_algorithm_principles.py``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
+from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.algorithms._core.results import finalize_chi_result
+from mwi_lab.algorithms._core.operators import build_linear_system
+
+KIND = "image"
+
+SPEC = AlgorithmManifest(
+    algorithm_id="tv_regularization",
+    name="Total Variation (TV) Regularization",
+    original_number=None,
+    category="Inverse Scattering",
+    implementation_status="implemented",
+    requires_domain="multistatic",
+    input_lane="multistatic_K",
+    role="regularized_inverse",
+    output_kind="quantitative_contrast",
+    regularizer="tv",
+    regularization_param="reg_lambda",
+    psf_kind="effective",
+    principle="min ||A chi - d||_2^2 + lambda sum sqrt(|Dx chi|^2 + |Dy chi|^2 + eps^2)",
+    requires_complex_phase=True,
+    requires_multistatic=True,
+    requires_forward_model=True,
+    compute_cost="high",
+    documentation={
+        "physical_intuition": "Edge-preserving IRLS Total Variation regularization favoring piecewise-constant targets.",
+        "math_summary": "min ||A chi - d||_2^2 + lambda sum sqrt(|Dx chi|^2 + |Dy chi|^2 + eps^2)",
+        "symbols": "reg_lambda: TV weight",
+        "assumptions": "Piecewise-constant dielectric inclusions.",
+        "pros_cons": "Pros: preserves sharp boundaries without ringing. Cons: staircasing if over-regularized.",
+        "complexity": "O(K * N_cells^3)",
+        "failure_modes": "Over-smoothing smooth gradients.",
+    },
+)
+
+PARAMS = [
+    ParamSpec("reg_lambda", "float", 0.02, min=1e-09, max=1000.0, step=0.001, help="Regularization weight lambda (relative to the operator scale). Larger = smoother / more stable, lower resolution.", log_scale=True),
+    ParamSpec("n_iter", "int", 12, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
+    ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+    ParamSpec("n_freqs", "int", 1, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
+]
+
+
+def run_tv_regularization(
+    ds: MWIDataset,
+    domain: ImagingDomain,
+    reg_lambda: float = 0.02,
+    n_iter: int = 12,
+    freq_index: int = 0,
+    n_freqs: int = 1,
+) -> ReconstructionResult:
+    """2D Total Variation (TV) Regularization via Iteratively Reweighted Least Squares (IRLS)."""
+    A, d = build_linear_system(ds, domain, freq_index=freq_index, n_freqs=n_freqs)
+    ny, nx = domain.grid_shape[:2]
+    n_cells = ny * nx
+
+    # Build 2D finite difference operators Dx, Dy
+    Dx = np.zeros((n_cells, n_cells), dtype=np.complex128)
+    Dy = np.zeros((n_cells, n_cells), dtype=np.complex128)
+    for y in range(ny):
+        for x in range(nx):
+            idx = y * nx + x
+            if x + 1 < nx:
+                Dx[idx, idx] = -1.0
+                Dx[idx, idx + 1] = 1.0
+            if y + 1 < ny:
+                Dy[idx, idx] = -1.0
+                Dy[idx, idx + nx] = 1.0
+
+    AHA = A.conj().T @ A
+    ATd = A.conj().T @ d
+    scale = float(np.trace(AHA).real / max(1, n_cells))
+    lam = reg_lambda * scale
+    chi = np.linalg.solve(AHA + lam * np.eye(n_cells, dtype=np.complex128), ATd)
+    eps = 1e-3
+    hist: list[float] = []
+
+    for _ in range(n_iter):
+        gx = Dx @ chi
+        gy = Dy @ chi
+        w = 1.0 / np.sqrt(np.abs(gx) ** 2 + np.abs(gy) ** 2 + eps ** 2)
+        L_tv = Dx.conj().T @ (w[:, None] * Dx) + Dy.conj().T @ (w[:, None] * Dy)
+        chi = np.linalg.solve(AHA + lam * L_tv, ATd)
+        hist.append(float(np.linalg.norm(A @ chi - d)))
+
+    return finalize_chi_result(
+        "tv_regularization",
+        "Total Variation (TV) Regularization",
+        chi,
+        ds,
+        domain,
+        {"reg_lambda": reg_lambda, "n_iter": n_iter},
+        history=hist,
+    )
+
+
+def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
+    """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
+    return run_tv_regularization(ds, domain, **params)

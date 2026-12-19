@@ -1,0 +1,144 @@
+"""#8 Multiplicative Regularized Gauss-Newton (MR-GNI).
+
+Lane: Multistatic matrix K(f) | Role: Nonlinear inverse (quantitative) | Output: Quantitative contrast chi / permittivity
+
+Principle: (J^H J + lam_n L^H L) d_chi = -J^H r - lam_n L^H L chi
+
+Gauss-Newton inversion minimizing F_data(chi) * F_reg(chi) so regularization self-tunes with
+misfit.
+
+Assumptions: Differentiable 2D TM MoM forward solver + multistatic calibrated S.
+Failure modes: High-contrast cycle skipping without frequency hopping.
+
+How to edit: change the math in the kernel / ``run()`` below; add or change a knob in ``PARAMS``
+(the GUI form updates itself). Principle test: ``tests/algorithms/test_algorithm_principles.py``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
+from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.algorithms._core.results import finalize_chi_result
+from mwi_lab.algorithms._core.operators import extract_data_and_operator
+
+KIND = "image"
+
+SPEC = AlgorithmManifest(
+    algorithm_id="mr_gni",
+    name="Multiplicative Regularized Gauss-Newton (MR-GNI)",
+    original_number=8,
+    category="Inverse Scattering",
+    implementation_status="implemented",
+    requires_domain="multistatic",
+    input_lane="multistatic_K",
+    role="nonlinear_inverse",
+    output_kind="quantitative_contrast",
+    regularizer="multiplicative",
+    regularization_param=None,
+    psf_kind="none",
+    principle="(J^H J + lam_n L^H L) d_chi = -J^H r - lam_n L^H L chi",
+    requires_complex_phase=True,
+    requires_multistatic=True,
+    requires_forward_model=True,
+    compute_cost="very_high",
+    documentation={
+        "physical_intuition": "Gauss-Newton inversion minimizing F_data(chi) * F_reg(chi) so regularization self-tunes with misfit.",
+        "math_summary": "(J^H J + lam_n L^H L) d_chi = -J^H r - lam_n L^H L chi",
+        "symbols": "J: adjoint-computed Jacobian, lam_n: adaptive multiplicative weight",
+        "assumptions": "Differentiable 2D TM MoM forward solver + multistatic calibrated S.",
+        "pros_cons": "Pros: edge-preserving, fast Newton convergence, no manual lambda tuning. Cons: heavy per step.",
+        "complexity": "O(K * (N_cells^3 + M^2 N_cells^2))",
+        "failure_modes": "High-contrast cycle skipping without frequency hopping.",
+    },
+)
+
+PARAMS = [
+    ParamSpec("n_iter", "int", 8, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
+    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+]
+
+
+def run_mr_gni(
+    ds: MWIDataset,
+    domain: ImagingDomain,
+    n_iter: int = 8,
+    freq_index: int = -1,
+) -> ReconstructionResult:
+    """Algorithm #8: Multiplicative Regularized Gauss-Newton Inversion (MR-GNI)."""
+    fi = freq_index if freq_index >= 0 else ds.n_freq // 2
+    op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+    ny, nx = domain.grid_shape[:2]
+    n_cells = op.n_cells
+    d_vec = F_mat.T.ravel()
+    norm_d = float(np.sum(np.abs(d_vec) ** 2)) + 1e-18
+
+    # Build 2D discrete gradient L
+    Dx = np.zeros((n_cells, n_cells), dtype=np.complex128)
+    Dy = np.zeros((n_cells, n_cells), dtype=np.complex128)
+    for y in range(ny):
+        for x in range(nx):
+            idx = y * nx + x
+            if x + 1 < nx:
+                Dx[idx, idx] = -1.0; Dx[idx, idx + 1] = 1.0
+            if y + 1 < ny:
+                Dy[idx, idx] = -1.0; Dy[idx, idx + nx] = 1.0
+
+    # Initialize from weak Born estimate
+    A0 = op.born_linear_matrix()
+    chi = np.linalg.solve(
+        A0.conj().T @ A0 + 0.05 * float(np.trace(A0.conj().T @ A0).real / n_cells) * np.eye(n_cells),
+        A0.conj().T @ d_vec,
+    )
+    delta_area = max(domain.dx * domain.dy, 1e-8)
+    hist: list[float] = []
+
+    for _ in range(max(1, n_iter)):
+        E_tot, F_sim = op.forward_exact(chi)
+        r_vec = (F_sim - F_mat).T.ravel()
+        f_data = float(np.sum(np.abs(r_vec) ** 2)) / norm_d
+        hist.append(f_data)
+
+        # Adjoint-based Jacobian assembly: J[(j*M+i), n] = G_S_tot[i, n] * E_tot[n, j]
+        # where G_S_tot = G_S @ (I - diag(chi) G_D)^(-1)
+        I_mat = np.eye(n_cells, dtype=np.complex128)
+        sys_mat = I_mat - op.G_D * chi[None, :]
+        # Solve sys_mat^T X^T = G_S^T -> G_S_tot = G_S @ inv(sys_mat)
+        G_S_tot = np.linalg.solve(sys_mat.T, op.G_S.T).T
+        M = op.n_sensors
+        J = np.empty((M * M, n_cells), dtype=np.complex128)
+        for j in range(M):
+            J[j * M : (j + 1) * M, :] = G_S_tot * E_tot[:, j][None, :]
+
+        # Multiplicative regularization weights
+        gx = Dx @ chi
+        gy = Dy @ chi
+        delta_sq = max(f_data / (delta_area * 1e4), 1e-6)
+        b_w = 1.0 / (np.abs(gx) ** 2 + np.abs(gy) ** 2 + delta_sq)
+        L_reg = Dx.conj().T @ (b_w[:, None] * Dx) + Dy.conj().T @ (b_w[:, None] * Dy)
+        lam = max(f_data * delta_sq, 1e-4)
+
+        JHJ = J.conj().T @ J
+        rhs = -(J.conj().T @ r_vec) - lam * (L_reg @ chi)
+        d_chi = np.linalg.solve(JHJ + lam * L_reg + 1e-6 * np.eye(n_cells), rhs)
+        chi = chi + 0.7 * d_chi
+        chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
+
+    return finalize_chi_result(
+        "mr_gni",
+        "Multiplicative Regularized Gauss-Newton (MR-GNI)",
+        chi,
+        ds,
+        domain,
+        {"n_iter": n_iter, "freq_index": fi},
+        history=hist,
+    )
+
+
+def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
+    """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
+    return run_mr_gni(ds, domain, **params)
