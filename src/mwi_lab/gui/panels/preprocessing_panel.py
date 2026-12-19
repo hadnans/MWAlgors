@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import MarkerPlotWidget
 from mwi_lab.gui.widgets import (
+    add_form_row,
     EmptyStateWidget,
     constrain_input,
     make_card,
@@ -37,6 +38,8 @@ from mwi_lab.gui.widgets import (
 
 class PreprocessingPanel(QWidget):
     """Modular Preprocessing Lab with 5 core cards, signal conditioning/calibration extras, and Undo/Redo/Reset."""
+
+    properties_changed = Signal()  # ProvidesProperties (the form is static)
 
     def __init__(
         self,
@@ -79,9 +82,8 @@ class PreprocessingPanel(QWidget):
         main_page = QWidget()
         main_lay = QVBoxLayout(main_page)
         main_lay.setContentsMargins(0, 0, 0, 0)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left column: 5 core cards + Conditioning/Calibration card inside scroll area
+        # Parameter cards: 5 core cards + Conditioning/Calibration card inside scroll area
         left_inner = QWidget()
         left_lay = QVBoxLayout(left_inner)
         left_lay.setContentsMargins(0, 0, 8, 0)
@@ -99,7 +101,7 @@ class PreprocessingPanel(QWidget):
         self.sp_er_bg.setValue(1.00)
         self.sp_er_bg.setToolTip("Relative permittivity eps_r of the background/coupling medium (sets v = c / sqrt(eps_r)).")
         constrain_input(self.sp_er_bg)
-        f_bg.addRow("Background eps_r:", self.sp_er_bg)
+        add_form_row(f_bg, "Background eps_r", self.sp_er_bg)
         l_bg.addLayout(f_bg)
         self.btn_set_med = make_secondary_button(
             "Apply", "Update dataset background permittivity and phase velocity.", on_set_medium
@@ -116,7 +118,7 @@ class PreprocessingPanel(QWidget):
         self.cb_win.addItems(["kaiser", "hann", "hamming", "tukey", "blackman", "none"])
         self.cb_win.setToolTip("Spectral taper applied to S(f) before IFFT to suppress range sidelobes.")
         constrain_input(self.cb_win)
-        f_win.addRow("Spectral Window:", self.cb_win)
+        add_form_row(f_win, "Spectral Window", self.cb_win)
         l_win.addLayout(f_win)
         self.btn_win = make_secondary_button(
             "Apply", "Apply the chosen spectral window (guarded against double windowing).", on_apply_window
@@ -135,7 +137,7 @@ class PreprocessingPanel(QWidget):
             "Remove static antenna/skin clutter via spatial mean, empty-chamber reference, or rotational difference."
         )
         constrain_input(self.cb_bg_mode)
-        f_ref.addRow("Method:", self.cb_bg_mode)
+        add_form_row(f_ref, "Method", self.cb_bg_mode)
         l_ref.addLayout(f_ref)
         self.btn_bg_sub = make_secondary_button(
             "Apply", "Subtract background clutter in the active signal domain.", on_bg_sub
@@ -165,8 +167,8 @@ class PreprocessingPanel(QWidget):
         self.chk_complex.setChecked(True)
         self.chk_complex.setToolTip("Keep complex analytic phase for coherent algorithms (DMAS, MVDR, BPA); uncheck for envelope-only.")
 
-        f_ft.addRow("Mode:", self.cb_tmode)
-        f_ft.addRow("Zero-Padding:", self.sp_pad)
+        add_form_row(f_ft, "Mode", self.cb_tmode)
+        add_form_row(f_ft, "Zero-Padding", self.sp_pad)
         f_ft.addRow("", self.chk_complex)
         l_ft.addLayout(f_ft)
         self.btn_ifft = make_primary_button(
@@ -198,8 +200,8 @@ class PreprocessingPanel(QWidget):
         self.sp_gate1.setToolTip("Bandpass time gate stop time in nanoseconds.")
         constrain_input(self.sp_gate1)
 
-        f_gate.addRow("Gate Start:", self.sp_gate0)
-        f_gate.addRow("Gate Stop:", self.sp_gate1)
+        add_form_row(f_gate, "Gate Start", self.sp_gate0)
+        add_form_row(f_gate, "Gate Stop", self.sp_gate1)
         l_gate.addLayout(f_gate)
         self.btn_gate = make_secondary_button(
             "Apply Gate", "Apply smooth Tukey window across [Start, Stop] ns.", on_time_gate
@@ -224,7 +226,7 @@ class PreprocessingPanel(QWidget):
         ])
         self.cb_extra_op.setToolTip("Additional frequency/time signal conditioning operators from the engine.")
         constrain_input(self.cb_extra_op, 180, 240)
-        f_ext.addRow("Operator:", self.cb_extra_op)
+        add_form_row(f_ext, "Operator", self.cb_extra_op)
         l_ext.addLayout(f_ext)
         self.btn_extra_op = make_secondary_button(
             "Run Operator",
@@ -272,13 +274,16 @@ class PreprocessingPanel(QWidget):
         right_split.addWidget(card_hist)
         right_split.setSizes([450, 220])
 
-        splitter.addWidget(make_scroll_column(left_inner))
-        splitter.addWidget(right_split)
-        splitter.setSizes([450, 650])
-        main_lay.addWidget(splitter, 1)
+        # Step parameters live in the properties dock; the centre is plot-first.
+        self._props = make_scroll_column(left_inner, 320)
+        main_lay.addWidget(right_split, 1)
 
         self._body_stack.addWidget(main_page)
         root.addWidget(self._body_stack, 1)
+
+    def properties_widget(self) -> QWidget | None:
+        """Step parameter cards for the properties dock."""
+        return self._props
 
     def refresh(
         self,

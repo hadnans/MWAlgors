@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -42,6 +42,7 @@ from mwi_lab.algorithms.signal.features import (
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import MarkerPlotWidget, make_plot_detachable
 from mwi_lab.gui.widgets import (
+    add_form_row,
     EmptyStateWidget,
     constrain_input,
     make_card,
@@ -75,6 +76,8 @@ from mwi_lab.preprocessing.time_domain import (
 
 class DSPToolboxPanel(QWidget):
     """Interactive Frequency <-> Time, Time-Frequency & Clutter DSP Laboratory."""
+
+    properties_changed = Signal()  # ProvidesProperties (the form is static)
 
     def __init__(
         self,
@@ -117,9 +120,8 @@ class DSPToolboxPanel(QWidget):
         main_page = QWidget()
         main_lay = QVBoxLayout(main_page)
         main_lay.setContentsMargins(0, 0, 0, 0)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left column: DSP parameter cards
+        # DSP parameter cards
         left_inner = QWidget()
         left_lay = QVBoxLayout(left_inner)
         left_lay.setContentsMargins(0, 0, 8, 0)
@@ -174,10 +176,10 @@ class DSPToolboxPanel(QWidget):
         constrain_input(self.sp_delay_ps)
         self.sp_delay_ps.valueChanged.connect(self._schedule_recompute)
 
-        f_ch.addRow("Channel / Pair:", self.cb_channel)
-        f_ch.addRow("Crop f_min:", self.sp_fmin)
-        f_ch.addRow("Crop f_max:", self.sp_fmax)
-        f_ch.addRow("Ref Plane Shift:", self.sp_delay_ps)
+        add_form_row(f_ch, "Channel / Pair", self.cb_channel)
+        add_form_row(f_ch, "Crop f_min", self.sp_fmin)
+        add_form_row(f_ch, "Crop f_max", self.sp_fmax)
+        add_form_row(f_ch, "Ref Plane Shift", self.sp_delay_ps)
         f_ch.addRow("", self.chk_rfi)
         f_ch.addRow("", self.chk_detrend)
         l_ch.addLayout(f_ch)
@@ -209,8 +211,8 @@ class DSPToolboxPanel(QWidget):
         self.chk_overlay_nowin.setToolTip("Show rectangular (unwindowed) time pulse dashed for sidelobe comparison.")
         self.chk_overlay_nowin.stateChanged.connect(self.recompute)
 
-        f_win.addRow("Window:", self.cb_window)
-        f_win.addRow("Kaiser Beta:", self.sp_beta)
+        add_form_row(f_win, "Window", self.cb_window)
+        add_form_row(f_win, "Kaiser Beta", self.sp_beta)
         f_win.addRow("", self.chk_overlay_nowin)
         l_win.addLayout(f_win)
         left_lay.addWidget(c_win)
@@ -256,10 +258,10 @@ class DSPToolboxPanel(QWidget):
         self.lbl_res_info.setProperty("role", "muted")
         self.lbl_res_info.setWordWrap(True)
 
-        f_tx.addRow("Mode:", self.cb_mode)
-        f_tx.addRow("Zero-Pad:", self.sp_pad)
-        f_tx.addRow("Time Y-Axis:", self.cb_ty_mode)
-        f_tx.addRow("Grid Check:", self.lbl_harmonic)
+        add_form_row(f_tx, "Mode", self.cb_mode)
+        add_form_row(f_tx, "Zero-Pad", self.sp_pad)
+        add_form_row(f_tx, "Time Y-Axis", self.cb_ty_mode)
+        add_form_row(f_tx, "Grid Check", self.lbl_harmonic)
         l_tx.addLayout(f_tx)
         l_tx.addWidget(self.lbl_res_info)
         left_lay.addWidget(c_tx)
@@ -316,11 +318,11 @@ class DSPToolboxPanel(QWidget):
         self.cb_post_dsp.currentIndexChanged.connect(self.recompute)
 
         f_gt.addRow("", self.chk_gate)
-        f_gt.addRow("Gate Type:", self.cb_gate_type)
-        f_gt.addRow("Gate Shape:", self.cb_gate_shape)
-        f_gt.addRow("Gate Start:", self.sp_gt0)
-        f_gt.addRow("Gate Stop:", self.sp_gt1)
-        f_gt.addRow("Signal Filter:", self.cb_post_dsp)
+        add_form_row(f_gt, "Gate Type", self.cb_gate_type)
+        add_form_row(f_gt, "Gate Shape", self.cb_gate_shape)
+        add_form_row(f_gt, "Gate Start", self.sp_gt0)
+        add_form_row(f_gt, "Gate Stop", self.sp_gt1)
+        add_form_row(f_gt, "Signal Filter", self.cb_post_dsp)
         l_gt.addLayout(f_gt)
 
         self.btn_export_dsp = make_secondary_button(
@@ -408,13 +410,16 @@ class DSPToolboxPanel(QWidget):
         self.right_tabs.addTab(tab_ft, safe_text("Frequency & Time / TDR"))
         self.right_tabs.addTab(tab_tf, safe_text("Time-Frequency & Delay"))
 
-        splitter.addWidget(make_scroll_column(left_inner))
-        splitter.addWidget(self.right_tabs)
-        splitter.setSizes([450, 680])
-        main_lay.addWidget(splitter, 1)
+        # Operator parameters live in the properties dock; the centre is plot-first.
+        self._props = make_scroll_column(left_inner, 320)
+        main_lay.addWidget(self.right_tabs, 1)
 
         self._body_stack.addWidget(main_page)
         root.addWidget(self._body_stack, 1)
+
+    def properties_widget(self) -> QWidget | None:
+        """Operator parameter cards for the properties dock."""
+        return self._props
 
     def _schedule_recompute(self) -> None:
         self._debounce.start()

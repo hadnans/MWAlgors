@@ -38,6 +38,7 @@ from mwi_lab.gui.shell import (
     CommandBar,
     DEFAULT_ACTIONS,
     LayoutStore,
+    PropertyInspector,
     all_pages,
     build_central_widget,
     build_shell,
@@ -65,7 +66,7 @@ from mwi_lab.gui.project import HistoryView, ProblemsView, ProjectExplorer, Proj
 from mwi_lab.gui.session import save_session
 from mwi_lab.gui.state import AppState
 from mwi_lab.gui.theme import ThemeName, apply_theme, style_plot_widget
-from mwi_lab.gui.widgets import EmptyStateWidget, make_secondary_button, safe_text
+from mwi_lab.gui.widgets import make_secondary_button, safe_text
 from mwi_lab.gui.workers import TaskDispatcher
 from mwi_lab.logging_config import configure_logging, get_logger
 from mwi_lab.gui.controllers import (
@@ -375,12 +376,12 @@ class MWILabMainWindow(
 
         right_tabs = QTabWidget()
 
-        self._properties_placeholder = EmptyStateWidget(
-            title="Properties",
-            subtitle="Parameters for the selected page or item will appear here (Phase 5).",
-            button_text="",
-            on_action=None,
-        )
+        self.property_inspector = PropertyInspector(self._properties_summary)
+        self.state.dataset_changed.connect(lambda *_: self.property_inspector.refresh_summary())
+        self.state.result_changed.connect(lambda *_: self.property_inspector.refresh_summary())
+        self.shell.activity_bar.workspace_requested.connect(lambda *_: self._sync_properties())
+        for tabs in self.shell.tab_widgets.values():
+            tabs.currentChanged.connect(lambda *_: self._sync_properties())
 
         markers_w = QWidget()
         markers_l = QVBoxLayout(markers_w)
@@ -401,7 +402,7 @@ class MWILabMainWindow(
         markers_l.addWidget(self.marker_table, 1)
         markers_l.addLayout(btn_row)
 
-        right_tabs.addTab(self._properties_placeholder, "Properties")
+        right_tabs.addTab(self.property_inspector, "Properties")
         right_tabs.addTab(markers_w, "Markers")
         self.dock_properties.setWidget(right_tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_properties)
@@ -449,6 +450,33 @@ class MWILabMainWindow(
         self._qt_log_handler = _QtLogHandler(self._append_console_log)
         self._qt_log_handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", "%H:%M:%S"))
         logging.getLogger("mwi_lab").addHandler(self._qt_log_handler)
+        self._sync_properties()
+
+    def _sync_properties(self) -> None:
+        """Show the active page's parameter form (or the project summary) in the properties dock."""
+        tabs = self.shell.tab_widgets.get(self.shell.current_workspace)
+        self.property_inspector.show_page(tabs.currentWidget() if tabs is not None else None)
+
+    def _properties_summary(self) -> str:
+        """Read-only summary of the selected project item: dataset shape/band/mode and result metrics."""
+        ds = self.state.dataset
+        if ds is None:
+            return "No dataset loaded.\nOpen a file or generate synthetic data from the Data workspace."
+        lines = [f"Dataset: {ds.name}"]
+        if ds.S is not None:
+            lines.append(f"S-parameters: {tuple(ds.S.shape)}")
+        if ds.time_signals is not None:
+            lines.append(f"Time signals: {tuple(ds.time_signals.shape)}")
+        if ds.frequencies is not None and ds.frequencies.size:
+            lines.append(f"Band: {ds.frequencies[0] / 1e9:.3f} to {ds.frequencies[-1] / 1e9:.3f} GHz ({ds.frequencies.size} pts)")
+        mode = "time" if ds.S is None and ds.time_signals is not None else "frequency"
+        lines.append(f"Mode: {mode} domain")
+        metrics = {k: v for k, v in (self.state.last_metrics or {}).items() if isinstance(v, (int, float))}
+        if self.state.last_result is not None:
+            lines.append("")
+            lines.append(f"Result: {self.state.last_result.algorithm_name}")
+            lines.extend(f"{k}: {v:.4g}" for k, v in list(metrics.items())[:6])
+        return "\n".join(lines)
 
     def _confirm_dialog(self, title: str, text: str) -> bool:
         return QMessageBox.question(self, title, text) == QMessageBox.StandardButton.Yes

@@ -64,9 +64,9 @@ from mwi_lab.gui.widgets import (
     constrain_input,
     make_card,
     make_danger_button,
+    FormRow,
     make_page_header,
     make_primary_button,
-    make_scroll_column,
     right_aligned_row,
     safe_text,
 )
@@ -155,6 +155,7 @@ class AlgorithmsPanel(QWidget):
     """Task-oriented algorithm browser, typed parameter form, inspector and result view."""
 
     psf_requested = Signal(str)
+    properties_changed = Signal()  # ProvidesProperties: the inspector must re-fetch the form
 
     def __init__(
         self,
@@ -356,7 +357,9 @@ class AlgorithmsPanel(QWidget):
         run_row.addWidget(self.lbl_kind, 1)
         run_row.addLayout(right_aligned_row(self.btn_cancel, self.btn_run))
         l_ins.addLayout(run_row)
-        left.addWidget(c_ins, 3)
+        # The Inspector card (parameter form, Advanced JSON, Run/Cancel) is hosted by the
+        # right-hand properties dock via `properties_widget()`; the widgets are unchanged.
+        self._props_card = c_ins
 
         # ===== right column =====
         right_w = QWidget()
@@ -421,12 +424,18 @@ class AlgorithmsPanel(QWidget):
         l_met.addWidget(self.txt_metrics)
         right.addWidget(c_met)
 
-        splitter.addWidget(make_scroll_column(left_inner))
+        left_inner.setMinimumWidth(320)
+        splitter.addWidget(left_inner)
         splitter.addWidget(right_w)
-        splitter.setStretchFactor(0, 5)
-        splitter.setStretchFactor(1, 6)
-        splitter.setSizes([600, 720])
+        splitter.setStretchFactor(0, 35)
+        splitter.setStretchFactor(1, 65)
+        splitter.setSizes([350, 650])
         root.addWidget(splitter, 1)
+
+    # ------------------------------------------------------------------ ProvidesProperties
+    def properties_widget(self) -> QWidget | None:
+        """Parameter form, Advanced JSON toggle and Run/Cancel, for the properties dock."""
+        return self._props_card
 
     # ------------------------------------------------------------------ registry / browser
     def current_id(self) -> str:
@@ -620,6 +629,7 @@ class AlgorithmsPanel(QWidget):
             f"<b>{m.psf_kind.replace('_', ' ').capitalize()}</b><br>{PSF_TEXT.get(m.psf_kind, '')}"
         )
         self.btn_psf.setEnabled(m.psf_kind != "none" and entry.kind == "image")
+        self.properties_changed.emit()
 
     # ------------------------------------------------------------------ parameter form
     def build_param_form(self, default_params: dict[str, Any], specs: list[Any] | None = None) -> None:
@@ -644,15 +654,11 @@ class AlgorithmsPanel(QWidget):
             self._param_widgets[key] = w
             self._param_types[key] = ptype
             label = s.display_label if s is not None else key
-            if s is not None and s.unit:
-                label += f" [{s.unit}]"
-            lbl = QLabel(label + ":")
             tip = (s.help if s is not None and s.help else key)
             if s is not None and (s.min is not None or s.max is not None):
                 tip += f"\nRange: {s.min if s.min is not None else '−∞'} … {s.max if s.max is not None else '∞'}"
-            lbl.setToolTip(tip)
-            w.setToolTip(tip)
-            self.param_form.addRow(lbl, w)
+            row = FormRow(label, w, unit=(s.unit if s is not None and s.unit else ""), help=tip)
+            self.param_form.addRow(row.label, row)
 
     def _make_param_widget(self, ptype: str, val: Any, s: Any) -> QWidget:
         if ptype == "bool":

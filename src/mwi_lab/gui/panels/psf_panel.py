@@ -16,11 +16,12 @@ from typing import Any
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -36,13 +37,24 @@ from PySide6.QtWidgets import (
 from mwi_lab.algorithms._core.psf import WINDOW_BROADENING, PSFResult, compute_psf, psf_vs_depth
 from mwi_lab.algorithms._core.spec import lane_color, lane_label
 from mwi_lab.gui.plotting import ImageMarkerWidget, MarkerPlotWidget, format_si
-from mwi_lab.gui.widgets import constrain_input, make_card, make_page_header, make_primary_button, safe_text
+from mwi_lab.gui.widgets import (
+    add_form_row,
+    constrain_input,
+    make_card,
+    make_page_header,
+    make_primary_button,
+    make_secondary_button,
+    right_aligned_row,
+    safe_text,
+)
 
 ContextFn = Callable[[], tuple[dict[str, Any], Any, Any]]  # -> (registry, dataset | None, domain)
 RunAsyncFn = Callable[..., Any]
 
 
 class PSFPanel(QWidget):
+    properties_changed = Signal()  # ProvidesProperties (the form is static)
+
     def __init__(self, get_context: ContextFn, run_async: RunAsyncFn | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._get_context = get_context
@@ -62,45 +74,48 @@ class PSFPanel(QWidget):
             )
         )
 
-        # ---- controls ----
-        ctl = QHBoxLayout()
-        ctl.addWidget(QLabel("Algorithm:"))
+        # ---- controls (hosted by the properties dock via properties_widget) ----
+        self._props = QWidget()
+        pl = QVBoxLayout(self._props)
+        pl.setContentsMargins(8, 8, 8, 8)
+        pl.setSpacing(8)
+        c_ctl, l_ctl = make_card("PSF setup")
+        form = QFormLayout()
+        form.setSpacing(8)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.cb_algo = QComboBox()
         constrain_input(self.cb_algo, 200, 320)
-        ctl.addWidget(self.cb_algo)
-        ctl.addWidget(QLabel("Overlay:"))
         self.cb_overlay = QComboBox()
         constrain_input(self.cb_overlay, 160, 260)
-        ctl.addWidget(self.cb_overlay)
-        ctl.addWidget(QLabel("Window W(f):"))
         self.cb_window = QComboBox()
         self.cb_window.addItems(list(WINDOW_BROADENING))
         self.cb_window.setCurrentText("hann")
         self.cb_window.setToolTip("Spectral window: wider mainlobe (k_w) but lower sidelobes.")
         constrain_input(self.cb_window, 90, 120)
-        ctl.addWidget(self.cb_window)
-        ctl.addWidget(QLabel("Target x/y:"))
         self.sp_x = QDoubleSpinBox()
         self.sp_y = QDoubleSpinBox()
         for sp in (self.sp_x, self.sp_y):
             sp.setRange(-500.0, 500.0)
             sp.setDecimals(1)
-            sp.setSuffix(" mm")
             sp.setSingleStep(5.0)
-            constrain_input(sp, 90, 110)
-            ctl.addWidget(sp)
+            constrain_input(sp, 90, 130)
         self.chk_use_ds = QCheckBox("Use loaded geometry")
         self.chk_use_ds.setChecked(True)
         self.chk_use_ds.setToolTip("Simulate the point target with the loaded dataset's antennas and frequencies.")
-        ctl.addWidget(self.chk_use_ds)
-        ctl.addStretch(1)
-        self.btn_sweep = QPushButton("Depth sweep")
-        self.btn_sweep.setToolTip("FWHM vs target position along y (the PSF is shift-variant).")
-        self.btn_sweep.clicked.connect(self.compute_sweep)
-        ctl.addWidget(self.btn_sweep)
+        add_form_row(form, "Algorithm", self.cb_algo, help="Algorithm whose PSF is simulated.")
+        add_form_row(form, "Overlay", self.cb_overlay, help="Optional second algorithm drawn dashed on the cuts.")
+        add_form_row(form, "Window W(f)", self.cb_window)
+        add_form_row(form, "Target x", self.sp_x, unit="mm", help="Point-target x position.")
+        add_form_row(form, "Target y", self.sp_y, unit="mm", help="Point-target y position.")
+        form.addRow("", self.chk_use_ds)
+        l_ctl.addLayout(form)
+        self.btn_sweep = make_secondary_button(
+            "Depth sweep", "FWHM vs target position along y (the PSF is shift-variant).", self.compute_sweep
+        )
         self.btn_compute = make_primary_button("Compute PSF", "Simulate a point target and measure the PSF.", self.compute)
-        ctl.addWidget(self.btn_compute)
-        root.addLayout(ctl)
+        l_ctl.addLayout(right_aligned_row(self.btn_sweep, self.btn_compute))
+        pl.addWidget(c_ctl)
+        pl.addStretch(1)
 
         self.lbl_banner = QLabel("")
         self.lbl_banner.setWordWrap(True)
@@ -145,6 +160,10 @@ class PSFPanel(QWidget):
         split.addWidget(side)
         split.setSizes([820, 430])
         root.addWidget(split, 1)
+
+    def properties_widget(self) -> QWidget | None:
+        """Algorithm, window and target fields for the properties dock."""
+        return self._props
 
     # ------------------------------------------------------------------ registry
     def populate_registry(self, registry: dict[str, Any]) -> None:

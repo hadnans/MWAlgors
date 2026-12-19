@@ -6,7 +6,7 @@ import json
 from typing import Callable, Optional
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -30,6 +30,7 @@ from mwi_lab.geometry.arrays import (
 from mwi_lab.geometry.grid import ImagingDomain, check_aperture_and_sampling
 from mwi_lab.gui.plotting import make_plot_detachable
 from mwi_lab.gui.widgets import (
+    add_form_row,
     constrain_input,
     make_card,
     make_page_header,
@@ -53,6 +54,8 @@ def _sanitize_json(obj: object) -> object:
 class GeometryPanel(QWidget):
     """Configure imaging domain, build 1D/2D/3D arrays, and inspect lambda_min/2 sampling warnings."""
 
+    properties_changed = Signal()  # ProvidesProperties (the form is static)
+
     def __init__(
         self,
         on_apply_array: Optional[Callable[[np.ndarray], None]] = None,
@@ -72,8 +75,6 @@ class GeometryPanel(QWidget):
                 "Build 1D/2D/3D antenna arrays, configure domain bounds & phantom ROI mask, and check Nyquist spatial sampling (lambda_min / 2).",
             )
         )
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
 
         left_inner = QWidget()
         left_lay = QVBoxLayout(left_inner)
@@ -107,10 +108,10 @@ class GeometryPanel(QWidget):
         self.sp_arr_nz.setToolTip("Ny (for Planar) or Nz rings (for Cylindrical).")
         constrain_input(self.sp_arr_nz)
 
-        f_arr.addRow("Array Type:", self.cb_array_type)
-        f_arr.addRow("Elements / N:", self.sp_arr_n)
-        f_arr.addRow("Radius / Span:", self.sp_arr_size)
-        f_arr.addRow("Ny / Nz:", self.sp_arr_nz)
+        add_form_row(f_arr, "Array Type", self.cb_array_type)
+        add_form_row(f_arr, "Elements / N", self.sp_arr_n)
+        add_form_row(f_arr, "Radius / Span", self.sp_arr_size)
+        add_form_row(f_arr, "Ny / Nz", self.sp_arr_nz)
         l_arr.addLayout(f_arr)
         self.btn_preview_arr = make_secondary_button("Preview Array", "Preview generated aperture coordinates.", self._preview_built_array)
         self.btn_apply_arr = make_secondary_button("Attach to Dataset", "Attach built antenna positions to active dataset.", self._commit_built_array)
@@ -150,11 +151,11 @@ class GeometryPanel(QWidget):
         constrain_input(self.sp_prad)
         self.sp_prad.valueChanged.connect(lambda *_: self._replot_overlays())
 
-        f_dom.addRow("X Min:", self.sp_xmin)
-        f_dom.addRow("X Max:", self.sp_xmax)
-        f_dom.addRow("Y Min:", self.sp_ymin)
-        f_dom.addRow("Y Max:", self.sp_ymax)
-        f_dom.addRow("Phantom Radius:", self.sp_prad)
+        add_form_row(f_dom, "X Min", self.sp_xmin)
+        add_form_row(f_dom, "X Max", self.sp_xmax)
+        add_form_row(f_dom, "Y Min", self.sp_ymin)
+        add_form_row(f_dom, "Y Max", self.sp_ymax)
+        add_form_row(f_dom, "Phantom Radius", self.sp_prad)
         l_dom.addLayout(f_dom)
         left_lay.addWidget(c_dom)
 
@@ -179,8 +180,8 @@ class GeometryPanel(QWidget):
         self.sp_ny.setToolTip("Number of grid pixels along Y.")
         constrain_input(self.sp_ny)
 
-        f_grid.addRow("Grid Nx:", self.sp_nx)
-        f_grid.addRow("Grid Ny:", self.sp_ny)
+        add_form_row(f_grid, "Grid Nx", self.sp_nx)
+        add_form_row(f_grid, "Grid Ny", self.sp_ny)
         l_grid.addLayout(f_grid)
         left_lay.addWidget(c_grid)
 
@@ -195,7 +196,6 @@ class GeometryPanel(QWidget):
         self.txt_geom_checks.setReadOnly(True)
         self.txt_geom_checks.setMinimumHeight(170)
         l_chk.addWidget(self.txt_geom_checks)
-        left_lay.addWidget(c_chk, 1)
 
         card_plot, l_plot = make_card("Antenna Aperture & Imaging Domain View")
         self.plot_geom = pg.PlotWidget(title="Antenna Positions & Domain (m)")
@@ -207,10 +207,18 @@ class GeometryPanel(QWidget):
         make_plot_detachable(self.plot_geom, "Antenna Aperture & Imaging Domain")
         l_plot.addWidget(self.plot_geom)
 
-        splitter.addWidget(make_scroll_column(left_inner))
-        splitter.addWidget(card_plot)
-        splitter.setSizes([450, 650])
-        root.addWidget(splitter, 1)
+        # Array/domain/grid fields live in the properties dock; the centre is plot-first.
+        left_lay.addStretch(1)
+        self._props = make_scroll_column(left_inner, 320)
+        central = QSplitter(Qt.Orientation.Vertical)
+        central.addWidget(card_plot)
+        central.addWidget(c_chk)
+        central.setSizes([560, 200])
+        root.addWidget(central, 1)
+
+    def properties_widget(self) -> QWidget | None:
+        """Array builder, domain bounds and grid fields for the properties dock."""
+        return self._props
 
     def _build_array_from_controls(self) -> np.ndarray:
         kind = self.cb_array_type.currentText()

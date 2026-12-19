@@ -7,6 +7,7 @@ from typing import Callable, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -79,6 +80,45 @@ def make_card(title: str) -> tuple[QGroupBox, QVBoxLayout]:
     lay.setSpacing(8)
     lay.setContentsMargins(12, 14, 12, 12)
     return box, lay
+
+
+class FormRow(QWidget):
+    """Input side of a form row: the input widget, an optional unit label and an ⓘ help tooltip.
+
+    ``FormRow(label, widget, unit, help)`` also builds the right-aligned ``label`` (a QLabel);
+    add both to a QFormLayout with ``add_form_row``.
+    """
+
+    def __init__(self, label: str, widget: QWidget, unit: str = "", help: str = "") -> None:  # noqa: A002
+        super().__init__()
+        help_text = help or widget.toolTip()
+        self.widget = widget
+        self.label = QLabel(safe_text(label) + ":")
+        self.label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if help_text:
+            self.label.setToolTip(help_text)
+            widget.setToolTip(help_text)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(widget)
+        if unit:
+            lbl_u = QLabel(unit)
+            lbl_u.setProperty("role", "muted")
+            lay.addWidget(lbl_u)
+        if help_text:
+            lbl_i = QLabel("ⓘ")
+            lbl_i.setProperty("role", "muted")
+            lbl_i.setToolTip(help_text)
+            lay.addWidget(lbl_i)
+        lay.addStretch(1)
+
+
+def add_form_row(form: QFormLayout, label: str, widget: QWidget, unit: str = "", help: str = "") -> FormRow:  # noqa: A002
+    """Append a ``FormRow`` to ``form`` and return it."""
+    row = FormRow(label, widget, unit, help)
+    form.addRow(row.label, row)
+    return row
 
 
 def right_aligned_row(*widgets: QWidget) -> QHBoxLayout:
