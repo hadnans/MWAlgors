@@ -10,6 +10,7 @@ Rules
 -----
 - ``l_curve``      : corner (maximum curvature) of (log ||r||, log ||x||)            [Hansen 1992]
 - ``gcv``          : minimise  ||r||² / (m - Σ F_n)²                                 [Golub et al. 1979]
+- ``upre``         : minimise ||r||² + 2σ²ΣF - mσ², σ² = (noise_level·||d||)²/m        [Mallows 1973]
 - ``discrepancy``  : largest λ with ||r|| <= τ · δ, δ = noise_level · ||d||          [Morozov 1966]
 
 λ is returned *relative* to the operator scale  tr(AᴴA)/n = Σσ²/n, the same convention as the
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-LAMBDA_RULES = ("manual", "l_curve", "gcv", "discrepancy")
+LAMBDA_RULES = ("manual", "l_curve", "gcv", "discrepancy", "upre")
 
 
 @dataclass
@@ -85,6 +86,13 @@ def choose_lambda(
     elif rule == "gcv":
         m = A.shape[0]
         crit = rn ** 2 / np.maximum(m - dof, 1e-12) ** 2
+        k = int(np.argmin(crit))
+    elif rule == "upre":
+        if noise_level is None or noise_level <= 0:
+            raise ValueError("UPRE needs noise_level > 0 (relative noise ||n|| / ||d||).")
+        m = A.shape[0]
+        sig2 = (noise_level * float(np.linalg.norm(d))) ** 2 / m
+        crit = rn ** 2 + 2 * sig2 * dof - m * sig2
         k = int(np.argmin(crit))
     else:  # discrepancy
         if noise_level is None or noise_level <= 0:

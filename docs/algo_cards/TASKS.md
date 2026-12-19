@@ -16,9 +16,9 @@ Card for each id: `docs/algo_cards/<id>.yaml`. Contract: `docs/algo_cards/CONTRA
 - [x] eibmv_rcb_auto → NEW `time_domain/eibmv_rcb.py` (read `time_domain/robust_capon.py` for the covariance/windowing code and copy only what you need)
 
 ## 02 Lambda + regularized inverse (S/M)
-- [ ] tikhonov_auto_lambda_suite → PATCH `_core/regularization.py`: add `"upre"` to `LAMBDA_RULES` plus its branch in `choose_lambda` (needs noise_level). L-curve, GCV and discrepancy already exist. born_tikhonov/tsvd pick it up via `LAMBDA_RULES`.
-- [ ] sbl_bayesian_inversion → NEW `regularized_inverse/sbl.py`
-- [ ] cs_freq_subsample_l1 → NEW `regularized_inverse/cs_freq_l1.py`
+- [x] tikhonov_auto_lambda_suite → PATCH `_core/regularization.py`: add `"upre"` to `LAMBDA_RULES` plus its branch in `choose_lambda` (needs noise_level). L-curve, GCV and discrepancy already exist. born_tikhonov/tsvd pick it up via `LAMBDA_RULES`.
+- [x] sbl_bayesian_inversion → NEW `regularized_inverse/sbl.py`
+- [x] cs_freq_subsample_l1 → NEW `regularized_inverse/cs_freq_l1.py`
 
 ## 03 Preprocess / post / detection (S)
 - [ ] skin_artifact_removal_har → NEW `preprocessing/har_skin_removal.py` (KIND transform)
