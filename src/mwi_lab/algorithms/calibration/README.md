@@ -6,12 +6,14 @@ VNA / system calibration and de-embedding that make S(f) match the forward model
 
 | File | Qwen # | Algorithm | Input lane | Role | Regularizer | Kind | PSF | Status | Main knobs |
 |---|---|---|---|---|---|---|---|---|---|
-| [`afr.py`](afr.py) | 24 | Automatic Fixture Removal (AFR) | Complex spectrum S(f) | Calibration & metrology | — | unavailable | none | requires_external_standards | — |
+| [`afr.py`](afr.py) | 24 | Automatic Fixture Removal (AFR) | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `t_gate_start_s`, `t_gate_stop_s` |
 | [`holography.py`](holography.py) | 13 | Microwave Antenna Holography | Complex spectrum S(f) | Calibration & metrology | — | image | none | implemented | `freq_index` |
-| [`solt.py`](solt.py) | 20 | SOLT Calibration | Complex spectrum S(f) | Calibration & metrology | — | unavailable | none | requires_external_standards | — |
+| [`mutual_coupling_cal.py`](mutual_coupling_cal.py) | — | In-Situ Self-Calibration & Antenna Mutual Coupling Compensation | Multistatic matrix K(f) | Calibration & metrology | Tikhonov (L2) lambda (`reg_lambda`) | transform | none | implemented | `mode`, `coupling_bandwidth`, `reg_lambda`, `max_iters` |
+| [`phase_center_comp.py`](phase_center_comp.py) | — | Antenna Phase-Center & Radiation-Pattern Compensation | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `phase_center_mode`, `electrical_length_mm`, `pattern_floor` |
+| [`solt.py`](solt.py) | 20 | SOLT Calibration | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | — |
 | [`tdg_deembedding.py`](tdg_deembedding.py) | 22 | Time-Domain Gating (for De-embedding) | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `t_start_ns`, `t_stop_ns`, `gate_type`, `taper_fraction`, `shape` |
-| [`trl.py`](trl.py) | 21 | TRL Calibration | Complex spectrum S(f) | Calibration & metrology | — | unavailable | none | requires_external_standards | — |
-| [`two_x_thru.py`](two_x_thru.py) | 23 | 2x-Thru De-embedding (IEEE P370) | Complex spectrum S(f) | Calibration & metrology | — | unavailable | none | requires_external_standards | — |
+| [`trl.py`](trl.py) | 21 | TRL Calibration | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `er_est` |
+| [`two_x_thru.py`](two_x_thru.py) | 23 | 2x-Thru De-embedding (IEEE P370) | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `z0` |
 
 Kinds: **image** = Produces an image (Run); **transform** = Transforms the dataset (Apply); **analysis** = Returns analysis curves (Analyze); **postprocess** = Post-processes the last image (Apply to image); **unavailable** = Needs external input (see status).
 

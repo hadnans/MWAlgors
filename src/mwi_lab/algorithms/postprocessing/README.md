@@ -7,6 +7,7 @@
 | File | Qwen # | Algorithm | Input lane | Role | Regularizer | Kind | PSF | Status | Main knobs |
 |---|---|---|---|---|---|---|---|---|---|
 | [`adaptive_otsu.py`](adaptive_otsu.py) | 29 | Adaptive Thresholding Masking (Otsu) | Reconstructed image | Post-processing | — | postprocess | none | implemented | `n_bins`, `keep_intensity` |
+| [`richardson_lucy_clean.py`](richardson_lucy_clean.py) | — | Cyclic Richardson-Lucy & Sparsity-Promoted CLEAN Deconvolution | Reconstructed image | Post-processing | Early stopping (iterations) | postprocess | effective | implemented | `method`, `n_iter`, `damping`, `psf_fwhm_mm` |
 
 Kinds: **image** = Produces an image (Run); **transform** = Transforms the dataset (Apply); **analysis** = Returns analysis curves (Analyze); **postprocess** = Post-processes the last image (Apply to image); **unavailable** = Needs external input (see status).
 

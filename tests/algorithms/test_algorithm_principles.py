@@ -182,7 +182,7 @@ def test_otsu_postprocess_masks_last_image(reg, point_time, domain):
 
 
 def test_unavailable_entries_explain_how_to_run(reg, point_freq):
-    for aid in ("solt", "cnn"):
+    for aid in ("cnn",):
         with pytest.raises(NotImplementedError, match="Needs"):
             run_entry(reg, aid, point_freq)
 

@@ -7,6 +7,7 @@ Dataset **transforms** (KIND = transform): gating, background subtraction, SVD c
 | File | Qwen # | Algorithm | Input lane | Role | Regularizer | Kind | PSF | Status | Main knobs |
 |---|---|---|---|---|---|---|---|---|---|
 | [`background_subtraction.py`](background_subtraction.py) | 37 | Background Subtraction | Time traces s(t) | Preprocessing | — | transform | none | implemented | `mode`, `step_shift` |
+| [`har_skin_removal.py`](har_skin_removal.py) | — | Skin / Early-Time Artifact Removal Suite (HAR) | Time traces s(t) | Preprocessing | Wiener noise-to-signal ratio | transform | none | implemented | `method`, `filter_order`, `entropy_smooth`, `reg_delta` |
 | [`pulse_compression.py`](pulse_compression.py) | 19 | Pulse Compression (Matched Filter) | Time traces s(t) | Preprocessing | — | transform | none | implemented | `reference`, `reference_channel` |
 | [`self_adaptive_filter.py`](self_adaptive_filter.py) | 39 | Self-Adaptive Filter (Wavelet + NLMS) | Time traces s(t) | Preprocessing | — | transform | none | implemented | `filter_order`, `step_mu`, `wavelet` |
 | [`simple_time_gating.py`](simple_time_gating.py) | 34 | Simple Time-Gating | Time traces s(t) | Preprocessing | — | transform | none | implemented | `t_cut_ns`, `shape` |

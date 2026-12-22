@@ -10,7 +10,7 @@ removes them from the DUT measurement.
 Assumptions: Accurately known standard definitions.
 Failure modes: Imperfect standard definitions; connector repeatability.
 
-Entry point: needs external input; see ``HOW_TO_RUN``.
+Entry point: ``apply(ds)``; standards are read from ``ds.calibration_info`` (skrf Network, .sNp path or (f, s)).
 How to edit: change the function below; add or change a knob in ``PARAMS`` (the GUI form updates
 itself). Principle test: ``tests/algorithms/test_algorithm_principles.py``.
 """
@@ -19,18 +19,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from mwi_lab.algorithms._core.cal_standards import get_network
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 
-KIND = "unavailable"
+KIND = "transform"
 
 SPEC = AlgorithmManifest(
     algorithm_id="solt",
     name="SOLT Calibration",
     original_number=20,
     category="Metrology & Calibration",
-    implementation_status="requires_external_standards",
+    implementation_status="implemented",
     requires_domain="frequency",
     input_lane="freq_complex",
     role="calibration",
@@ -54,9 +55,10 @@ SPEC = AlgorithmManifest(
 PARAMS: list[ParamSpec] = []
 
 
-#: Shown in the GUI when the user tries to run this entry.
-HOW_TO_RUN = "Needs measured calibration standards. Use Preprocessing -> Calibration & De-embedding dialog to load them (solver: mwi_lab/preprocessing/calibration.py)."
-
 
 def apply(ds: MWIDataset, **params: Any) -> MWIDataset:
-    raise NotImplementedError(HOW_TO_RUN)
+    """SOLT via preprocessing.calibration; needs short/open/load (+thru) in ds.calibration_info."""
+    from mwi_lab.preprocessing.calibration import apply_solt_calibration
+    g = lambda k, req=False: get_network(ds, k, required=req, section="solt")
+    return apply_solt_calibration(ds, g("measured_short", True), g("measured_open", True), g("measured_load", True),
+                                  g("measured_thru"), g("ideal_short"), g("ideal_open"), g("ideal_load"), g("ideal_thru"))

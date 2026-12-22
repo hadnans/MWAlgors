@@ -10,7 +10,7 @@ remove the fixture automatically.
 Assumptions: Symmetric fixture; measured thru.
 Failure modes: Overlapping fixture/DUT reflections.
 
-Entry point: needs external input; see ``HOW_TO_RUN``.
+Entry point: ``apply(ds)``; standards are read from ``ds.calibration_info`` (skrf Network, .sNp path or (f, s)).
 How to edit: change the function below; add or change a knob in ``PARAMS`` (the GUI form updates
 itself). Principle test: ``tests/algorithms/test_algorithm_principles.py``.
 """
@@ -19,18 +19,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from mwi_lab.algorithms._core.cal_standards import get_network
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 
-KIND = "unavailable"
+KIND = "transform"
 
 SPEC = AlgorithmManifest(
     algorithm_id="afr",
     name="Automatic Fixture Removal (AFR)",
     original_number=24,
     category="Metrology & Calibration",
-    implementation_status="requires_external_standards",
+    implementation_status="implemented",
     requires_domain="frequency",
     input_lane="freq_complex",
     role="calibration",
@@ -51,12 +52,15 @@ SPEC = AlgorithmManifest(
     },
 )
 
-PARAMS: list[ParamSpec] = []
+PARAMS: list[ParamSpec] = [ParamSpec("t_gate_start_s", "optional_float", None, min=0.0, unit="s", help="TDR gate start (used when no 2x-Thru)"), ParamSpec("t_gate_stop_s", "optional_float", None, min=0.0, unit="s", help="TDR gate stop")]
 
-
-#: Shown in the GUI when the user tries to run this entry.
-HOW_TO_RUN = "Needs measured calibration standards. Use Preprocessing -> Calibration & De-embedding dialog to load them (solver: mwi_lab/preprocessing/calibration.py)."
 
 
 def apply(ds: MWIDataset, **params: Any) -> MWIDataset:
-    raise NotImplementedError(HOW_TO_RUN)
+    """AFR: 2x-Thru bisection if ds.calibration_info['measured_2x_thru'] exists, else TDR gate from params."""
+    from mwi_lab.preprocessing.calibration import apply_afr_deembedding
+    thru = get_network(ds, "measured_2x_thru", required=False)
+    t0, t1 = params.get("t_gate_start_s"), params.get("t_gate_stop_s")
+    if thru is None and (t0 is None or t1 is None):
+        raise ValueError("missing 'measured_2x_thru' in ds.calibration_info, or set t_gate_start_s and t_gate_stop_s.")
+    return apply_afr_deembedding(ds, thru, t0, t1)

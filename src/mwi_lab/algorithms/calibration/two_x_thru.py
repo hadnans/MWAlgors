@@ -10,7 +10,7 @@ half from each side of the DUT measurement.
 Assumptions: Symmetric fixture halves.
 Failure modes: Asymmetric fixtures; reflections inside the 2x-Thru.
 
-Entry point: needs external input; see ``HOW_TO_RUN``.
+Entry point: ``apply(ds)``; standards are read from ``ds.calibration_info`` (skrf Network, .sNp path or (f, s)).
 How to edit: change the function below; add or change a knob in ``PARAMS`` (the GUI form updates
 itself). Principle test: ``tests/algorithms/test_algorithm_principles.py``.
 """
@@ -19,18 +19,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from mwi_lab.algorithms._core.cal_standards import get_network
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 
-KIND = "unavailable"
+KIND = "transform"
 
 SPEC = AlgorithmManifest(
     algorithm_id="2x_thru",
     name="2x-Thru De-embedding (IEEE P370)",
     original_number=23,
     category="Metrology & Calibration",
-    implementation_status="requires_external_standards",
+    implementation_status="implemented",
     requires_domain="frequency",
     input_lane="freq_complex",
     role="calibration",
@@ -51,12 +52,11 @@ SPEC = AlgorithmManifest(
     },
 )
 
-PARAMS: list[ParamSpec] = []
+PARAMS: list[ParamSpec] = [ParamSpec("z0", "float", 50.0, min=1.0, max=500.0, unit="ohm", help="Reference impedance")]
 
-
-#: Shown in the GUI when the user tries to run this entry.
-HOW_TO_RUN = "Needs measured calibration standards. Use Preprocessing -> Calibration & De-embedding dialog to load them (solver: mwi_lab/preprocessing/calibration.py)."
 
 
 def apply(ds: MWIDataset, **params: Any) -> MWIDataset:
-    raise NotImplementedError(HOW_TO_RUN)
+    """IEEE P370 2x-Thru de-embedding; needs ds.calibration_info['measured_2x_thru']."""
+    from mwi_lab.preprocessing.calibration import apply_2x_thru_deembedding
+    return apply_2x_thru_deembedding(ds, get_network(ds, "measured_2x_thru"), float(params.get("z0", 50.0)))
