@@ -113,7 +113,7 @@ def run_csi(
         # Exact quadratic step length along v_dir
         Gsv = G_S @ v_dir
         Gdv = v_dir - chi[:, None] * (G_D @ v_dir)
-        num_a = float(np.real(np.sum(rho * np.conj(Gsv)))) / norm_f - float(np.real(np.sum(r * np.conj(Gdv)))) / norm_d
+        num_a = float(np.real(np.sum(rho * np.conj(Gsv)))) / norm_f + float(np.real(np.sum(r * np.conj(Gdv)))) / norm_d
         den_a = float(np.sum(np.abs(Gsv) ** 2)) / norm_f + float(np.sum(np.abs(Gdv) ** 2)) / norm_d + 1e-18
         alpha = num_a / den_a
 

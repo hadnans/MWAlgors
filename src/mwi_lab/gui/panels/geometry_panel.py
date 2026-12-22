@@ -194,7 +194,7 @@ class GeometryPanel(QWidget):
 
         self.txt_geom_checks = QPlainTextEdit()
         self.txt_geom_checks.setReadOnly(True)
-        self.txt_geom_checks.setMinimumHeight(170)
+        self.txt_geom_checks.setMinimumHeight(90)
         l_chk.addWidget(self.txt_geom_checks)
 
         card_plot, l_plot = make_card("Antenna Aperture & Imaging Domain View")
@@ -213,7 +213,8 @@ class GeometryPanel(QWidget):
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(card_plot)
         central.addWidget(c_chk)
-        central.setSizes([560, 200])
+        self.plot_geom.setMinimumHeight(260)
+        central.setSizes([520, 150])
         root.addWidget(central, 1)
 
     def properties_widget(self) -> QWidget | None:

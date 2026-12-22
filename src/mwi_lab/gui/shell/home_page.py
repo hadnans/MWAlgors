@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QLabel, QListWidget, QListWidgetItem, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget
 
 from mwi_lab.gui.shell.stepper import STEP_DEFS
 from mwi_lab.gui.widgets import make_card, make_page_header, make_primary_button, make_secondary_button
@@ -84,16 +84,34 @@ class HomePage(QWidget):
 
         # ---- Guide ----
         guide, gl = make_card("Guide: 7 steps")
+        guide_scroll = QScrollArea()
+        guide_scroll.setWidgetResizable(True)
+        guide_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        guide_inner = QWidget()
+        guide_lay = QVBoxLayout(guide_inner)
+        guide_lay.setContentsMargins(2, 2, 6, 2)
+        guide_lay.setSpacing(8)
         for _sid, title, page_id, desc in STEP_DEFS:
+            row_w = QWidget()
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(8)
+            txt_col = QVBoxLayout()
+            txt_col.setContentsMargins(0, 0, 0, 0)
+            txt_col.setSpacing(2)
             row_title = QLabel(f"<b>{title}</b>")
             row_desc = QLabel(desc)
             row_desc.setWordWrap(True)
             row_desc.setProperty("role", "muted")
+            txt_col.addWidget(row_title)
+            txt_col.addWidget(row_desc)
             btn = make_secondary_button("Show me", f"Go to {title}.", lambda _=False, p=page_id: on_show_step(p))
-            gl.addWidget(row_title)
-            gl.addWidget(row_desc)
-            gl.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
-        gl.addStretch(1)
+            row_l.addLayout(txt_col, 1)
+            row_l.addWidget(btn, 0, Qt.AlignmentFlag.AlignTop)
+            guide_lay.addWidget(row_w)
+        guide_lay.addStretch(1)
+        guide_scroll.setWidget(guide_inner)
+        gl.addWidget(guide_scroll, 1)
         grid.addWidget(guide, 1, 2)
 
         for col in range(3):

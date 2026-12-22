@@ -363,11 +363,13 @@ class DSPToolboxPanel(QWidget):
 
         c_freq, l_freq = make_card("Frequency Domain S(f) & Spectral Window")
         self.plot_freq = MarkerPlotWidget(title="Frequency Domain", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_freq.setMinimumHeight(180)
         self.plot_freq.region_action_requested.connect(self._on_region_action)
         l_freq.addWidget(self.plot_freq)
 
         c_time, l_time = make_card("Time Domain s(t) = IFFT{W(f) S(f)} / TDR")
         self.plot_time = MarkerPlotWidget(title="Time Domain", x_label="Time", x_unit="ns", y_label="Amplitude")
+        self.plot_time.setMinimumHeight(180)
         self.plot_time.region_action_requested.connect(self._on_region_action)
         l_time.addWidget(self.plot_time)
 

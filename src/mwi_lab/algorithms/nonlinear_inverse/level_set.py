@@ -101,7 +101,7 @@ def run_level_set(
 
         # Adjoint field: E_adj = (I - G_D^H diag(conj(chi)))^(-1) (G_S^H resid)
         I_mat = np.eye(op.n_cells, dtype=np.complex128)
-        adj_sys = I_mat - op.G_D.conj().T * np.conj(chi.ravel())[:, None]
+        adj_sys = I_mat - op.G_D.conj().T * np.conj(chi.ravel())[None, :]
         E_adj = np.linalg.solve(adj_sys, op.G_S.conj().T @ resid)
 
         # Normal velocity v_n = -Re((chi_in - chi_out) * sum_j E_j * conj(E_adj_j))

@@ -48,9 +48,26 @@ def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionR
     F = ds.n_freq
     k = int(np.clip(round(float(p["subsample_frac"]) * F), 1, F))
     omega = np.sort(np.random.default_rng(int(p["seed"])).choice(F, size=k, replace=False))
-    parts = [build_linear_system(ds, domain, freq_index=int(i), n_freqs=1) for i in omega]
-    A = np.vstack([a for a, _ in parts])
-    y = np.concatenate([d for _, d in parts])
+    if ds.is_multistatic:
+        parts = [build_linear_system(ds, domain, freq_index=int(i), n_freqs=1) for i in omega]
+        A = np.vstack([a for a, _ in parts])
+        y = np.concatenate([d for _, d in parts])
+    else:
+        if ds.frequencies is None or ds.antenna_positions is None:
+            raise ValueError("cs_freq_subsample_l1 requires frequencies and antenna_positions.")
+        ch_S = ds.get_channel_S()
+        assert ch_S is not None
+        vel = float(ds.propagation_velocity)
+        pts = domain.points
+        pos = ds.antenna_positions
+        R = np.linalg.norm(pos[:, None, :] - pts[None, :, :], axis=-1)  # [M, P]
+        blocks_a, blocks_y = [], []
+        for fi in omega:
+            k_w = 2.0 * np.pi * float(ds.frequencies[int(fi)]) / vel
+            blocks_a.append(np.exp(-1j * 2.0 * k_w * R))
+            blocks_y.append(ch_S[:, int(fi)].astype(np.complex128))
+        A = np.vstack(blocks_a)
+        y = np.concatenate(blocks_y)
     Ah = A.conj().T
     v = np.ones(A.shape[1], dtype=complex)
     for _ in range(15):

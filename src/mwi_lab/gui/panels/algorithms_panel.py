@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -121,13 +122,13 @@ class MetricCard(QFrame):
         self.setObjectName("metric_card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(0)
         self.lbl_title = QLabel(title)
         self.lbl_title.setProperty("role", "muted")
         self.lbl_value = QLabel("—")
         f = self.lbl_value.font()
-        f.setPointSizeF(f.pointSizeF() * 1.35)
+        f.setPointSizeF(f.pointSizeF() * 1.15)
         f.setBold(True)
         self.lbl_value.setFont(f)
         lay.addWidget(self.lbl_title)
@@ -243,7 +244,7 @@ class AlgorithmsPanel(QWidget):
         self.tree_algos.setHeaderLabels(["Algorithm", "Input", "Qwen #"])
         self.tree_algos.setRootIsDecorated(True)
         self.tree_algos.setUniformRowHeights(True)
-        self.tree_algos.setMinimumHeight(220)
+        self.tree_algos.setMinimumHeight(160)
         self.tree_algos.setAlternatingRowColors(True)
         self.tree_algos.header().setStretchLastSection(False)
         self.tree_algos.header().setSectionResizeMode(0, self.tree_algos.header().ResizeMode.Stretch)
@@ -252,15 +253,16 @@ class AlgorithmsPanel(QWidget):
         self.tree_algos.currentItemChanged.connect(self._on_tree_selected)
         l_br.addWidget(self.tree_algos, 1)
 
-        legend = QLabel(
-            " &nbsp; ".join(_badge(v[0], v[1]) for k, v in LANES.items() if k != "any")
-            + "&nbsp;&nbsp; status: "
-            + " ".join(f'<span style="color:{c}">●</span>&nbsp;{t}' for t, c in
+        legend_html = (
+            "<br>".join(_badge(v[0], v[1]) for k, v in LANES.items() if k != "any")
+            + "<br><br><b>Status:</b> "
+            + " &nbsp; ".join(f'<span style="color:{c}">●</span>&nbsp;{t}' for t, c in
                        [("runs", STATUS_COLORS["ok"]), ("warnings", STATUS_COLORS["warn"]),
                         ("blocked", STATUS_COLORS["blocked"]), ("needs data/model", STATUS_COLORS["unavailable"])])
         )
-        legend.setWordWrap(True)
-        legend.setTextFormat(Qt.TextFormat.RichText)
+        legend = QLabel("ⓘ Hover for input-lane & status color legend")
+        legend.setProperty("role", "muted")
+        legend.setToolTip(legend_html)
         l_br.addWidget(legend)
 
         f_sel = QFormLayout()
@@ -313,7 +315,10 @@ class AlgorithmsPanel(QWidget):
         self.btn_reset.clicked.connect(self._reset_params)
         lp.addWidget(self.btn_reset, 0, Qt.AlignmentFlag.AlignLeft)
         lp.addStretch(1)
-        self.inspector.addTab(tab_p, "Parameters")
+        tab_p_scroll = QScrollArea()
+        tab_p_scroll.setWidgetResizable(True)
+        tab_p_scroll.setWidget(tab_p)
+        self.inspector.addTab(tab_p_scroll, "Parameters")
         # Principle tab
         self.txt_edu = QPlainTextEdit()
         self.txt_edu.setReadOnly(True)
@@ -402,8 +407,11 @@ class AlgorithmsPanel(QWidget):
         self.plot_analysis = MarkerPlotWidget(title="Analysis")
         self.result_stack.addWidget(self.img_view)
         self.result_stack.addWidget(self.plot_analysis)
+        self.result_stack.setMinimumHeight(260)
         l_img.addWidget(self.result_stack, 1)
-        right.addWidget(c_img, 1)
+
+        right_vsplit = QSplitter(Qt.Orientation.Vertical)
+        right_vsplit.addWidget(c_img)
 
         c_met, l_met = make_card("Metrics")
         grid = QGridLayout()
@@ -422,7 +430,11 @@ class AlgorithmsPanel(QWidget):
         self.txt_metrics.setVisible(False)
         self.chk_raw_metrics.toggled.connect(self.txt_metrics.setVisible)
         l_met.addWidget(self.txt_metrics)
-        right.addWidget(c_met)
+        right_vsplit.addWidget(c_met)
+        right_vsplit.setStretchFactor(0, 4)
+        right_vsplit.setStretchFactor(1, 1)
+        right_vsplit.setSizes([520, 150])
+        right.addWidget(right_vsplit, 1)
 
         left_inner.setMinimumWidth(320)
         splitter.addWidget(left_inner)

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from mwi_lab.gui.widgets import (
     constrain_input,
     make_card,
+    make_scroll_column,
     make_page_header,
     make_primary_button,
     make_secondary_button,
@@ -152,7 +153,7 @@ class PipelinesPanel(QWidget):
         self.txt_pipeline_log.setReadOnly(True)
         l_log.addWidget(self.txt_pipeline_log, 1)
 
-        splitter.addWidget(left_w)
+        splitter.addWidget(make_scroll_column(left_w, min_width=380))
         splitter.addWidget(c_log)
         splitter.setSizes([480, 620])
         root.addWidget(splitter, 1)

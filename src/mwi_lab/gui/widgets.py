@@ -87,11 +87,11 @@ def constrain_input(widget: QWidget, min_w: int = 140, max_w: int = 220) -> QWid
 
 
 def make_card(title: str) -> tuple[QGroupBox, QVBoxLayout]:
-    """Create a clean card QGroupBox with an 8 px vertical layout."""
+    """Create a clean, compact card QGroupBox with a 6 px vertical layout."""
     box = QGroupBox(safe_text(title))
     lay = QVBoxLayout(box)
-    lay.setSpacing(8)
-    lay.setContentsMargins(12, 14, 12, 12)
+    lay.setSpacing(6)
+    lay.setContentsMargins(8, 10, 8, 8)
     return box, lay
 
 
@@ -155,18 +155,20 @@ def make_scroll_column(inner: QWidget, min_width: int = 360) -> QScrollArea:
 
 
 def make_page_header(title: str, subtitle: str) -> QWidget:
-    """Consistent 8-px spaced header block for each workspace page."""
+    """Compact single-row header block for each workspace page (preserves vertical space for plots)."""
     w = QWidget()
-    lay = QVBoxLayout(w)
-    lay.setContentsMargins(0, 0, 0, 6)
-    lay.setSpacing(2)
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 2)
+    lay.setSpacing(10)
     lbl_t = QLabel(title)
     lbl_t.setProperty("role", "section_header")
     lbl_s = QLabel(subtitle)
     lbl_s.setProperty("role", "muted")
-    lbl_s.setWordWrap(True)
-    lay.addWidget(lbl_t)
-    lay.addWidget(lbl_s)
+    lbl_s.setWordWrap(False)
+    lbl_s.setToolTip(subtitle)
+    lbl_s.setMinimumWidth(0)
+    lay.addWidget(lbl_t, 0, Qt.AlignmentFlag.AlignVCenter)
+    lay.addWidget(lbl_s, 1, Qt.AlignmentFlag.AlignVCenter)
     return w
 
 

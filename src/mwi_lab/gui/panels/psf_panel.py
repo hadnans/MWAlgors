@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -132,11 +133,17 @@ class PSFPanel(QWidget):
         self.plot_t = MarkerPlotWidget(title="t: pulse", x_label="Time", x_unit="s", y_label="Normalized", y_unit="")
         self.img = ImageMarkerWidget()
         self.plot_cut = MarkerPlotWidget(title="PSF cuts", x_label="Offset from peak", x_unit="m", y_label="Level", y_unit="dB")
+        for _w in (self.plot_f, self.plot_t, self.img, self.plot_cut):
+            _w.setMinimumHeight(190)
+            _w.setMinimumWidth(260)
         g.addWidget(self.plot_f, 0, 0)
         g.addWidget(self.plot_t, 0, 1)
         g.addWidget(self.img, 1, 0)
         g.addWidget(self.plot_cut, 1, 1)
-        split.addWidget(plots)
+        plots_scroll = QScrollArea()
+        plots_scroll.setWidgetResizable(True)
+        plots_scroll.setWidget(plots)
+        split.addWidget(plots_scroll)
 
         side = QWidget()
         ls = QVBoxLayout(side)

@@ -106,25 +106,28 @@ def run_mr_gni(
         # Adjoint-based Jacobian assembly: J[(j*M+i), n] = G_S_tot[i, n] * E_tot[n, j]
         # where G_S_tot = G_S @ (I - diag(chi) G_D)^(-1)
         I_mat = np.eye(n_cells, dtype=np.complex128)
-        sys_mat = I_mat - op.G_D * chi[None, :]
-        # Solve sys_mat^T X^T = G_S^T -> G_S_tot = G_S @ inv(sys_mat)
+        sys_mat = I_mat - chi[:, None] * op.G_D
+        # Solve sys_mat^T X^T = G_S^T -> G_S_tot = G_S @ inv(I - diag(chi) G_D)
         G_S_tot = np.linalg.solve(sys_mat.T, op.G_S.T).T
         M = op.n_sensors
         J = np.empty((M * M, n_cells), dtype=np.complex128)
         for j in range(M):
             J[j * M : (j + 1) * M, :] = G_S_tot * E_tot[:, j][None, :]
 
-        # Multiplicative regularization weights
+        # Multiplicative regularization weights (scale-invariant relative to J^H J)
         gx = Dx @ chi
         gy = Dy @ chi
-        delta_sq = max(f_data / (delta_area * 1e4), 1e-6)
-        b_w = 1.0 / (np.abs(gx) ** 2 + np.abs(gy) ** 2 + delta_sq)
+        g_sq = np.abs(gx) ** 2 + np.abs(gy) ** 2
+        g_scale = max(float(np.mean(g_sq)), 1e-8)
+        delta_sq = max(f_data * g_scale, 1e-6 * g_scale)
+        b_w = g_scale / (g_sq + delta_sq)
         L_reg = Dx.conj().T @ (b_w[:, None] * Dx) + Dy.conj().T @ (b_w[:, None] * Dy)
-        lam = max(f_data * delta_sq, 1e-4)
 
         JHJ = J.conj().T @ J
+        jhj_scale = max(float(np.trace(JHJ).real / max(1, n_cells)), 1e-12)
+        lam = max(f_data, 1e-3) * 0.05 * jhj_scale
         rhs = -(J.conj().T @ r_vec) - lam * (L_reg @ chi)
-        d_chi = np.linalg.solve(JHJ + lam * L_reg + 1e-6 * np.eye(n_cells), rhs)
+        d_chi = np.linalg.solve(JHJ + lam * L_reg + 1e-4 * jhj_scale * I_mat, rhs)
         chi = chi + 0.7 * d_chi
         chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
 

@@ -73,7 +73,7 @@ class PlotToolbar(QFrame):
         btn.setObjectName("PlotCornerBtn")
         btn.setText(glyph)
         btn.setToolTip(tip)
-        btn.setFixedSize(26, 22)
+        btn.setFixedSize(22, 20)
         btn.setCheckable(checkable)
         btn.setAutoRaise(False)
         btn.clicked.connect(lambda _checked=False, f=fn: f())
@@ -86,7 +86,7 @@ class PlotToolbar(QFrame):
         btn.setObjectName("PlotCornerBtn")
         btn.setText("⭳")
         btn.setToolTip("Export plot (PNG / SVG" + (" / CSV)" if with_csv else ")"))
-        btn.setFixedSize(26, 22)
+        btn.setFixedSize(22, 20)
         btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(btn)
         menu.addAction("Export PNG...", lambda: self.export_to("png"))
@@ -106,7 +106,13 @@ class PlotToolbar(QFrame):
         w = self.plot.width()
         if w < 120:
             return
-        self.move(max(0, w - _CORNER_RESERVED_PX - self.width() - 4), 6)
+        self.move(max(0, w - _CORNER_RESERVED_PX - self.width() - 4), 2)
+        try:
+            pi = getattr(self.plot, "plotItem", None)
+            if pi is not None and getattr(pi, "titleLabel", None) is not None:
+                pi.titleLabel.setAttr("justify", "left")
+        except Exception:
+            pass
         self.raise_()
 
     # ---- state sync ----

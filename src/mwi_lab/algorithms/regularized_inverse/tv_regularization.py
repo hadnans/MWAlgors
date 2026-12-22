@@ -98,12 +98,16 @@ def run_tv_regularization(
     eps = 1e-3
     hist: list[float] = []
 
+    eye_n = np.eye(n_cells, dtype=np.complex128)
     for _ in range(n_iter):
         gx = Dx @ chi
         gy = Dy @ chi
-        w = 1.0 / np.sqrt(np.abs(gx) ** 2 + np.abs(gy) ** 2 + eps ** 2)
+        g_mag = np.sqrt(np.abs(gx) ** 2 + np.abs(gy) ** 2)
+        g_ref = max(float(np.max(g_mag)), 1e-12)
+        eps_eff = max(eps * g_ref, 1e-12)
+        w = g_ref / np.sqrt(g_mag ** 2 + eps_eff ** 2)
         L_tv = Dx.conj().T @ (w[:, None] * Dx) + Dy.conj().T @ (w[:, None] * Dy)
-        chi = np.linalg.solve(AHA + lam * L_tv, ATd)
+        chi = np.linalg.solve(AHA + lam * L_tv + 1e-4 * scale * eye_n, ATd)
         hist.append(float(np.linalg.norm(A @ chi - d)))
 
     return finalize_chi_result(

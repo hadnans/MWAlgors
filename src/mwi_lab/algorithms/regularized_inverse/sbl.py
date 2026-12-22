@@ -19,7 +19,7 @@ SPEC = AlgorithmManifest(
     algorithm_id="sbl_bayesian_inversion", name="Sparse Bayesian Learning (SBL / Block-SBL)", original_number=None,
     category="Uncertainty Quantification", implementation_status="implemented",
     requires_domain="multistatic", input_lane="multistatic_K", role="regularized_inverse",
-    output_kind="uncertainty_map", regularizer="l1", regularization_param=None, psf_kind="none",
+    output_kind="uncertainty_map", regularizer="l1", regularization_param="noise_var_init", psf_kind="none",
     principle="Automatic Relevance Determination (ARD) Gaussian prior with EM hyperparameter updates",
     requires_complex_phase=True, requires_multistatic=True, requires_forward_model=True, compute_cost="medium",
     documentation={

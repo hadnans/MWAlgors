@@ -78,9 +78,12 @@ def run_rytov(
     E_inc_S = (-1j / 4.0) * hankel2(0, op.k_b * dist_s)
     E_tot_S = E_inc_S + F_scat
     # Rytov data transformation: phi_scat * E_inc_S = log(E_tot_S / E_inc_S) * E_inc_S
+    # On the diagonal (rx == tx), dist_s -> 0 makes H_0^(2) singular, so fall back to linear Born there.
     ratio = E_tot_S / np.where(np.abs(E_inc_S) > 1e-12, E_inc_S, 1e-12)
     phi_scat = np.log(np.maximum(np.abs(ratio), 1e-12)) + 1j * np.angle(ratio)
     F_rytov = phi_scat * E_inc_S
+    diag_mask = np.eye(F_rytov.shape[0], F_rytov.shape[1], dtype=bool)
+    F_rytov = np.where(diag_mask, F_scat, F_rytov)
     d_rytov = F_rytov.T.ravel()
 
     A = op.born_linear_matrix()

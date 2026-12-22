@@ -174,10 +174,12 @@ class SParamCurvesPanel(QWidget):
 
         c_s11, l_s11 = make_card("S11 / S22 Reflection Curves")
         self.plot_s11 = MarkerPlotWidget(title="S11 Reflection", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_s11.setMinimumHeight(180)
         l_s11.addWidget(self.plot_s11)
 
         c_s21, l_s21 = make_card("S21 / S12 Transmission Curves")
         self.plot_s21 = MarkerPlotWidget(title="S21 Transmission", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_s21.setMinimumHeight(180)
         l_s21.addWidget(self.plot_s21)
 
         self.plot_s21.link_x_to(self.plot_s11, link_viewbox=True)

@@ -80,8 +80,8 @@ def _qss_inputs(c: dict[str, str], r: int, pad: int) -> str:
         color: {c['text']};
         border: 1px solid {c['border']};
         border-radius: {r}px;
-        padding: {pad}px 8px;
-        min-height: 24px;
+        padding: {max(2, pad - 1)}px 6px;
+        min-height: 20px;
     }}
     QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
         border-color: {c['border_hover']};
