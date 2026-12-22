@@ -9,8 +9,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QMessageBox
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
 
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.dialogs import MultiFilePairDialog
@@ -22,6 +39,126 @@ from mwi_lab.synthetic.forward_2d import simulate_2d_dielectric_phantom, simulat
 from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
 
 from mwi_lab.gui.controllers._common import os_headless, _log
+
+
+class AntennaCoordinatesDialog(QDialog):
+    """Interactive dialog to define or edit (X, Y, Z) antenna coordinates when no CSV is provided."""
+
+    def __init__(self, n_antennas: int, parent: Any = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Enter Antenna Coordinates ({n_antennas} antennas)")
+        self.resize(560, 440)
+        self._n_ant = max(1, int(n_antennas))
+
+        lay = QVBoxLayout(self)
+        lbl = QLabel(
+            f"Detected {self._n_ant} antenna index(es) (T1/R1 … T{self._n_ant}/R{self._n_ant}).\n"
+            "Generate a preset ring/line around your phantom or edit X, Y, Z (in meters) directly."
+        )
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("Preset:"))
+        self.cb_preset = QComboBox()
+        self.cb_preset.addItems(["Circular Ring (XY)", "Linear Array (X)"])
+        preset_row.addWidget(self.cb_preset)
+        preset_row.addWidget(QLabel("Radius / Span (mm):"))
+        self.sp_radius = QDoubleSpinBox()
+        self.sp_radius.setRange(5.0, 2000.0)
+        self.sp_radius.setDecimals(1)
+        self.sp_radius.setValue(80.0)
+        preset_row.addWidget(self.sp_radius)
+        preset_row.addWidget(QLabel("Z (mm):"))
+        self.sp_z = QDoubleSpinBox()
+        self.sp_z.setRange(-1000.0, 1000.0)
+        self.sp_z.setDecimals(1)
+        self.sp_z.setValue(0.0)
+        preset_row.addWidget(self.sp_z)
+        btn_gen = QPushButton("Fill Preset")
+        btn_gen.clicked.connect(self._fill_preset)
+        preset_row.addWidget(btn_gen)
+        lay.addLayout(preset_row)
+
+        self.tbl = QTableWidget(self._n_ant, 4)
+        self.tbl.setHorizontalHeaderLabels(["Antenna", "X (m)", "Y (m)", "Z (m)"])
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for c in (1, 2, 3):
+            self.tbl.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch)
+        lay.addWidget(self.tbl, 1)
+
+        csv_row = QHBoxLayout()
+        btn_imp = QPushButton("Import CSV...")
+        btn_imp.clicked.connect(self._on_import_csv)
+        btn_exp = QPushButton("Save CSV...")
+        btn_exp.clicked.connect(self._on_export_csv)
+        csv_row.addWidget(btn_imp)
+        csv_row.addWidget(btn_exp)
+        csv_row.addStretch(1)
+        lay.addLayout(csv_row)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Apply Coordinates")
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("Skip Coordinates")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+        self._fill_preset()
+
+    def _set_positions(self, pos: np.ndarray) -> None:
+        arr = np.asarray(pos, dtype=np.float64)
+        self.tbl.setRowCount(arr.shape[0])
+        for i in range(arr.shape[0]):
+            it_lbl = QTableWidgetItem(f"Ant {i + 1} (T{i + 1}/R{i + 1})")
+            it_lbl.setFlags(it_lbl.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.tbl.setItem(i, 0, it_lbl)
+            for j in range(3):
+                val = float(arr[i, j]) if j < arr.shape[1] else 0.0
+                self.tbl.setItem(i, j + 1, QTableWidgetItem(f"{val:.6f}"))
+
+    def _fill_preset(self) -> None:
+        r_m = self.sp_radius.value() * 1e-3
+        z_m = self.sp_z.value() * 1e-3
+        if self.cb_preset.currentIndex() == 0:
+            ang = np.linspace(0.0, 2.0 * np.pi, self._n_ant, endpoint=False)
+            pos = np.column_stack([r_m * np.cos(ang), r_m * np.sin(ang), np.full(self._n_ant, z_m)])
+        else:
+            xs = np.linspace(-r_m, r_m, self._n_ant) if self._n_ant > 1 else np.array([0.0])
+            pos = np.column_stack([xs, np.zeros(self._n_ant), np.full(self._n_ant, z_m)])
+        self._set_positions(pos)
+
+    def _on_import_csv(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import Antenna Coordinates", "", "Coords (*.csv *.json *.npy)")
+        if not path:
+            return
+        try:
+            from mwi_lab.io.loader import load_coordinates
+            pos = load_coordinates(path)
+            self._set_positions(pos)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Import Failed", str(exc))
+
+    def _on_export_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Save Antenna Coordinates CSV", "antenna_coords.csv", "CSV (*.csv)")
+        if not path:
+            return
+        pos = self.coordinates()
+        np.savetxt(path, pos, delimiter=",", header="x,y,z", comments="")
+
+    def coordinates(self) -> np.ndarray:
+        rows: list[list[float]] = []
+        for i in range(self.tbl.rowCount()):
+            vals = []
+            for j in range(3):
+                it = self.tbl.item(i, j + 1)
+                try:
+                    vals.append(float(it.text().strip()) if it is not None else 0.0)
+                except ValueError:
+                    vals.append(0.0)
+            rows.append(vals)
+        return np.asarray(rows, dtype=np.float64)
 
 
 class DataController:
@@ -332,17 +469,29 @@ class DataController:
                     return
                 overrides = dlg.pair_overrides()
 
-        if coord_path is None:
-            coord, _ = QFileDialog.getOpenFileName(
-                self, "Optional Antenna Coordinates (Cancel to Skip)", "", "Coords (*.csv *.json *.npy)"
-            )
-            coord_path = coord or None
+        antenna_positions_arr = None
+        if coord_path is None and not os_headless():
+            idx_vals: list[int] = []
+            for p in touch_paths:
+                bn = Path(p).name
+                if overrides and (p in overrides or bn in overrides):
+                    tx, rx = overrides.get(p, overrides.get(bn, (0, 0)))
+                    idx_vals.extend([int(tx) + 1, int(rx) + 1])
+                else:
+                    tx, rx, _ = suggest_pair_from_filename(bn)
+                    if tx is not None and rx is not None:
+                        idx_vals.extend([int(tx), int(rx)])
+            n_est = max(idx_vals) if idx_vals else len(touch_paths)
+            dlg_c = AntennaCoordinatesDialog(n_est, self)
+            if dlg_c.exec() == QDialog.DialogCode.Accepted:
+                antenna_positions_arr = dlg_c.coordinates()
 
         def _task() -> Any:
             return assemble_multi_s2p(
                 touch_paths,
                 pair_overrides=overrides,
                 coord_path=coord_path,
+                antenna_positions=antenna_positions_arr,
                 allow_frequency_interpolation=True,
                 name=f"multi_select_{len(touch_paths)}_files",
             )
@@ -373,12 +522,43 @@ class DataController:
         folder = QFileDialog.getExistingDirectory(self, "Select Multi-S2P Folder")
         if not folder:
             return
-        coord, _ = QFileDialog.getOpenFileName(
-            self, "Optional Antenna Coordinates (Cancel to Skip)", "", "Coords (*.csv *.json *.npy)"
-        )
+        folder_files = sorted(str(p) for p in Path(folder).rglob("*") if p.is_file() and is_touchstone_path(p))
+        overrides = None
+        if folder_files and not os_headless():
+            needs_map = any(
+                tx is None or rx is None
+                for fp in folder_files
+                for tx, rx, _ in [suggest_pair_from_filename(Path(fp).name)]
+            )
+            if needs_map:
+                dlg_m = MultiFilePairDialog(folder_files, self)
+                if dlg_m.exec() != QDialog.DialogCode.Accepted:
+                    return
+                overrides = dlg_m.pair_overrides()
+        antenna_positions_arr = None
+        if folder_files and not os_headless():
+            idx_vals: list[int] = []
+            for fp in folder_files:
+                bn = Path(fp).name
+                if overrides and (fp in overrides or bn in overrides):
+                    tx, rx = overrides.get(fp, overrides.get(bn, (0, 0)))
+                    idx_vals.extend([int(tx) + 1, int(rx) + 1])
+                else:
+                    tx, rx, _ = suggest_pair_from_filename(bn)
+                    if tx is not None and rx is not None:
+                        idx_vals.extend([int(tx), int(rx)])
+            n_est = max(idx_vals) if idx_vals else len(folder_files)
+            dlg_c = AntennaCoordinatesDialog(n_est, self)
+            if dlg_c.exec() == QDialog.DialogCode.Accepted:
+                antenna_positions_arr = dlg_c.coordinates()
 
         def _task() -> Any:
-            return assemble_multi_s2p(folder, coord_path=coord or None, allow_frequency_interpolation=True)
+            return assemble_multi_s2p(
+                folder,
+                pair_overrides=overrides,
+                antenna_positions=antenna_positions_arr,
+                allow_frequency_interpolation=True,
+            )
 
         def _done(res: Any) -> None:
             ds, rep = res

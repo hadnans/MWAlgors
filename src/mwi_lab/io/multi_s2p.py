@@ -25,6 +25,7 @@ from mwi_lab.io.loader import _load_skrf_network_any_sxp, is_touchstone_path, lo
 
 
 PAIR_PATTERNS = [
+    re.compile(r"(?:^|[_\-\s])t(?:x)?[_\-]?(\d+)[_\-\s]*r(?:x)?[_\-]?(\d+)(?:$|[_\-\s])", re.IGNORECASE),
     re.compile(r"tx[_\-]?(\d+)[_\-]+rx[_\-]?(\d+)", re.IGNORECASE),
     re.compile(r"p(\d+)[_\-]+p(\d+)", re.IGNORECASE),
     re.compile(r"ant(\d+)[_\-]+ant(\d+)", re.IGNORECASE),
