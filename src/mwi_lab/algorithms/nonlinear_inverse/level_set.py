@@ -61,9 +61,10 @@ SPEC = AlgorithmManifest(
 PARAMS = [
     ParamSpec("chi_in", "complex", (0.8-0.1j), help="Contrast inside the shape (complex, e.g. 0.8-0.1j)."),
     ParamSpec("chi_out", "complex", 0j, help="Contrast outside the shape (complex)."),
-    ParamSpec("n_iter", "int", 20, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
+    ParamSpec("n_iter", "int", 20, min=1, max=500, step=1, help="Iterations per frequency stage."),
     ParamSpec("step_size", "float", 0.4, min=0.001, max=5.0, step=0.01, help="Level-set evolution step size (larger = faster but less stable)."),
-    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used when n_freqs_hop=1 (negative counts from the end: -1 = last)."),
+    ParamSpec("n_freqs_hop", "int", 1, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
 ]
 
 
@@ -75,45 +76,48 @@ def run_level_set(
     n_iter: int = 20,
     step_size: float = 0.4,
     freq_index: int = -1,
+    n_freqs_hop: int = 1,
 ) -> ReconstructionResult:
-    """Algorithm #9: Level Set Shape Reconstruction for piecewise-homogeneous contrast."""
-    fi = freq_index if freq_index >= 0 else ds.n_freq // 2
-    op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+    """Algorithm #9: Level Set Shape Reconstruction with optional frequency hopping."""
+    from mwi_lab.algorithms._core.operators import select_frequency_indices
+    fi_single = freq_index if freq_index >= 0 else ds.n_freq // 2
+    hop_indices = select_frequency_indices(ds, freq_index=fi_single, n_freqs=int(n_freqs_hop))
     ny, nx = domain.grid_shape[:2]
-
-    # Initialize level-set SDF phi from qualitative adjoint peak
-    A0 = op.born_linear_matrix()
-    chi_init = np.abs(A0.conj().T @ F_mat.T.ravel()).reshape(ny, nx)
-    thr = 0.5 * float(np.max(chi_init))
-    mask0 = chi_init >= thr
-    if not np.any(mask0):
-        mask0[ny // 2, nx // 2] = True
-    phi = distance_transform_edt(mask0) - distance_transform_edt(~mask0)
-    phi = phi * domain.dx
+    phi: np.ndarray | None = None
     hist: list[float] = []
 
-    for it in range(max(1, n_iter)):
-        H = (phi >= 0.0).astype(np.float64)
-        chi = chi_in * H + chi_out * (1.0 - H)
-        E_tot, F_sim = op.forward_exact(chi.ravel())
-        resid = F_sim - F_mat  # [M_rx, M_tx]
-        hist.append(float(np.linalg.norm(resid)))
+    for stage_idx, fi in enumerate(hop_indices):
+        op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        if stage_idx == 0 or phi is None:
+            A0 = op.born_linear_matrix()
+            chi_init = np.abs(A0.conj().T @ F_mat.T.ravel()).reshape(ny, nx)
+            thr = 0.5 * float(np.max(chi_init))
+            mask0 = chi_init >= thr
+            if not np.any(mask0):
+                mask0[ny // 2, nx // 2] = True
+            phi = (distance_transform_edt(mask0) - distance_transform_edt(~mask0)) * domain.dx
 
-        # Adjoint field: E_adj = (I - G_D^H diag(conj(chi)))^(-1) (G_S^H resid)
         I_mat = np.eye(op.n_cells, dtype=np.complex128)
-        adj_sys = I_mat - op.G_D.conj().T * np.conj(chi.ravel())[None, :]
-        E_adj = np.linalg.solve(adj_sys, op.G_S.conj().T @ resid)
+        for it in range(max(1, n_iter)):
+            H = (phi >= 0.0).astype(np.float64)
+            chi = chi_in * H + chi_out * (1.0 - H)
+            E_tot, F_sim = op.forward_exact(chi.ravel())
+            resid = F_sim - F_mat
+            hist.append(float(np.linalg.norm(resid)))
 
-        # Normal velocity v_n = -Re((chi_in - chi_out) * sum_j E_j * conj(E_adj_j))
-        vn = -np.real((chi_in - chi_out) * np.sum(E_tot * np.conj(E_adj), axis=1)).reshape(ny, nx)
-        vn_norm = vn / (float(np.max(np.abs(vn))) + 1e-18)
-        phi = phi + step_size * domain.dx * vn_norm
+            adj_sys = I_mat - op.G_D.conj().T * np.conj(chi.ravel())[None, :]
+            E_adj = np.linalg.solve(adj_sys, op.G_S.conj().T @ resid)
 
-        if (it + 1) % 5 == 0:
-            inside = phi >= 0.0
-            if np.any(inside) and np.any(~inside):
-                phi = (distance_transform_edt(inside) - distance_transform_edt(~inside)) * domain.dx
+            vn = -np.real((chi_in - chi_out) * np.sum(E_tot * np.conj(E_adj), axis=1)).reshape(ny, nx)
+            vn_norm = vn / (float(np.max(np.abs(vn))) + 1e-18)
+            phi = phi + step_size * domain.dx * vn_norm
 
+            if (it + 1) % 5 == 0:
+                inside = phi >= 0.0
+                if np.any(inside) and np.any(~inside):
+                    phi = (distance_transform_edt(inside) - distance_transform_edt(~inside)) * domain.dx
+
+    assert phi is not None
     H = (phi >= 0.0).astype(np.float64)
     chi_final = (chi_in * H + chi_out * (1.0 - H)).ravel()
     return finalize_chi_result(
@@ -122,7 +126,7 @@ def run_level_set(
         chi_final,
         ds,
         domain,
-        {"chi_in": str(chi_in), "chi_out": str(chi_out), "n_iter": n_iter},
+        {"chi_in": str(chi_in), "chi_out": str(chi_out), "n_iter": n_iter, "n_freqs_hop": len(hop_indices)},
         history=hist,
         metadata={"phi": phi},
     )

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -83,7 +84,7 @@ WORKFLOW_FILTERS: list[tuple[str, tuple[str, ...]]] = [
     ("Features & ML", ("feature_extraction", "learned")),
 ]
 
-STATUS_COLORS = {"ok": "#22C55E", "warn": "#F59E0B", "blocked": "#475569", "unknown": "#94A3B8", "unavailable": "#EF4444"}
+STATUS_COLORS = {"ok": "#22C55E", "auto": "#0EA5E9", "warn": "#F59E0B", "blocked": "#475569", "unknown": "#94A3B8", "unavailable": "#EF4444"}
 
 PSF_TEXT = {
     "linear": "True linear PSF: the image of a point target. Its axial width follows the bandwidth (t) and its "
@@ -164,12 +165,15 @@ class AlgorithmsPanel(QWidget):
         on_run_algorithm: Callable[[], None],
         on_scale_changed: Callable[[], None],
         on_cancel_algorithm: Callable[[], None] | None = None,
+        on_auto_prepare_time: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.dataset_buttons: list[QPushButton] = []
         self._on_algo_changed = on_algo_changed
         self._on_scale_changed = on_scale_changed
+        self._on_run_algorithm = on_run_algorithm
+        self._on_auto_prepare_time = on_auto_prepare_time
         self._registry: dict[str, RegisteredAlgorithm] = {}
         self._param_widgets: dict[str, QWidget] = {}
         self._param_types: dict[str, str] = {}
@@ -238,6 +242,19 @@ class AlgorithmsPanel(QWidget):
         filter_row2.addWidget(self.cb_category, 1)
         filter_row2.addWidget(self.chk_runnable)
         l_br.addLayout(filter_row2)
+        prep_row = QHBoxLayout()
+        self.lbl_runnable_count = QLabel("Runnable: —")
+        self.lbl_runnable_count.setProperty("role", "muted")
+        self.btn_auto_ifft = QPushButton("Auto-Prepare s(t) (IFFT)")
+        self.btn_auto_ifft.setToolTip("Compute time-domain s(t) from S(f)/Δf so all time-domain algorithms become immediately ready.")
+        if on_auto_prepare_time is not None:
+            self.btn_auto_ifft.clicked.connect(on_auto_prepare_time)
+        else:
+            self.btn_auto_ifft.setVisible(False)
+        self.dataset_buttons.append(self.btn_auto_ifft)
+        prep_row.addWidget(self.lbl_runnable_count, 1)
+        prep_row.addWidget(self.btn_auto_ifft)
+        l_br.addLayout(prep_row)
 
         self.tree_algos = QTreeWidget()
         self.tree_algos.setColumnCount(3)
@@ -251,6 +268,7 @@ class AlgorithmsPanel(QWidget):
         self.tree_algos.header().setSectionResizeMode(1, self.tree_algos.header().ResizeMode.ResizeToContents)
         self.tree_algos.header().setSectionResizeMode(2, self.tree_algos.header().ResizeMode.ResizeToContents)
         self.tree_algos.currentItemChanged.connect(self._on_tree_selected)
+        self.tree_algos.itemDoubleClicked.connect(lambda item, _col: self._on_run_algorithm() if item and item.data(0, Qt.ItemDataRole.UserRole) else None)
         l_br.addWidget(self.tree_algos, 1)
 
         legend_html = (
@@ -402,6 +420,33 @@ class AlgorithmsPanel(QWidget):
         top_img.addWidget(self.lbl_result_title)
         l_img.addLayout(top_img)
 
+        # 3D Volume Slice Controls (auto-shown when result is 3D [ny, nx, nz])
+        self.slice_bar = QWidget()
+        sb_lay = QHBoxLayout(self.slice_bar)
+        sb_lay.setContentsMargins(0, 0, 0, 0)
+        sb_lay.setSpacing(6)
+        sb_lay.addWidget(QLabel("Slice:"))
+        self.cb_slice_axis = QComboBox()
+        self.cb_slice_axis.addItems(["Z (XY slice)", "Y (XZ slice)", "X (YZ slice)"])
+        constrain_input(self.cb_slice_axis, 110, 140)
+        self.cb_slice_axis.currentIndexChanged.connect(self._on_slice_axis_changed)
+        sb_lay.addWidget(self.cb_slice_axis)
+        self.sl_slice = QSlider(Qt.Orientation.Horizontal)
+        self.sl_slice.setMinimum(0)
+        self.sl_slice.setMaximum(0)
+        self.sl_slice.valueChanged.connect(lambda *_: self.redraw_image(self._last_result, self._last_gt))
+        sb_lay.addWidget(self.sl_slice, 1)
+        self.lbl_slice_pos = QLabel("—")
+        self.lbl_slice_pos.setProperty("role", "muted")
+        self.lbl_slice_pos.setMinimumWidth(115)
+        sb_lay.addWidget(self.lbl_slice_pos)
+        self.btn_open_3d = QPushButton("3D View (Plotly)")
+        self.btn_open_3d.setToolTip("Open interactive 3D volume with XY/XZ/YZ slices & spherical ROI in browser.")
+        self.btn_open_3d.clicked.connect(self._on_open_3d_view)
+        sb_lay.addWidget(self.btn_open_3d)
+        self.slice_bar.setVisible(False)
+        l_img.addWidget(self.slice_bar)
+
         self.result_stack = QStackedWidget()
         self.img_view = ImageMarkerWidget()
         self.plot_analysis = MarkerPlotWidget(title="Analysis")
@@ -494,7 +539,7 @@ class AlgorithmsPanel(QWidget):
             status, tip = self._compat.get(aid, ("unknown", "Load a dataset to evaluate compatibility."))
             if entry.kind == "unavailable":
                 status, tip = "unavailable", entry.manifest.implementation_status
-            if runnable_only and status not in ("ok", "warn"):
+            if runnable_only and status not in ("ok", "auto", "warn"):
                 continue
             if m.role not in groups:
                 g = QTreeWidgetItem([role_label(m.role), "", ""])
@@ -526,13 +571,25 @@ class AlgorithmsPanel(QWidget):
 
     def update_compatibility(self, dataset: MWIDataset | None, context: dict[str, Any]) -> None:
         self._compat.clear()
+        runnable_n = 0
+        total_n = len(self._registry)
         if dataset is not None:
+            can_auto_ifft = dataset.time_signals is None and dataset.S is not None and dataset.frequencies is not None
             for aid, entry in self._registry.items():
                 comp = check_algorithm_compatibility(entry.manifest, dataset, context=context)
                 if comp.can_run:
+                    runnable_n += 1
                     self._compat[aid] = ("warn", "; ".join(comp.warnings)) if comp.warnings else ("ok", "Compatible")
+                elif can_auto_ifft and len(comp.reasons) == 1 and "time_signals" in comp.reasons[0]:
+                    runnable_n += 1
+                    self._compat[aid] = ("auto", "Ready (will auto-compute s(t) from S(f)/Δf on Run)")
                 else:
                     self._compat[aid] = ("blocked", f"{comp.status}: " + "; ".join(comp.reasons))
+        if hasattr(self, "lbl_runnable_count"):
+            self.lbl_runnable_count.setText(f"Runnable: {runnable_n} / {total_n}" if dataset is not None else "Runnable: load a dataset")
+        if hasattr(self, "btn_auto_ifft") and self._on_auto_prepare_time is not None:
+            needs_ifft = dataset is not None and dataset.time_signals is None and dataset.S is not None and dataset.frequencies is not None
+            self.btn_auto_ifft.setVisible(needs_ifft)
         self._filter_list()
 
     def _on_tree_selected(self, current: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None) -> None:
@@ -826,15 +883,84 @@ class AlgorithmsPanel(QWidget):
         if isinstance(result.target_localization, dict) and "x" in result.target_localization and "y" in result.target_localization:
             pk_xy = (float(result.target_localization["x"]), float(result.target_localization["y"]))
 
-        if "dB" in self.cb_scale.currentText() and result.normalized_image is not None:
+        img_data = result.normalized_image
+        if img_data is None:
+            return
+
+        is_3d = img_data.ndim == 3 and img_data.shape[2] > 1 and result.grid_z is not None
+        self.slice_bar.setVisible(is_3d)
+        if is_3d:
+            ny, nx, nz = img_data.shape
+            axis_idx = self.cb_slice_axis.currentIndex()  # 0=Z(XY), 1=Y(XZ), 2=X(YZ)
+            max_i = (nz - 1) if axis_idx == 0 else ((ny - 1) if axis_idx == 1 else (nx - 1))
+            if self.sl_slice.maximum() != max_i:
+                self.sl_slice.blockSignals(True)
+                self.sl_slice.setMaximum(max_i)
+                self.sl_slice.setValue(max_i // 2)
+                self.sl_slice.blockSignals(False)
+            idx = int(np.clip(self.sl_slice.value(), 0, max_i))
+            if axis_idx == 0:
+                slice_2d = img_data[:, :, idx]
+                gx, gy = result.grid_x, result.grid_y
+                pos_mm = float(result.grid_z[idx]) * 1e3
+                self.lbl_slice_pos.setText(f"z={pos_mm:+.1f} mm [{idx+1}/{nz}]")
+                gt_show = self._last_gt
+            elif axis_idx == 1:
+                slice_2d = img_data[idx, :, :].T
+                gx, gy = result.grid_x, result.grid_z
+                pos_mm = float(result.grid_y[idx]) * 1e3
+                self.lbl_slice_pos.setText(f"y={pos_mm:+.1f} mm [{idx+1}/{ny}]")
+                gt_show, pk_xy = [], None
+            else:
+                slice_2d = img_data[:, idx, :].T
+                gx, gy = result.grid_y, result.grid_z
+                pos_mm = float(result.grid_x[idx]) * 1e3
+                self.lbl_slice_pos.setText(f"x={pos_mm:+.1f} mm [{idx+1}/{nx}]")
+                gt_show, pk_xy = [], None
+        else:
+            slice_2d = img_data[:, :, 0] if img_data.ndim == 3 else img_data
+            gx, gy = result.grid_x, result.grid_y
+            gt_show = self._last_gt
+
+        if "dB" in self.cb_scale.currentText():
             eps = 10.0 ** (floor / 10.0)
-            arr = np.clip(10.0 * np.log10(np.maximum(result.normalized_image, eps)), floor, 0.0)
+            arr = np.clip(10.0 * np.log10(np.maximum(slice_2d, eps)), floor, 0.0)
             self.img_view.set_image(
-                arr, result.grid_x, result.grid_y, levels=(floor, 0.0), cmap_name=cmap,
-                ground_truth_xy=self._last_gt, detected_peak_xy=pk_xy,
+                arr, gx, gy, levels=(floor, 0.0), cmap_name=cmap,
+                ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
             )
-        elif result.normalized_image is not None:
+        else:
             self.img_view.set_image(
-                result.normalized_image, result.grid_x, result.grid_y, levels=(0.0, 1.0), cmap_name=cmap,
-                ground_truth_xy=self._last_gt, detected_peak_xy=pk_xy,
+                slice_2d, gx, gy, levels=(0.0, 1.0), cmap_name=cmap,
+                ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
             )
+
+    def _on_slice_axis_changed(self) -> None:
+        if self._last_result is None or self._last_result.normalized_image is None:
+            return
+        if self._last_result.normalized_image.ndim == 3:
+            ny, nx, nz = self._last_result.normalized_image.shape
+            axis_idx = self.cb_slice_axis.currentIndex()
+            max_i = (nz - 1) if axis_idx == 0 else ((ny - 1) if axis_idx == 1 else (nx - 1))
+            self.sl_slice.blockSignals(True)
+            self.sl_slice.setMaximum(max_i)
+            self.sl_slice.setValue(max_i // 2)
+            self.sl_slice.blockSignals(False)
+        self.redraw_image(self._last_result, self._last_gt)
+
+    def _on_open_3d_view(self) -> None:
+        res = self._last_result
+        if res is None or res.normalized_image is None or res.normalized_image.ndim != 3 or res.grid_z is None:
+            return
+        from mwi_lab.gui.volume_viewer import open_volume_3d_html
+        r_m = res.metadata.get("phantom_radius_m") if isinstance(res.metadata, dict) else None
+        open_volume_3d_html(
+            res.normalized_image,
+            res.grid_x,
+            res.grid_y,
+            res.grid_z,
+            title=f"3D Volume — {res.algorithm_name}",
+            db_floor=max(self.sp_db_floor.value(), -30.0),
+            sphere_radius_m=float(r_m) if r_m is not None else None,
+            colormap=self.cb_cmap.currentText().capitalize(),
+        )

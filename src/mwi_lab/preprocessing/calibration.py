@@ -48,7 +48,12 @@ def apply_solt_calibration(
     ideal_load: Optional[rf.Network] = None,
     ideal_thru: Optional[rf.Network] = None,
 ) -> MWIDataset:
-    """Algorithm #20: SOLT Calibration using measured S/O/L/(T) standards via scikit-rf."""
+    """Algorithm #20: SOLT Calibration (2-port via scikit-rf, or 1-port SOL for monostatic 1x1 datasets)."""
+    if dut.S is not None and dut.S.shape[:2] == (1, 1):
+        return apply_sol_1port_calibration(
+            dut, measured_short, measured_open, measured_load,
+            ideal_short=ideal_short, ideal_open=ideal_open, ideal_load=ideal_load,
+        )
     dut_ntwk = _dataset_to_2port_network(dut)
     freq = dut_ntwk.frequency
     if ideal_short is None:
@@ -153,4 +158,53 @@ def apply_reference_plane_extension(ds: MWIDataset, electrical_delay_s: float) -
     out.S = out.S * np.exp(+1j * 2.0 * np.pi * out.frequencies[None, None, :] * electrical_delay_s)
     out.provenance = "derived"
     out.processing_history.append(f"reference_plane_extension({electrical_delay_s*1e12:.2f} ps)")
+    return out
+
+
+def _extract_s11(ntwk: rf.Network) -> np.ndarray:
+    s = np.asarray(ntwk.s, dtype=np.complex128)
+    if s.ndim == 3:
+        return s[:, 0, 0]
+    return s.reshape(-1)
+
+
+def apply_sol_1port_calibration(
+    dut: MWIDataset,
+    measured_short: rf.Network,
+    measured_open: rf.Network,
+    measured_load: rf.Network,
+    ideal_short: Optional[rf.Network] = None,
+    ideal_open: Optional[rf.Network] = None,
+    ideal_load: Optional[rf.Network] = None,
+) -> MWIDataset:
+    """Exact 3-term 1-port SOL calibration: S_m = e00 + (e10e01 * G) / (1 - e11 * G)."""
+    if dut.S is None or dut.frequencies is None:
+        raise ValueError("Dataset requires S and frequencies.")
+    s_m = np.asarray(dut.S[0, 0, :], dtype=np.complex128)
+    m_s = _extract_s11(measured_short)
+    m_o = _extract_s11(measured_open)
+    m_l = _extract_s11(measured_load)
+    g_s = _extract_s11(ideal_short) if ideal_short is not None else np.full_like(m_s, -1.0 + 0j)
+    g_o = _extract_s11(ideal_open) if ideal_open is not None else np.full_like(m_o, 1.0 + 0j)
+    g_l = _extract_s11(ideal_load) if ideal_load is not None else np.zeros_like(m_l)
+
+    # Solve linear 3x3 system per frequency: e00 + m_i * g_i * e11 - g_i * delta = m_i
+    # where delta = e00 * e11 - e10e01, so G = (S_m - e00) / (S_m * e11 - delta)
+    g_cal = np.empty_like(s_m)
+    for fi in range(s_m.size):
+        A = np.array([
+            [1.0, m_s[fi] * g_s[fi], -g_s[fi]],
+            [1.0, m_o[fi] * g_o[fi], -g_o[fi]],
+            [1.0, m_l[fi] * g_l[fi], -g_l[fi]],
+        ], dtype=np.complex128)
+        b = np.array([m_s[fi], m_o[fi], m_l[fi]], dtype=np.complex128)
+        e00, e11, delta = np.linalg.solve(A, b)
+        denom = s_m[fi] * e11 - delta
+        g_cal[fi] = (s_m[fi] - e00) / (denom if abs(denom) > 1e-18 else 1e-18)
+
+    out = dut.copy()
+    out.S = g_cal[None, None, :].copy()
+    out.calibration_status = "SOL_1port_calibrated"
+    out.provenance = "derived"
+    out.processing_history.append("SOL_1port_calibrated")
     return out

@@ -7,7 +7,7 @@ VNA / system calibration and de-embedding that make S(f) match the forward model
 | File | Qwen # | Algorithm | Input lane | Role | Regularizer | Kind | PSF | Status | Main knobs |
 |---|---|---|---|---|---|---|---|---|---|
 | [`afr.py`](afr.py) | 24 | Automatic Fixture Removal (AFR) | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `t_gate_start_s`, `t_gate_stop_s` |
-| [`holography.py`](holography.py) | 13 | Microwave Antenna Holography | Complex spectrum S(f) | Calibration & metrology | — | image | none | implemented | `freq_index` |
+| [`holography.py`](holography.py) | 13 | Microwave Antenna Holography | Complex spectrum S(f) | Calibration & metrology | — | image | none | implemented | `freq_index`, `mode` |
 | [`mutual_coupling_cal.py`](mutual_coupling_cal.py) | — | In-Situ Self-Calibration & Antenna Mutual Coupling Compensation | Multistatic matrix K(f) | Calibration & metrology | Tikhonov (L2) lambda (`reg_lambda`) | transform | none | implemented | `mode`, `coupling_bandwidth`, `reg_lambda`, `max_iters` |
 | [`phase_center_comp.py`](phase_center_comp.py) | — | Antenna Phase-Center & Radiation-Pattern Compensation | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | `phase_center_mode`, `electrical_length_mm`, `pattern_floor` |
 | [`solt.py`](solt.py) | 20 | SOLT Calibration | Complex spectrum S(f) | Calibration & metrology | — | transform | none | implemented | — |

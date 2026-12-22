@@ -244,12 +244,14 @@ class MWILabMainWindow(
             on_run_algorithm=self._on_run_algorithm,
             on_scale_changed=self._redraw_image,
             on_cancel_algorithm=self._on_cancel_algorithm,
+            on_auto_prepare_time=self._on_auto_prepare_time_domain,
         )
         from mwi_lab.gui.panels.psf_panel import PSFPanel
 
         self.psf_panel = PSFPanel(
             get_context=lambda: (self.registry, self.dataset, self._current_domain()),
             run_async=self._run_async,
+            get_last_result=lambda: self.last_result,
         )
         self.algorithms_panel.psf_requested.connect(self._on_open_psf)
         self.pipelines_panel = PipelinesPanel(
@@ -337,7 +339,14 @@ class MWILabMainWindow(
     def _build_command_bar(self) -> None:
         self.command_bar = CommandBar(
             self.action_registry, self._on_open_command_palette, self._on_toggle_theme, self,
+            on_toggle_inspector=self._on_toggle_inspector,
+            on_undo=self._on_undo_step,
+            on_redo=self._on_redo_step,
+            on_reset_raw=self._on_reset_raw,
+            on_unload_file=self._on_clear_uploaded_file,
         )
+        self.state.history_changed.connect(self._sync_history_buttons)
+        self.state.dataset_changed.connect(lambda *_: self._sync_history_buttons())
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.command_bar)
         # Compatibility aliases: these used to be the top bar's own labels.
         self.lbl_top_dataset = self.command_bar.lbl_dataset
@@ -392,6 +401,49 @@ class MWILabMainWindow(
         self.lbl_sb_ml = self.status_bar.lbl_sb_ml
         self.progress_bar = self.status_bar.progress_bar
 
+    def _sync_history_buttons(self) -> None:
+        cb = getattr(self, "command_bar", None)
+        if cb is None:
+            return
+        if getattr(cb, "btn_undo", None) is not None:
+            cb.btn_undo.setEnabled(bool(self.state.undo_stack))
+        if getattr(cb, "btn_redo", None) is not None:
+            cb.btn_redo.setEnabled(bool(self.state.redo_stack))
+        if getattr(cb, "btn_reset_raw", None) is not None:
+            cb.btn_reset_raw.setEnabled(self.state.raw_dataset is not None)
+        if getattr(cb, "btn_unload_file", None) is not None:
+            cb.btn_unload_file.setEnabled(self.state.dataset is not None)
+
+    def _on_clear_uploaded_file(self) -> None:
+        if self.state.clear_dataset():
+            self.state.status_message.emit("Unloaded active dataset (press Undo / Ctrl+Z to restore).")
+
+    def _on_toggle_inspector(self) -> None:
+        if getattr(self, "dock_properties", None) is not None:
+            self.dock_properties.setVisible(not self.dock_properties.isVisible())
+
+    def apply_layout_preset(self, preset: str) -> None:
+        """Apply a dock layout preset: 'focus' | 'standard' | 'full'."""
+        if preset == "focus":
+            self.dock_project.hide()
+            self.dock_properties.hide()
+            self.dock_console.hide()
+            self.stepper_toolbar.hide()
+        elif preset == "standard":
+            self.dock_project.hide()
+            self.dock_properties.show()
+            self.dock_console.hide()
+            self.stepper_toolbar.show()
+            self.resizeDocks([self.dock_properties], [320], Qt.Orientation.Horizontal)
+        else:
+            self.dock_project.show()
+            self.dock_properties.show()
+            self.dock_console.show()
+            self.stepper_toolbar.show()
+            self.resizeDocks([self.dock_project], [220], Qt.Orientation.Horizontal)
+            self.resizeDocks([self.dock_properties], [320], Qt.Orientation.Horizontal)
+            self.resizeDocks([self.dock_console], [150], Qt.Orientation.Vertical)
+
     def _update_window_title(self) -> None:
         ds = self.state.dataset
         name = ds.name if ds is not None else "no dataset"
@@ -420,7 +472,7 @@ class MWILabMainWindow(
         # Right Dock: Properties (Phase 5) + Markers (alias: dock_inspector)
         self.dock_properties = QDockWidget(safe_text("Properties & Markers"), self)
         self.dock_properties.setObjectName("dock_properties")
-        self.dock_properties.setMinimumWidth(300)
+        self.dock_properties.setMinimumWidth(240)
         self.dock_properties.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea)
         self.dock_inspector = self.dock_properties  # compatibility alias (Section 3 / pre-Phase-3 name)
 
@@ -492,10 +544,20 @@ class MWILabMainWindow(
         self.resizeDocks([self.dock_properties], [340], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_console], [160], Qt.Orientation.Vertical)
 
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         self._view_menu.addSeparator()
         self._view_menu.addAction(self.dock_project.toggleViewAction())
         self._view_menu.addAction(self.dock_properties.toggleViewAction())
         self._view_menu.addAction(self.dock_console.toggleViewAction())
+        layout_menu = self._view_menu.addMenu("Layout Presets")
+        act_focus = layout_menu.addAction("Focus / Zen (Hide All Docks)", lambda: self.apply_layout_preset("focus"))
+        act_focus.setShortcut("Ctrl+Shift+F")
+        self.addAction(act_focus)
+        layout_menu.addAction("Standard (Properties Only)", lambda: self.apply_layout_preset("standard"))
+        layout_menu.addAction("Full Lab (All Docks)", lambda: self.apply_layout_preset("full"))
+        if getattr(self.command_bar, "btn_inspector", None) is not None:
+            self.dock_properties.visibilityChanged.connect(self.command_bar.btn_inspector.setChecked)
 
         self._qt_log_handler = _QtLogHandler(self._append_console_log)
         self._qt_log_handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", "%H:%M:%S"))

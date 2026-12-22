@@ -58,8 +58,9 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("n_iter", "int", 8, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
-    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+    ParamSpec("n_iter", "int", 8, min=1, max=500, step=1, help="Iterations per frequency stage."),
+    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used when n_freqs_hop=1 (negative counts from the end: -1 = last)."),
+    ParamSpec("n_freqs_hop", "int", 1, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
 ]
 
 
@@ -68,16 +69,15 @@ def run_mr_gni(
     domain: ImagingDomain,
     n_iter: int = 8,
     freq_index: int = -1,
+    n_freqs_hop: int = 1,
 ) -> ReconstructionResult:
-    """Algorithm #8: Multiplicative Regularized Gauss-Newton Inversion (MR-GNI)."""
-    fi = freq_index if freq_index >= 0 else ds.n_freq // 2
-    op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+    """Algorithm #8: Multiplicative Regularized Gauss-Newton Inversion (MR-GNI) with optional frequency hopping."""
+    from mwi_lab.algorithms._core.operators import select_frequency_indices
+    fi_single = freq_index if freq_index >= 0 else ds.n_freq // 2
+    hop_indices = select_frequency_indices(ds, freq_index=fi_single, n_freqs=int(n_freqs_hop))
     ny, nx = domain.grid_shape[:2]
-    n_cells = op.n_cells
-    d_vec = F_mat.T.ravel()
-    norm_d = float(np.sum(np.abs(d_vec) ** 2)) + 1e-18
+    n_cells = ny * nx
 
-    # Build 2D discrete gradient L
     Dx = np.zeros((n_cells, n_cells), dtype=np.complex128)
     Dy = np.zeros((n_cells, n_cells), dtype=np.complex128)
     for y in range(ny):
@@ -88,56 +88,59 @@ def run_mr_gni(
             if y + 1 < ny:
                 Dy[idx, idx] = -1.0; Dy[idx, idx + nx] = 1.0
 
-    # Initialize from weak Born estimate
-    A0 = op.born_linear_matrix()
-    chi = np.linalg.solve(
-        A0.conj().T @ A0 + 0.05 * float(np.trace(A0.conj().T @ A0).real / n_cells) * np.eye(n_cells),
-        A0.conj().T @ d_vec,
-    )
-    delta_area = max(domain.dx * domain.dy, 1e-8)
+    I_mat = np.eye(n_cells, dtype=np.complex128)
     hist: list[float] = []
+    chi: np.ndarray | None = None
 
-    for _ in range(max(1, n_iter)):
-        E_tot, F_sim = op.forward_exact(chi)
-        r_vec = (F_sim - F_mat).T.ravel()
-        f_data = float(np.sum(np.abs(r_vec) ** 2)) / norm_d
-        hist.append(f_data)
+    for stage_idx, fi in enumerate(hop_indices):
+        op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        d_vec = F_mat.T.ravel()
+        norm_d = float(np.sum(np.abs(d_vec) ** 2)) + 1e-18
 
-        # Adjoint-based Jacobian assembly: J[(j*M+i), n] = G_S_tot[i, n] * E_tot[n, j]
-        # where G_S_tot = G_S @ (I - diag(chi) G_D)^(-1)
-        I_mat = np.eye(n_cells, dtype=np.complex128)
-        sys_mat = I_mat - chi[:, None] * op.G_D
-        # Solve sys_mat^T X^T = G_S^T -> G_S_tot = G_S @ inv(I - diag(chi) G_D)
-        G_S_tot = np.linalg.solve(sys_mat.T, op.G_S.T).T
-        M = op.n_sensors
-        J = np.empty((M * M, n_cells), dtype=np.complex128)
-        for j in range(M):
-            J[j * M : (j + 1) * M, :] = G_S_tot * E_tot[:, j][None, :]
+        if stage_idx == 0 or chi is None:
+            A0 = op.born_linear_matrix()
+            chi = np.linalg.solve(
+                A0.conj().T @ A0 + 0.05 * float(np.trace(A0.conj().T @ A0).real / n_cells) * I_mat,
+                A0.conj().T @ d_vec,
+            )
 
-        # Multiplicative regularization weights (scale-invariant relative to J^H J)
-        gx = Dx @ chi
-        gy = Dy @ chi
-        g_sq = np.abs(gx) ** 2 + np.abs(gy) ** 2
-        g_scale = max(float(np.mean(g_sq)), 1e-8)
-        delta_sq = max(f_data * g_scale, 1e-6 * g_scale)
-        b_w = g_scale / (g_sq + delta_sq)
-        L_reg = Dx.conj().T @ (b_w[:, None] * Dx) + Dy.conj().T @ (b_w[:, None] * Dy)
+        for _ in range(max(1, n_iter)):
+            E_tot, F_sim = op.forward_exact(chi)
+            r_vec = (F_sim - F_mat).T.ravel()
+            f_data = float(np.sum(np.abs(r_vec) ** 2)) / norm_d
+            hist.append(f_data)
 
-        JHJ = J.conj().T @ J
-        jhj_scale = max(float(np.trace(JHJ).real / max(1, n_cells)), 1e-12)
-        lam = max(f_data, 1e-3) * 0.05 * jhj_scale
-        rhs = -(J.conj().T @ r_vec) - lam * (L_reg @ chi)
-        d_chi = np.linalg.solve(JHJ + lam * L_reg + 1e-4 * jhj_scale * I_mat, rhs)
-        chi = chi + 0.7 * d_chi
-        chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
+            sys_mat = I_mat - chi[:, None] * op.G_D
+            G_S_tot = np.linalg.solve(sys_mat.T, op.G_S.T).T
+            M = op.n_sensors
+            J = np.empty((M * M, n_cells), dtype=np.complex128)
+            for j in range(M):
+                J[j * M : (j + 1) * M, :] = G_S_tot * E_tot[:, j][None, :]
 
+            gx = Dx @ chi
+            gy = Dy @ chi
+            g_sq = np.abs(gx) ** 2 + np.abs(gy) ** 2
+            g_scale = max(float(np.mean(g_sq)), 1e-8)
+            delta_sq = max(f_data * g_scale, 1e-6 * g_scale)
+            b_w = g_scale / (g_sq + delta_sq)
+            L_reg = Dx.conj().T @ (b_w[:, None] * Dx) + Dy.conj().T @ (b_w[:, None] * Dy)
+
+            JHJ = J.conj().T @ J
+            jhj_scale = max(float(np.trace(JHJ).real / max(1, n_cells)), 1e-12)
+            lam = max(f_data, 1e-3) * 0.15 * jhj_scale
+            rhs = -(J.conj().T @ r_vec) - lam * (L_reg @ chi)
+            d_chi = np.linalg.solve(JHJ + lam * L_reg + 1e-3 * jhj_scale * I_mat, rhs)
+            chi = chi + 0.5 * d_chi
+            chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
+
+    assert chi is not None
     return finalize_chi_result(
         "mr_gni",
         "Multiplicative Regularized Gauss-Newton (MR-GNI)",
         chi,
         ds,
         domain,
-        {"n_iter": n_iter, "freq_index": fi},
+        {"n_iter": n_iter, "freq_index": fi_single, "n_freqs_hop": len(hop_indices)},
         history=hist,
     )
 

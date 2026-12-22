@@ -146,6 +146,54 @@ def format_si(value: float, unit: str = "", precision: int = 4) -> str:
     return f"{v:.{precision}g} {u}"
 
 
+class FloatingLegendWindow(QFrame):
+    """Independent floating legend window that can be dragged anywhere outside the plot."""
+
+    def __init__(self, owner: "MarkerPlotWidget") -> None:
+        super().__init__(owner, Qt.WindowType.Tool)
+        self.owner = owner
+        self.setWindowTitle(f"Legend — {owner.getPlotItem().titleLabel.text or 'Plot'}")
+        self.setMinimumWidth(190)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(6)
+        self._items_host = QWidget(self)
+        self._items_lay = QVBoxLayout(self._items_host)
+        self._items_lay.setContentsMargins(0, 0, 0, 0)
+        self._items_lay.setSpacing(4)
+        lay.addWidget(self._items_host)
+        btn_dock = QPushButton("Dock Back Inside Plot", self)
+        btn_dock.clicked.connect(owner.dock_legend)
+        lay.addWidget(btn_dock)
+
+    def rebuild(self) -> None:
+        from PySide6.QtWidgets import QCheckBox
+        while self._items_lay.count():
+            child = self._items_lay.takeAt(0)
+            if child.widget() is not None:
+                child.widget().deleteLater()
+        for name, c in self.owner._curves.items():
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            swatch = QLabel("━━")
+            swatch.setStyleSheet(f"color: {c.color}; font-weight: bold;")
+            cb = QCheckBox(name)
+            cb.setChecked(c.visible)
+            cb.toggled.connect(lambda on, n=name: self.owner.set_curve_visible(n, on))
+            row.addWidget(swatch)
+            row.addWidget(cb, 1)
+            holder = QWidget(self._items_host)
+            holder.setLayout(row)
+            self._items_lay.addWidget(holder)
+        self.adjustSize()
+
+    def closeEvent(self, ev: Any) -> None:  # noqa: N802
+        self.owner._on_floating_legend_closed()
+        super().closeEvent(ev)
+
+
 class LegendSample(pg.ItemSample):
     """Legend swatch: thick rounded line + the curve's symbol; a struck-out ghost when the curve is hidden."""
 
@@ -616,6 +664,8 @@ class MarkerPlotWidget(pg.PlotWidget):
         self.velocity_m_s: float = C0
         self.snap_to_samples: bool = True
         self.crosshair_enabled: bool = True
+        self.markers_frozen: bool = False
+        self._floating_legend: Optional[FloatingLegendWindow] = None
         self.selected_marker_id: Optional[int] = None
         self.delta_ref_id: Optional[int] = None
         self.log_x: bool = False
@@ -646,7 +696,9 @@ class MarkerPlotWidget(pg.PlotWidget):
             verSpacing=-4,
             horSpacing=14,
         )
-        self.legend.setToolTip("Click a swatch to hide/show its curve. Drag to move the legend.")
+        self.legend.setToolTip("Click a swatch to hide/show its curve. Drag to move, or use Legend menu to float.")
+        self.legend.setFlag(self.legend.GraphicsItemFlag.ItemIsMovable, True)
+        self.legend.setZValue(90)
         self.legend.sigSampleClicked.connect(self._on_legend_sample_clicked)
         self.legend_position: str = "top-right"
         self.legend.setVisible(False)  # shown once a curve exists
@@ -741,7 +793,9 @@ class MarkerPlotWidget(pg.PlotWidget):
         self._curves[name] = _Curve(name=name, x=x_full, y=y_full, item=item, color=col, width=width)
         if self.legend is not None:
             self.legend.setColumnCount(_auto_legend_columns(len(self._curves)))
-            self.legend.setVisible(self.legend_position != "hidden")
+            self.legend.setVisible(self.legend_position not in ("hidden", "floating"))
+        if self._floating_legend is not None:
+            self._floating_legend.rebuild()
         self._refresh_labels()
         return item
 
@@ -760,8 +814,53 @@ class MarkerPlotWidget(pg.PlotWidget):
             self.legend.update()
         self.curves_visibility_changed.emit()
 
+    def float_legend(self) -> None:
+        """Detach the legend into an independent movable tool window."""
+        self.legend_position = "floating"
+        if self.legend is not None:
+            self.legend.setVisible(False)
+        if self._floating_legend is None:
+            self._floating_legend = FloatingLegendWindow(self)
+        self._floating_legend.rebuild()
+        self._floating_legend.show()
+        self._floating_legend.raise_()
+
+    def dock_legend(self, where: str = "top-right") -> None:
+        """Dock the floating legend back inside the plot."""
+        if self._floating_legend is not None:
+            win = self._floating_legend
+            self._floating_legend = None
+            win.close()
+            win.deleteLater()
+        self.set_legend_position(where)
+
+    def _on_floating_legend_closed(self) -> None:
+        if self._floating_legend is not None:
+            self._floating_legend = None
+            self.set_legend_position("top-right")
+
+    def set_markers_frozen(self, frozen: bool) -> None:
+        """Lock/unlock all markers so they cannot be accidentally dragged or nudged."""
+        self.markers_frozen = bool(frozen)
+        for m in self.markers:
+            m.line.setMovable(not self.markers_frozen)
+            self._update_label(m)
+        self.markers_changed.emit()
+
+    def toggle_markers_frozen(self) -> bool:
+        self.set_markers_frozen(not self.markers_frozen)
+        return self.markers_frozen
+
     def set_legend_position(self, where: str) -> None:
-        """'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'hidden'."""
+        """'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'floating' | 'hidden'."""
+        if where == "floating":
+            self.float_legend()
+            return
+        if self._floating_legend is not None:
+            win = self._floating_legend
+            self._floating_legend = None
+            win.close()
+            win.deleteLater()
         self.legend_position = where
         if self.legend is None:
             return
@@ -870,6 +969,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         col = color or MARKER_COLORS[(self._next_id - 1) % len(MARKER_COLORS)]
         pos = float(np.log10(x)) if self.log_x and x > 0 else float(x)
         m = Marker(self, self._next_id, pos, col)
+        m.line.setMovable(not self.markers_frozen)
         self._next_id += 1
         self.addItem(m.line)
         self.addItem(m.dot)
@@ -1145,7 +1245,8 @@ class MarkerPlotWidget(pg.PlotWidget):
             self.markers_changed.emit()
 
     def _update_label(self, m: Marker) -> None:
-        lines = [f"M{m.marker_id}: {self._fmt(m.x, self.x_unit)}"]
+        prefix = "🔒 " if self.markers_frozen else ""
+        lines = [f"{prefix}M{m.marker_id}: {self._fmt(m.x, self.x_unit)}"]
         ref = next((r for r in self.markers if r.marker_id == self.delta_ref_id), None)
         visible_names = [n for n, c in self._curves.items() if c.visible]
         names = visible_names if len(visible_names) <= self.max_label_curves else visible_names[:1]
@@ -1313,7 +1414,13 @@ class MarkerPlotWidget(pg.PlotWidget):
             self.add_marker(snap=self.snap_to_samples)
             ev.accept()
             return
-        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) and self.markers and self._curves:
+        if key == Qt.Key.Key_L:
+            self.toggle_markers_frozen()
+            if hasattr(self, "plot_toolbar"):
+                self.plot_toolbar.sync_state()
+            ev.accept()
+            return
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) and self.markers and self._curves and not self.markers_frozen:
             m = next((mk for mk in self.markers if mk.marker_id == self.selected_marker_id), self.markers[-1])
             c = next((cv for cv in self._curves.values() if cv.visible), next(iter(self._curves.values())))
             xs = np.sort(c.x[np.isfinite(c.x)])

@@ -54,6 +54,7 @@ SPEC = AlgorithmManifest(
 
 PARAMS = [
     ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+    ParamSpec("mode", "choice", "auto", choices=("auto", "far_field", "near_field"), help="far_field = 2D IFFT of angular F(u,v); near_field = phase backpropagation; auto picks near_field when target plane differs in Z from the aperture."),
 ]
 
 
@@ -61,6 +62,7 @@ def run_holography(
     ds: MWIDataset,
     domain: ImagingDomain,
     freq_index: int = -1,
+    mode: str = "auto",
 ) -> ReconstructionResult:
     """Algorithm #13: Microwave Antenna Holography (2D IFFT of far-field pattern F(u,v)).
 
@@ -78,7 +80,25 @@ def run_holography(
     pos = ds.antenna_positions
     ux = np.unique(np.round(pos[:, 0], 6))
     uy = np.unique(np.round(pos[:, 1], 6))
-    if ux.size * uy.size == pos.shape[0] and ux.size >= 2 and uy.size >= 2:
+    use_near_field = (mode == "near_field") or (
+        mode == "auto" and pos.shape[1] >= 3 and np.ptp(pos[:, 2]) < 1e-4
+        and abs(float(np.mean(domain.z)) - float(np.mean(pos[:, 2]))) > 1e-4
+    )
+    if use_near_field:
+        # Near-field wideband phase backpropagation (coherent monostatic matched filter)
+        pts = domain.points
+        R = np.linalg.norm(pos[:, None, :] - pts[None, :, :], axis=-1)  # [M, P]
+        vel = float(ds.propagation_velocity)
+        if ds.n_freq > 1 and freq_index < 0:
+            acc = np.zeros(pts.shape[0], dtype=np.complex128)
+            for k_idx in range(ds.n_freq):
+                kw = 2.0 * np.pi * float(ds.frequencies[k_idx]) / vel
+                acc += ch_S[:, k_idx] @ np.exp(+1j * 2.0 * kw * R)
+            A_res = (acc / ds.n_freq).reshape(domain.grid_shape)
+        else:
+            kw = 2.0 * np.pi * freq / vel
+            A_res = (ch_S[:, fi] @ np.exp(+1j * 2.0 * kw * R)).reshape(domain.grid_shape)
+    elif mode != "near_field" and ux.size * uy.size == pos.shape[0] and ux.size >= 2 and uy.size >= 2:
         sort_idx = np.lexsort((np.round(pos[:, 0], 6), np.round(pos[:, 1], 6)))
         F_uv = ch_S[sort_idx, fi].reshape(uy.size, ux.size)
         A_xy = np.fft.fftshift(np.fft.ifft2(np.fft.ifftshift(F_uv)))

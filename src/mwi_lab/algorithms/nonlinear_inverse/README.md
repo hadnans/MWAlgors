@@ -6,9 +6,9 @@ Quantitative, iterative inverses that model multiple scattering (CSI, MR-GNI, le
 
 | File | Qwen # | Algorithm | Input lane | Role | Regularizer | Kind | PSF | Status | Main knobs |
 |---|---|---|---|---|---|---|---|---|---|
-| [`csi.py`](csi.py) | 7 | Contrast Source Inversion (CSI) | Multistatic matrix K(f) | Nonlinear inverse (quantitative) | Multiplicative (self-tuning) | image | none | implemented | `n_iter`, `freq_index` |
-| [`level_set.py`](level_set.py) | 9 | Level Set Shape Reconstruction | Multistatic matrix K(f) | Nonlinear inverse (quantitative) | Shape prior (level set) | image | none | implemented | `chi_in`, `chi_out`, `n_iter`, `step_size`, `freq_index` |
-| [`mr_gni.py`](mr_gni.py) | 8 | Multiplicative Regularized Gauss-Newton (MR-GNI) | Multistatic matrix K(f) | Nonlinear inverse (quantitative) | Multiplicative (self-tuning) | image | none | implemented | `n_iter`, `freq_index` |
+| [`csi.py`](csi.py) | 7 | Contrast Source Inversion (CSI) | Multistatic matrix K(f) | Nonlinear inverse (quantitative) | Multiplicative (self-tuning) | image | none | implemented | `n_iter`, `freq_index`, `n_freqs_hop` |
+| [`level_set.py`](level_set.py) | 9 | Level Set Shape Reconstruction | Multistatic matrix K(f) | Nonlinear inverse (quantitative) | Shape prior (level set) | image | none | implemented | `chi_in`, `chi_out`, `n_iter`, `step_size`, `freq_index` … |
+| [`mr_gni.py`](mr_gni.py) | 8 | Multiplicative Regularized Gauss-Newton (MR-GNI) | Multistatic matrix K(f) | Nonlinear inverse (quantitative) | Multiplicative (self-tuning) | image | none | implemented | `n_iter`, `freq_index`, `n_freqs_hop` |
 
 Kinds: **image** = Produces an image (Run); **transform** = Transforms the dataset (Apply); **analysis** = Returns analysis curves (Analyze); **postprocess** = Post-processes the last image (Apply to image); **unavailable** = Needs external input (see status).
 

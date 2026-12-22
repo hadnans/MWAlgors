@@ -146,10 +146,27 @@ class AppState(QObject):
         if self.raw_dataset is None:
             return False
         self.generation += 1
-        self.undo_stack.clear()
+        if self.dataset is not None:
+            self.undo_stack.append(self.dataset.copy())
         self.redo_stack.clear()
         self.dataset = self.raw_dataset.copy()
         self.dataset_changed.emit(self.dataset)
+        self.history_changed.emit()
+        return True
+
+    def clear_dataset(self) -> bool:
+        """Unload the current dataset cleanly (pushing it onto undo_stack so Ctrl+Z restores it)."""
+        if self.dataset is None and self.raw_dataset is None:
+            return False
+        self.generation += 1
+        if self.dataset is not None:
+            self.undo_stack.append(self.dataset.copy())
+        self.redo_stack.clear()
+        self.dataset = None
+        self.last_result = None
+        self.last_metrics = {}
+        self.dataset_changed.emit(None)
+        self.result_changed.emit(None)
         self.history_changed.emit()
         return True
 

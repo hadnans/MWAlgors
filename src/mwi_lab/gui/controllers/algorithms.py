@@ -73,6 +73,31 @@ class AlgorithmsController:
     def _current_domain(self) -> ImagingDomain:
         return self.geometry_panel.current_domain()
 
+    def _on_auto_prepare_time_domain(self) -> None:
+        """Compute time-domain s(t) from S(f)/Δf via bandpass IFFT and commit to the active dataset."""
+        if self.dataset is None or self.dataset.S is None or self.dataset.frequencies is None:
+            return
+        from mwi_lab.preprocessing.time_conversion import sparam_to_time
+        ds_t = sparam_to_time(self.dataset, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+        self._push_dataset_step(ds_t)
+        self.state.status_message.emit("Auto-computed time-domain s(t) from S(f)/Δf (press Ctrl+Z to undo).")
+
+    def _ensure_time_domain_if_needed(self, entry: Any) -> MWIDataset:
+        assert self.dataset is not None
+        ds = self.dataset
+        if (
+            entry is not None
+            and entry.manifest.requires_domain == "time"
+            and ds.time_signals is None
+            and ds.S is not None
+            and ds.frequencies is not None
+        ):
+            from mwi_lab.preprocessing.time_conversion import sparam_to_time
+            ds = sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+            self._push_dataset_step(ds)
+            self.state.status_message.emit(f"Auto-computed s(t) from S(f)/Δf for {entry.manifest.name}.")
+        return ds
+
     def _on_run_algorithm(self) -> None:
         if self.dataset is None:
             if not os_headless():
@@ -87,11 +112,10 @@ class AlgorithmsController:
             return
 
         entry = self.registry.get(aid)
+        ds = self._ensure_time_domain_if_needed(entry)
         if entry is not None and entry.kind != "image":
             self._run_non_image_algorithm(aid, params)
             return
-
-        ds = self.dataset
         domain = self._current_domain()
         ctx = dict(self.context_flags)
         cache_key = (

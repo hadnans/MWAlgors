@@ -58,8 +58,9 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("n_iter", "int", 25, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
-    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+    ParamSpec("n_iter", "int", 25, min=1, max=500, step=1, help="Iterations per frequency stage."),
+    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used when n_freqs_hop=1 (negative counts from the end: -1 = last)."),
+    ParamSpec("n_freqs_hop", "int", 1, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
 ]
 
 
@@ -68,68 +69,71 @@ def run_csi(
     domain: ImagingDomain,
     n_iter: int = 25,
     freq_index: int = -1,
+    n_freqs_hop: int = 1,
 ) -> ReconstructionResult:
-    """Algorithm #7: Contrast Source Inversion (CSI) with Polak-Ribiere CG updates.
-
-    Alternates between updating contrast source w_j (via conjugate gradient)
-    and closed-form contrast chi = sum_j(w_j * conj(E_j)) / sum_j(|E_j|^2).
-    """
-    fi = freq_index if freq_index >= 0 else ds.n_freq // 2
-    op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
-    G_S, G_D, E_inc = op.G_S, op.G_D, op.E_inc
-    norm_f = float(np.sum(np.abs(F_mat) ** 2)) + 1e-18
-
-    # Initial backpropagation guess for w_j
-    g_0 = G_S.conj().T @ F_mat
-    denom_0 = float(np.sum(np.abs(G_S @ g_0) ** 2)) + 1e-18
-    alpha_0 = float(np.sum(np.abs(g_0) ** 2)) / denom_0
-    w = alpha_0 * g_0
-    E = E_inc + G_D @ w
-    chi = np.sum(w * np.conj(E), axis=1) / (np.sum(np.abs(E) ** 2, axis=1) + 1e-18)
-
-    v_dir = np.zeros_like(w)
-    g_prev = np.zeros_like(w)
+    """Algorithm #7: Contrast Source Inversion (CSI) with Polak-Ribiere CG updates & optional frequency hopping."""
+    from mwi_lab.algorithms._core.operators import select_frequency_indices
+    fi_single = freq_index if freq_index >= 0 else ds.n_freq // 2
+    hop_indices = select_frequency_indices(ds, freq_index=fi_single, n_freqs=int(n_freqs_hop))
     hist: list[float] = []
+    chi: np.ndarray | None = None
 
-    for it in range(max(1, n_iter)):
-        rho = F_mat - G_S @ w
-        r = chi[:, None] * E - w
-        norm_d = float(np.sum(np.abs(chi[:, None] * E_inc) ** 2)) + 1e-18
-        cost = float(np.sum(np.abs(rho) ** 2)) / norm_f + float(np.sum(np.abs(r) ** 2)) / norm_d
-        hist.append(cost)
+    for stage_idx, fi in enumerate(hop_indices):
+        op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        G_S, G_D, E_inc = op.G_S, op.G_D, op.E_inc
+        norm_f = float(np.sum(np.abs(F_mat) ** 2)) + 1e-18
 
-        # Gradient w.r.t. w
-        g = -(G_S.conj().T @ rho) / norm_f - (r - G_D.conj().T @ (np.conj(chi)[:, None] * r)) / norm_d
-
-        if it == 0:
-            v_dir = -g
+        if stage_idx == 0 or chi is None:
+            g_0 = G_S.conj().T @ F_mat
+            denom_0 = float(np.sum(np.abs(G_S @ g_0) ** 2)) + 1e-18
+            alpha_0 = float(np.sum(np.abs(g_0) ** 2)) / denom_0
+            w = alpha_0 * g_0
+            E = E_inc + G_D @ w
+            chi = np.sum(w * np.conj(E), axis=1) / (np.sum(np.abs(E) ** 2, axis=1) + 1e-18)
         else:
-            num_beta = float(np.real(np.sum(g * np.conj(g - g_prev))))
-            den_beta = float(np.sum(np.abs(g_prev) ** 2)) + 1e-18
-            beta = max(0.0, num_beta / den_beta)
-            v_dir = -g + beta * v_dir
-        g_prev = g
+            # Warm-start contrast source w from previous frequency's chi estimate
+            E, _ = op.forward_exact(chi)
+            w = chi[:, None] * E
 
-        # Exact quadratic step length along v_dir
-        Gsv = G_S @ v_dir
-        Gdv = v_dir - chi[:, None] * (G_D @ v_dir)
-        num_a = float(np.real(np.sum(rho * np.conj(Gsv)))) / norm_f + float(np.real(np.sum(r * np.conj(Gdv)))) / norm_d
-        den_a = float(np.sum(np.abs(Gsv) ** 2)) / norm_f + float(np.sum(np.abs(Gdv) ** 2)) / norm_d + 1e-18
-        alpha = num_a / den_a
+        v_dir = np.zeros_like(w)
+        g_prev = np.zeros_like(w)
 
-        w = w + alpha * v_dir
-        E = E_inc + G_D @ w
-        chi = np.sum(w * np.conj(E), axis=1) / (np.sum(np.abs(E) ** 2, axis=1) + 1e-18)
-        # Enforce physical passive bounds (chi.real >= -0.9, chi.imag <= 0 for exp(+jwt))
-        chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
+        for it in range(max(1, n_iter)):
+            rho = F_mat - G_S @ w
+            r = chi[:, None] * E - w
+            norm_d = float(np.sum(np.abs(chi[:, None] * E_inc) ** 2)) + 1e-18
+            cost = float(np.sum(np.abs(rho) ** 2)) / norm_f + float(np.sum(np.abs(r) ** 2)) / norm_d
+            hist.append(cost)
 
+            g = -(G_S.conj().T @ rho) / norm_f - (r - G_D.conj().T @ (np.conj(chi)[:, None] * r)) / norm_d
+            if it == 0:
+                v_dir = -g
+            else:
+                num_beta = float(np.real(np.sum(g * np.conj(g - g_prev))))
+                den_beta = float(np.sum(np.abs(g_prev) ** 2)) + 1e-18
+                beta = max(0.0, num_beta / den_beta)
+                v_dir = -g + beta * v_dir
+            g_prev = g
+
+            Gsv = G_S @ v_dir
+            Gdv = v_dir - chi[:, None] * (G_D @ v_dir)
+            num_a = float(np.real(np.sum(rho * np.conj(Gsv)))) / norm_f + float(np.real(np.sum(r * np.conj(Gdv)))) / norm_d
+            den_a = float(np.sum(np.abs(Gsv) ** 2)) / norm_f + float(np.sum(np.abs(Gdv) ** 2)) / norm_d + 1e-18
+            alpha = num_a / den_a
+
+            w = w + alpha * v_dir
+            E = E_inc + G_D @ w
+            chi = np.sum(w * np.conj(E), axis=1) / (np.sum(np.abs(E) ** 2, axis=1) + 1e-18)
+            chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
+
+    assert chi is not None
     return finalize_chi_result(
         "csi",
         "Contrast Source Inversion (CSI)",
         chi,
         ds,
         domain,
-        {"n_iter": n_iter, "freq_index": fi},
+        {"n_iter": n_iter, "freq_index": fi_single, "n_freqs_hop": len(hop_indices)},
         history=hist,
     )
 

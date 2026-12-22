@@ -50,9 +50,11 @@ class PlotToolbar(QFrame):
         if is_marker:
             self._add("crosshair", "✛", "Crosshair (C)", self._toggle_crosshair, checkable=True)
             self._add("marker", "⚑", "Add marker (M)", lambda: plot.add_marker(snap=plot.snap_to_samples))
+            self._add("freeze", "🔒", "Freeze / lock markers (L)", self._toggle_freeze_markers, checkable=True)
             self._add("peak", "▲", "Peak search (max 3)", lambda: plot.auto_peak_search(3, kind="max"))
             self._add("region", "▭", "Shaded region selector", self._toggle_region, checkable=True)
             self._add("linkx", "⇄", "Sync markers with linked plots", self._toggle_link, checkable=True)
+            self._add_legend_button()
         self._add("copy", "⧉", "Copy plot image to clipboard", self.copy_image)
         self._add_export_button(is_marker)
         if not overlay:
@@ -80,6 +82,26 @@ class PlotToolbar(QFrame):
         self.layout().addWidget(btn)
         self.buttons[key] = btn
         return btn
+
+    def _add_legend_button(self) -> None:
+        btn = QToolButton(self)
+        btn.setObjectName("PlotCornerBtn")
+        btn.setText("☰")
+        btn.setToolTip("Legend position / float independent legend window")
+        btn.setFixedSize(22, 20)
+        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(btn)
+        menu.addAction("Float Legend (Independent Window)", lambda: self.plot.float_legend())
+        menu.addSeparator()
+        menu.addAction("Dock Top-Right", lambda: self.plot.set_legend_position("top-right"))
+        menu.addAction("Dock Top-Left", lambda: self.plot.set_legend_position("top-left"))
+        menu.addAction("Dock Bottom-Right", lambda: self.plot.set_legend_position("bottom-right"))
+        menu.addAction("Dock Bottom-Left", lambda: self.plot.set_legend_position("bottom-left"))
+        menu.addSeparator()
+        menu.addAction("Hide Legend", lambda: self.plot.set_legend_position("hidden"))
+        btn.setMenu(menu)
+        self.layout().addWidget(btn)
+        self.buttons["legend"] = btn
 
     def _add_export_button(self, with_csv: bool) -> None:
         btn = QToolButton(self)
@@ -121,6 +143,8 @@ class PlotToolbar(QFrame):
         p = self.plot
         if "crosshair" in self.buttons:
             self.buttons["crosshair"].setChecked(bool(getattr(p, "crosshair_enabled", False)))
+            if "freeze" in self.buttons:
+                self.buttons["freeze"].setChecked(bool(getattr(p, "markers_frozen", False)))
             self.buttons["region"].setChecked(getattr(p, "_region", None) is not None)
             has_links = bool(getattr(p, "_linked_plots", [])) or bool(self._stashed_links)
             self.buttons["linkx"].setEnabled(has_links)
@@ -133,6 +157,12 @@ class PlotToolbar(QFrame):
             p.autoRange()
         elif hasattr(p, "plot_img"):
             p.plot_img.autoRange()
+
+    def _toggle_freeze_markers(self) -> None:
+        p = self.plot
+        if hasattr(p, "toggle_markers_frozen"):
+            p.toggle_markers_frozen()
+        self.sync_state()
 
     def _toggle_crosshair(self) -> None:
         p = self.plot
@@ -179,7 +209,15 @@ class PlotToolbar(QFrame):
             return None
         item = self._target_item()
         if kind == "png":
-            pgx.ImageExporter(item).export(path)
+            if hasattr(self.plot, "glw"):
+                self.plot.glw.grab().save(path, "PNG")
+            else:
+                try:
+                    pgx.ImageExporter(item).export(path)
+                    if not Path(path).exists() or Path(path).stat().st_size == 0:
+                        self.plot.grab().save(path, "PNG")
+                except Exception:  # noqa: BLE001
+                    self.plot.grab().save(path, "PNG")
         elif kind == "svg":
             pgx.SVGExporter(item).export(path)
         else:

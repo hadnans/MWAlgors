@@ -21,11 +21,13 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -56,10 +58,11 @@ RunAsyncFn = Callable[..., Any]
 class PSFPanel(QWidget):
     properties_changed = Signal()  # ProvidesProperties (the form is static)
 
-    def __init__(self, get_context: ContextFn, run_async: RunAsyncFn | None = None, parent: QWidget | None = None) -> None:
+    def __init__(self, get_context: ContextFn, run_async: RunAsyncFn | None = None, get_last_result: Callable[[], Any] | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._get_context = get_context
         self._run_async = run_async
+        self._get_last_result = get_last_result
         self.last: PSFResult | None = None
         self.overlay: PSFResult | None = None
         self.dataset_buttons: list[QPushButton] = []
@@ -115,6 +118,11 @@ class PSFPanel(QWidget):
         )
         self.btn_compute = make_primary_button("Compute PSF", "Simulate a point target and measure the PSF.", self.compute)
         l_ctl.addLayout(right_aligned_row(self.btn_sweep, self.btn_compute))
+        self.btn_use_last = make_secondary_button("Use Reconstructed Image", "Load the last reconstructed image from Algorithms into the PSF image viewer.", self.load_last_reconstructed_image)
+        self.btn_export_img = make_secondary_button("Export PSF Image (PNG)...", "Export the 2D PSF image & cuts to a PNG file.", self.export_psf_image)
+        self.btn_export_all = make_secondary_button("Export Full PSF View...", "Export all 4 PSF plots (f, t, 2D PSF, cuts) to a single PNG.", self.export_full_psf_view)
+        l_ctl.addLayout(right_aligned_row(self.btn_use_last))
+        l_ctl.addLayout(right_aligned_row(self.btn_export_img, self.btn_export_all))
         pl.addWidget(c_ctl)
         pl.addStretch(1)
 
@@ -125,7 +133,8 @@ class PSFPanel(QWidget):
 
         # ---- plots ----
         split = QSplitter(Qt.Orientation.Horizontal)
-        plots = QWidget()
+        self._plots_widget = QWidget()
+        plots = self._plots_widget
         g = QGridLayout(plots)
         g.setContentsMargins(0, 0, 0, 0)
         g.setSpacing(6)
@@ -356,6 +365,41 @@ class PSFPanel(QWidget):
         self.lbl_banner.style().polish(self.lbl_banner)
         col = lane_color(self._lane_of(r.algorithm_id))
         self.lbl_banner.setToolTip(f"Input lane colour {col}")
+
+    def load_last_reconstructed_image(self) -> None:
+        """Display the already-reconstructed image from the Algorithms tab in the PSF 2D viewer."""
+        res = self._get_last_result() if self._get_last_result is not None else None
+        if res is None or getattr(res, "image", None) is None:
+            QMessageBox.information(self, "No Reconstructed Image", "Run an imaging algorithm first, then click Use Reconstructed Image.")
+            return
+        img = np.asarray(res.image, dtype=np.float64)
+        if img.ndim == 3:
+            img = img[:, :, img.shape[2] // 2]
+        mag = np.abs(img)
+        mx = float(np.nanmax(mag)) if mag.size else 1.0
+        img_db = 20.0 * np.log10(np.maximum(mag / max(mx, 1e-15), 1e-4))
+        gx = np.asarray(res.grid_x, dtype=np.float64)
+        gy = np.asarray(res.grid_y, dtype=np.float64)
+        self.img.set_image(img_db, gx, gy, levels=(-40.0, 0.0), cmap_name="inferno")
+        self.lbl_banner.setText(safe_text(f"Loaded reconstructed image from '{res.algorithm_id}' — ready to inspect or export."))
+
+    def export_psf_image(self, path: str | None = None) -> str | None:
+        """Export the 2D PSF image (+ colorbar & profile cuts) reliably to PNG."""
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Export PSF Image", "psf_image.png", "PNG (*.png)")
+        if not path:
+            return None
+        self.img.glw.grab().save(path, "PNG")
+        return path
+
+    def export_full_psf_view(self, path: str | None = None) -> str | None:
+        """Export all 4 PSF plots (f, t, 2D PSF, cuts) to a single PNG."""
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Export Full PSF View", "psf_full_view.png", "PNG (*.png)")
+        if not path:
+            return None
+        self._plots_widget.grab().save(path, "PNG")
+        return path
 
     def _lane_of(self, aid: str) -> str:
         registry, _, _ = self._get_context()

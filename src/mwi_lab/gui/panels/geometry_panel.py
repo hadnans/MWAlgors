@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from typing import Callable, Optional
 import numpy as np
@@ -10,12 +11,18 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -119,6 +126,37 @@ class GeometryPanel(QWidget):
         l_arr.addLayout(right_aligned_row(self.btn_preview_arr, self.btn_apply_arr))
         left_lay.addWidget(c_arr)
 
+        # Card 1b: Interactive Antenna Coordinates Editor (add/edit/remove + CSV import/export)
+        self._syncing_coords = False
+        c_coords, l_coords = make_card("Antenna Coordinates (X, Y, Z in m)")
+        self.tbl_coords = QTableWidget(0, 3)
+        self.tbl_coords.setHorizontalHeaderLabels(["X (m)", "Y (m)", "Z (m)"])
+        self.tbl_coords.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tbl_coords.setMinimumHeight(140)
+        self.tbl_coords.setMaximumHeight(220)
+        self.tbl_coords.setAlternatingRowColors(True)
+        self.tbl_coords.itemChanged.connect(self._on_coord_cell_changed)
+        l_coords.addWidget(self.tbl_coords)
+
+        coord_row1 = QHBoxLayout()
+        coord_row1.setSpacing(6)
+        self.btn_add_coord = make_secondary_button("+ Add", "Add a new antenna coordinate row.", self._on_add_coord_row)
+        self.btn_del_coord = make_secondary_button("- Remove", "Remove selected antenna coordinate row(s).", self._on_remove_coord_rows)
+        self.btn_import_csv = make_secondary_button("Import CSV...", "Load antenna coordinates (x, y[, z]) from a CSV file.", self._on_import_coords_csv)
+        self.btn_export_csv = make_secondary_button("Export CSV...", "Save antenna coordinates to a CSV file.", self._on_export_coords_csv)
+        for _b in (self.btn_add_coord, self.btn_del_coord, self.btn_import_csv, self.btn_export_csv):
+            coord_row1.addWidget(_b)
+        l_coords.addLayout(coord_row1)
+
+        self.btn_apply_coords = make_secondary_button(
+            "Apply Coordinates to Dataset",
+            "Attach the edited antenna coordinates to the active dataset (undoable via Ctrl+Z).",
+            self._commit_table_coords,
+        )
+        self.dataset_buttons.append(self.btn_apply_coords)
+        l_coords.addLayout(right_aligned_row(self.btn_apply_coords))
+        left_lay.addWidget(c_coords)
+
         # Card 2: Imaging Domain Bounds
         c_dom, l_dom = make_card("Imaging Domain Bounds")
         f_dom = QFormLayout()
@@ -154,7 +192,11 @@ class GeometryPanel(QWidget):
         add_form_row(f_dom, "X Min", self.sp_xmin)
         add_form_row(f_dom, "X Max", self.sp_xmax)
         add_form_row(f_dom, "Y Min", self.sp_ymin)
+        self.sp_zmin = _make_coord(-0.040, "Minimum Z boundary for 3D volume imaging (meters).")
+        self.sp_zmax = _make_coord(0.040, "Maximum Z boundary for 3D volume imaging (meters).")
         add_form_row(f_dom, "Y Max", self.sp_ymax)
+        add_form_row(f_dom, "Z Min", self.sp_zmin)
+        add_form_row(f_dom, "Z Max", self.sp_zmax)
         add_form_row(f_dom, "Phantom Radius", self.sp_prad)
         l_dom.addLayout(f_dom)
         left_lay.addWidget(c_dom)
@@ -180,8 +222,16 @@ class GeometryPanel(QWidget):
         self.sp_ny.setToolTip("Number of grid pixels along Y.")
         constrain_input(self.sp_ny)
 
+        self.sp_nz = QSpinBox()
+        self.sp_nz.setRange(1, 129)
+        self.sp_nz.setSingleStep(2)
+        self.sp_nz.setSuffix(" px")
+        self.sp_nz.setValue(1)
+        self.sp_nz.setToolTip("Number of slices along Z (1 = 2D plane; >1 = 3D volume for X/Y/Z slicing & 3D Plotly view).")
+        constrain_input(self.sp_nz)
         add_form_row(f_grid, "Grid Nx", self.sp_nx)
         add_form_row(f_grid, "Grid Ny", self.sp_ny)
+        add_form_row(f_grid, "Grid Nz (3D)", self.sp_nz)
         l_grid.addLayout(f_grid)
         left_lay.addWidget(c_grid)
 
@@ -237,9 +287,121 @@ class GeometryPanel(QWidget):
 
     def _preview_built_array(self) -> None:
         pos = self._build_array_from_controls()
+        self.set_coordinates_table(pos)
         freqs = self._last_dataset.frequencies if self._last_dataset is not None else None
         vel = self._last_dataset.propagation_velocity if self._last_dataset is not None else 299_792_458.0
         self._render_geometry(pos, freqs, vel, ground_truth=self._last_dataset.ground_truth if self._last_dataset else None)
+
+    def set_coordinates_table(self, pos: np.ndarray) -> None:
+        """Populate the editable (X, Y, Z) table from an [N, 2..3] numpy array."""
+        self._syncing_coords = True
+        try:
+            arr = np.asarray(pos, dtype=np.float64)
+            if arr.ndim == 1:
+                arr = arr.reshape(-1, 3) if arr.size % 3 == 0 else arr.reshape(-1, 2)
+            self.tbl_coords.setRowCount(arr.shape[0])
+            for r in range(arr.shape[0]):
+                x = float(arr[r, 0]) if arr.shape[1] >= 1 else 0.0
+                y = float(arr[r, 1]) if arr.shape[1] >= 2 else 0.0
+                z = float(arr[r, 2]) if arr.shape[1] >= 3 else 0.0
+                for c, val in enumerate((x, y, z)):
+                    self.tbl_coords.setItem(r, c, QTableWidgetItem(f"{val:.5f}"))
+        finally:
+            self._syncing_coords = False
+
+    def coordinates_from_table(self) -> np.ndarray:
+        """Read all valid rows from the editable (X, Y, Z) table as float64 [N, 3]."""
+        rows: list[list[float]] = []
+        for r in range(self.tbl_coords.rowCount()):
+            vals: list[float] = []
+            for c in range(3):
+                it = self.tbl_coords.item(r, c)
+                try:
+                    vals.append(float(it.text().strip()) if it is not None and it.text().strip() else 0.0)
+                except ValueError:
+                    vals.append(0.0)
+            rows.append(vals)
+        return np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 3), dtype=np.float64)
+
+    def _preview_table_coords(self) -> None:
+        pos = self.coordinates_from_table()
+        if pos.shape[0] == 0:
+            return
+        freqs = self._last_dataset.frequencies if self._last_dataset is not None else None
+        vel = self._last_dataset.propagation_velocity if self._last_dataset is not None else 299_792_458.0
+        self._render_geometry(pos, freqs, vel, ground_truth=self._last_dataset.ground_truth if self._last_dataset else None)
+
+    def _on_coord_cell_changed(self, _item: QTableWidgetItem) -> None:
+        if not self._syncing_coords:
+            self._preview_table_coords()
+
+    def _on_add_coord_row(self) -> None:
+        self._syncing_coords = True
+        try:
+            r = self.tbl_coords.rowCount()
+            self.tbl_coords.insertRow(r)
+            for c in range(3):
+                self.tbl_coords.setItem(r, c, QTableWidgetItem("0.00000"))
+        finally:
+            self._syncing_coords = False
+        self._preview_table_coords()
+
+    def _on_remove_coord_rows(self) -> None:
+        rows = sorted({idx.row() for idx in self.tbl_coords.selectedIndexes()}, reverse=True)
+        if not rows and self.tbl_coords.rowCount() > 0:
+            rows = [self.tbl_coords.rowCount() - 1]
+        self._syncing_coords = True
+        try:
+            for r in rows:
+                self.tbl_coords.removeRow(r)
+        finally:
+            self._syncing_coords = False
+        self._preview_table_coords()
+
+    def _on_import_coords_csv(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import Antenna Coordinates CSV", "", "CSV Files (*.csv);;All Files (*)")
+        if not path:
+            return
+        pts: list[list[float]] = []
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                for row in csv.reader(fh):
+                    nums: list[float] = []
+                    for cell in row:
+                        try:
+                            nums.append(float(cell.strip()))
+                        except ValueError:
+                            pass
+                    if len(nums) >= 2:
+                        pts.append([nums[0], nums[1], nums[2] if len(nums) >= 3 else 0.0])
+        except Exception as exc:
+            QMessageBox.warning(self, "CSV Import Error", str(exc))
+            return
+        if not pts:
+            QMessageBox.warning(self, "CSV Import", "No numeric (x, y[, z]) coordinate rows found in the CSV file.")
+            return
+        self.set_coordinates_table(np.asarray(pts, dtype=np.float64))
+        self._preview_table_coords()
+
+    def _on_export_coords_csv(self) -> None:
+        pos = self.coordinates_from_table()
+        if pos.shape[0] == 0:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export Antenna Coordinates CSV", "antenna_coordinates.csv", "CSV Files (*.csv)")
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["x_m", "y_m", "z_m"])
+            for r in pos:
+                writer.writerow([f"{r[0]:.6f}", f"{r[1]:.6f}", f"{r[2]:.6f}"])
+
+    def _commit_table_coords(self) -> None:
+        pos = self.coordinates_from_table()
+        if pos.shape[0] == 0:
+            return
+        if self._on_apply_array is not None:
+            self._on_apply_array(pos)
 
     def _commit_built_array(self) -> None:
         if self._on_apply_array is not None:
@@ -253,11 +415,20 @@ class GeometryPanel(QWidget):
             x1 = x0 + 0.01
         if y1 - y0 < 1e-4:
             y1 = y0 + 0.01
+        nz = self.sp_nz.value()
+        z_range = None
+        if nz > 1:
+            z0, z1 = sorted((self.sp_zmin.value(), self.sp_zmax.value()))
+            if z1 - z0 < 1e-4:
+                z1 = z0 + 0.01
+            z_range = (z0, z1)
         return ImagingDomain(
             x_range=(x0, x1),
             y_range=(y0, y1),
+            z_range=z_range,
             nx=self.sp_nx.value(),
             ny=self.sp_ny.value(),
+            nz=nz,
             phantom_radius_m=self.sp_prad.value(),
         )
 
@@ -333,4 +504,5 @@ class GeometryPanel(QWidget):
             self.lbl_sampling_warn.style().polish(self.lbl_sampling_warn)
             self.txt_geom_checks.setPlainText("No antenna_positions loaded.")
             return
+        self.set_coordinates_table(ds.antenna_positions)
         self._render_geometry(ds.antenna_positions, ds.frequencies, ds.propagation_velocity, ground_truth=ds.ground_truth)
