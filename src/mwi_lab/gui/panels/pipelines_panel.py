@@ -129,7 +129,10 @@ class PipelinesPanel(QWidget):
 
         br_add_row = QHBoxLayout()
         self.cb_add_branch = QComboBox()
-        self.cb_add_branch.addItems(["das", "dmas", "f_dmas", "cf_das", "gcf_das", "bpa", "mvdr", "itdas"])
+        self.cb_add_branch.addItems([
+            "born_tikhonov", "tv_regularization", "tsvd", "sbl_bayesian_inversion", "csi",
+            "das", "dmas", "f_dmas", "cf_das", "gcf_das", "bpa", "mvdr", "itdas", "tr_music",
+        ])
         constrain_input(self.cb_add_branch, 130, 180)
         btn_add_b = make_secondary_button("Add Branch", "Add reconstruction branch.", self._add_branch)
         btn_rem_b = make_secondary_button("Remove", "Remove selected branch.", self._remove_branch)
@@ -141,11 +144,39 @@ class PipelinesPanel(QWidget):
 
         f_fus = QFormLayout()
         self.cb_fusion = QComboBox()
-        self.cb_fusion.addItems(["weighted_sum", "product", "max", "min"])
+        self.cb_fusion.addItems(["weighted_sum", "product", "max", "min", "mean"])
         constrain_input(self.cb_fusion, 150, 220)
         f_fus.addRow("Fusion Rule:", self.cb_fusion)
         l_br.addLayout(f_fus)
         left_lay.addWidget(c_br)
+
+        # Stage 3: Post-Processing & ML Enhancement
+        c_post, l_post = make_card("Stage 3: Post-Processing & ML Enhancement")
+        self.lst_post = QListWidget()
+        self.lst_post.setMaximumHeight(85)
+        l_post.addWidget(self.lst_post)
+        post_row = QHBoxLayout()
+        self.cb_add_post = QComboBox()
+        self.cb_add_post.addItems([
+            "ml_contrast_enhancer",
+            "richardson_lucy_clean",
+            "adaptive_otsu",
+            "cfar_2d_ca_os",
+            "clutter_adaptive_np_threshold",
+            "detect_targets",
+        ])
+        constrain_input(self.cb_add_post, 170, 240)
+        btn_add_p = make_secondary_button("Add Post/ML", "Append an image post-processing or ML enhancement stage.", self._add_post)
+        btn_rem_p = make_secondary_button("Remove", "Remove selected post-processing stage.", self._remove_post)
+        post_row.addWidget(self.cb_add_post, 1)
+        post_row.addWidget(btn_add_p)
+        post_row.addWidget(btn_rem_p)
+        l_post.addLayout(post_row)
+        self.lbl_chain_guide = QLabel("")
+        self.lbl_chain_guide.setWordWrap(True)
+        self.lbl_chain_guide.setProperty("role", "muted")
+        l_post.addWidget(self.lbl_chain_guide)
+        left_lay.addWidget(c_post)
         left_lay.addStretch(1)
 
         c_log, l_log = make_card("Stage Trace, Validation & Fusion Output")
@@ -179,9 +210,15 @@ class PipelinesPanel(QWidget):
             it = QListWidgetItem(f"{br.op_name} | {br.params}")
             it.setData(Qt.ItemDataRole.UserRole, br)
             self.lst_branches.addItem(it)
+        self.lst_post.clear()
+        for ps in p.postprocess_stages:
+            it = QListWidgetItem(f"{ps.op_name} | {ps.params}")
+            it.setData(Qt.ItemDataRole.UserRole, ps)
+            self.lst_post.addItem(it)
         idx = self.cb_fusion.findText(p.fusion_method)
         if idx >= 0:
             self.cb_fusion.setCurrentIndex(idx)
+        self._update_chain_guide()
 
     def current_pipeline(self) -> HybridPipeline:
         stages: list[PipelineStage] = []
@@ -197,11 +234,18 @@ class PipelinesPanel(QWidget):
         if not branches:
             branches = [PipelineStage("reconstruction", "das", {})]
         base_name = self.cb_presets.currentText() or (self._loaded_pipeline.name if self._loaded_pipeline else "Custom_Pipeline")
+        post_stages: list[PipelineStage] = []
+        for i in range(self.lst_post.count()):
+            ps = self.lst_post.item(i).data(Qt.ItemDataRole.UserRole)
+            if isinstance(ps, PipelineStage):
+                post_stages.append(ps)
+        fusion = "none" if len(branches) <= 1 else self.cb_fusion.currentText()
         return HybridPipeline(
             name=base_name,
             preprocess_stages=stages,
             reconstruction_branches=branches,
-            fusion_method=self.cb_fusion.currentText(),  # type: ignore[arg-type]
+            fusion_method=fusion,  # type: ignore[arg-type]
+            postprocess_stages=post_stages,
         )
 
     def _add_stage(self) -> None:
@@ -224,6 +268,7 @@ class PipelinesPanel(QWidget):
         r = self.lst_stages.currentRow()
         if r >= 0:
             self.lst_stages.takeItem(r)
+            self._update_chain_guide()
 
     def _add_branch(self) -> None:
         aid = self.cb_add_branch.currentText()
@@ -231,6 +276,7 @@ class PipelinesPanel(QWidget):
         it = QListWidgetItem(f"{br.op_name} | {br.params}")
         it.setData(Qt.ItemDataRole.UserRole, br)
         self.lst_branches.addItem(it)
+        self._update_chain_guide()
 
     def _remove_branch(self) -> None:
         if self.lst_branches.count() <= 1:
@@ -238,6 +284,43 @@ class PipelinesPanel(QWidget):
         r = self.lst_branches.currentRow()
         if r >= 0:
             self.lst_branches.takeItem(r)
+            self._update_chain_guide()
+
+    def _add_post(self) -> None:
+        op = self.cb_add_post.currentText()
+        ps = PipelineStage("postprocessing", op, {})
+        it = QListWidgetItem(f"{ps.op_name} | {ps.params}")
+        it.setData(Qt.ItemDataRole.UserRole, ps)
+        self.lst_post.addItem(it)
+        self._update_chain_guide()
+
+    def _remove_post(self) -> None:
+        r = self.lst_post.currentRow()
+        if r >= 0:
+            self.lst_post.takeItem(r)
+            self._update_chain_guide()
+
+    def _update_chain_guide(self) -> None:
+        stages = [self.lst_stages.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst_stages.count())]
+        branches = [self.lst_branches.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst_branches.count())]
+        posts = [self.lst_post.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst_post.count())]
+        st_names = [s.op_name for s in stages if isinstance(s, PipelineStage)]
+        br_names = [b.op_name for b in branches if isinstance(b, PipelineStage)]
+        po_names = [p.op_name for p in posts if isinstance(p, PipelineStage)]
+        time_algos = {"das", "dmas", "f_dmas", "cf_das", "gcf_das", "mvdr", "itdas"}
+        needs_time = any(b in time_algos for b in br_names)
+        has_ifft = "sparam_to_time" in st_names
+        flow = " -> ".join(
+            [p for p in [
+                f"Pre({', '.join(st_names)})" if st_names else "Raw S(f)",
+                f"Recon/Reg({' + '.join(br_names)})" if br_names else "No Recon",
+                f"Post/ML({', '.join(po_names)})" if po_names else "",
+            ] if p]
+        )
+        if needs_time and not has_ifft:
+            self.lbl_chain_guide.setText(f"⚠ Guidance: {flow} — Add 'sparam_to_time' before time-domain beamformers (DAS/DMAS/CF-DAS).")
+        else:
+            self.lbl_chain_guide.setText(f"✓ Compatible Chain: {flow}")
 
     def _on_load_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Load Pipeline YAML/JSON", "", "YAML/JSON (*.yaml *.yml *.json)")

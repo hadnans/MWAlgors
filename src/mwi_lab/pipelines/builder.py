@@ -37,7 +37,7 @@ class HybridPipeline:
     name: str
     preprocess_stages: list[PipelineStage] = field(default_factory=list)
     reconstruction_branches: list[PipelineStage] = field(default_factory=list)
-    fusion_method: Literal["none", "weighted_sum", "coherence_weighted", "product", "mean"] = "none"
+    fusion_method: Literal["none", "weighted_sum", "coherence_weighted", "product", "mean", "max", "min"] = "none"
     fusion_weights: list[float] = field(default_factory=list)
     postprocess_stages: list[PipelineStage] = field(default_factory=list)
 
@@ -131,7 +131,10 @@ def validate_pipeline(
         if br.op_name not in registry:
             errors.append(f"Unknown reconstruction algorithm '{br.op_name}'.")
             continue
-        comp = check_algorithm_compatibility(registry[br.op_name].manifest, sim_ds, context=context)
+        eff_ctx = dict(context or {})
+        if sim_ds.antenna_positions is not None and sim_ds.S is not None and sim_ds.frequencies is not None:
+            eff_ctx["has_forward_model"] = True
+        comp = check_algorithm_compatibility(registry[br.op_name].manifest, sim_ds, context=eff_ctx)
         if not comp.can_run:
             errors.append(f"Branch '{br.op_name}' incompatible: {'; '.join(comp.reasons)}")
         warnings.extend(comp.warnings)
@@ -214,6 +217,10 @@ def execute_pipeline(
             comb = np.ones_like(norms[0])
             for ni in norms:
                 comb = comb * np.maximum(ni, 0.0)
+        elif method == "max":
+            comb = np.max(norms, axis=0)
+        elif method == "min":
+            comb = np.min(norms, axis=0)
         else:
             raise ValueError(f"Unsupported fusion_method: {method}")
 
@@ -232,8 +239,29 @@ def execute_pipeline(
         fused.finalize_representations()
 
     for post in pipeline.postprocess_stages:
-        if post.op_name == "detect_targets":
+        op_p = post.op_name
+        if op_p == "detect_targets":
             detect_targets(fused, domain, **post.params)
+        elif op_p == "ml_contrast_enhancer":
+            # Self-contained ML-style multi-scale contrast + soft-threshold shrinkage denoiser
+            from scipy.ndimage import gaussian_filter
+            arr = np.asarray(fused.normalized_image, dtype=np.float64)
+            sigma = float(post.params.get("sigma", 1.2))
+            gain = float(post.params.get("contrast_gain", 1.5))
+            thresh_q = float(post.params.get("noise_quantile", 0.55))
+            smooth = gaussian_filter(arr, sigma=sigma)
+            detail = arr - smooth
+            enh = np.maximum(smooth + gain * detail, 0.0)
+            tau = float(np.quantile(enh, np.clip(thresh_q, 0.0, 0.95))) * 0.65
+            enh = np.maximum(enh - tau, 0.0)
+            fused.intensity = enh
+            fused.processing_history.append("post:ml_contrast_enhancer")
+            fused.finalize_representations()
+        elif op_p in registry and registry[op_p].kind == "postprocess":
+            from mwi_lab.algorithms.registry import run_entry
+            out_post = run_entry(registry, op_p, ds, domain, post.params, last_result=fused)
+            if isinstance(out_post, ReconstructionResult):
+                fused = out_post
 
     return fused, branch_results, report
 
@@ -325,5 +353,50 @@ def get_preset_pipelines() -> dict[str, HybridPipeline]:
                 PipelineStage("reconstruction", "cf_das", {}),
             ],
             fusion_method="product",
+        ),
+        "Guided: Tikhonov Regularization + DAS -> ML Enhancement": HybridPipeline(
+            name="Guided_Tikhonov_DAS_ML",
+            preprocess_stages=[
+                PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8, "keep_complex": True}),
+                PipelineStage("clutter", "time_background_sub", {"mode": "spatial_average"}),
+            ],
+            reconstruction_branches=[
+                PipelineStage("reconstruction", "born_tikhonov", {}),
+                PipelineStage("reconstruction", "das", {}),
+            ],
+            fusion_method="weighted_sum",
+            fusion_weights=[0.5, 0.5],
+            postprocess_stages=[
+                PipelineStage("postprocessing", "ml_contrast_enhancer", {"sigma": 1.2, "contrast_gain": 1.5}),
+                PipelineStage("postprocessing", "detect_targets", {}),
+            ],
+        ),
+        "Guided: SVD Clutter -> CF-DAS -> CLEAN Deconvolution": HybridPipeline(
+            name="Guided_SVD_CFDAS_CLEAN",
+            preprocess_stages=[
+                PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8, "keep_complex": True}),
+                PipelineStage("clutter", "svd_clutter", {"n_clutter_components": 1, "domain_target": "time"}),
+            ],
+            reconstruction_branches=[
+                PipelineStage("reconstruction", "cf_das", {}),
+            ],
+            fusion_method="none",
+            postprocess_stages=[
+                PipelineStage("postprocessing", "richardson_lucy_clean", {}),
+            ],
+        ),
+        "Guided: TV Regularization + DMAS -> Otsu Mask": HybridPipeline(
+            name="Guided_TV_DMAS_Otsu",
+            preprocess_stages=[
+                PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8, "keep_complex": True}),
+            ],
+            reconstruction_branches=[
+                PipelineStage("reconstruction", "tv_regularization", {}),
+                PipelineStage("reconstruction", "dmas", {"filtered": False}),
+            ],
+            fusion_method="product",
+            postprocess_stages=[
+                PipelineStage("postprocessing", "adaptive_otsu", {}),
+            ],
         ),
     }

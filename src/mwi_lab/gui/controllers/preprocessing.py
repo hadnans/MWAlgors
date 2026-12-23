@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 from typing import Any
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from mwi_lab.gui.dialogs import CalibrationDialog
 from mwi_lab.gui.state import BackgroundMedium
@@ -189,12 +189,62 @@ class PreprocessingController:
             if not os_headless():
                 QMessageBox.warning(self, "Preprocessing Guard", str(exc))
 
+    def _on_load_empty_reference_s2p(self, paths: list[str] | None = None) -> None:
+        """Load an empty-phantom .s2p scan as reference_S for differential subtraction."""
+        if self.dataset is None:
+            return
+        if paths is None:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, "Select Empty / Background Reference .s2p Files", "", "Touchstone (*.s1p *.s2p *.s*p);;All (*)"
+            )
+        if not paths:
+            return
+        try:
+            from mwi_lab.io.multi_s2p import assemble_multi_s2p
+            ref_ds, _rep = assemble_multi_s2p(paths, allow_frequency_interpolation=True, name="empty_reference")
+            out = self.dataset.copy()
+            if ref_ds.S is not None and out.S is not None:
+                if ref_ds.S.shape == out.S.shape:
+                    out.reference_S = ref_ds.S.copy()
+                else:
+                    S_ref = np.zeros_like(out.S)
+                    n0 = min(out.S.shape[0], ref_ds.S.shape[0])
+                    if out.S.ndim == 3 and ref_ds.S.ndim == 3:
+                        n1 = min(out.S.shape[1], ref_ds.S.shape[1])
+                        for i in range(n0):
+                            for j in range(n1):
+                                S_ref[i, j, :] = np.interp(out.frequencies, ref_ds.frequencies, np.real(ref_ds.S[i, j, :])) + 1j * np.interp(out.frequencies, ref_ds.frequencies, np.imag(ref_ds.S[i, j, :]))
+                    elif out.S.ndim == 2 and ref_ds.S.ndim == 2:
+                        for i in range(n0):
+                            S_ref[i, :] = np.interp(out.frequencies, ref_ds.frequencies, np.real(ref_ds.S[i, :])) + 1j * np.interp(out.frequencies, ref_ds.frequencies, np.imag(ref_ds.S[i, :]))
+                    out.reference_S = S_ref
+            out.processing_history.append(f"load_empty_reference(files={len(paths)})")
+            self._push_dataset_step(out)
+            self.preprocessing_panel.cb_bg_mode.setCurrentText("empty_reference")
+            self.state.status_message.emit(f"Loaded empty reference scan ({len(paths)} files). Click Apply to subtract.")
+        except Exception as exc:  # noqa: BLE001
+            self._show_error("Empty Reference Load Error", str(exc))
+
     def _on_bg_sub(self) -> None:
         if self.dataset is None:
             return
         try:
             mode = self.preprocessing_panel.cb_bg_mode.currentText()
-            if self.dataset.time_signals is not None:
+            rot_shift = int(self.preprocessing_panel.sp_rot_shift.value()) if hasattr(self.preprocessing_panel, "sp_rot_shift") else 1
+            if mode == "rotational_differential" and rot_shift > 1:
+                ds = self.dataset.copy()
+                if ds.time_signals is not None:
+                    if ds.time_signals.ndim == 3:
+                        ds.time_signals = ds.time_signals - np.roll(np.roll(ds.time_signals, -rot_shift, axis=0), -rot_shift, axis=1)
+                    else:
+                        ds.time_signals = ds.time_signals - np.roll(ds.time_signals, -rot_shift, axis=0)
+                elif ds.S is not None:
+                    if ds.S.ndim == 3:
+                        ds.S = ds.S - np.roll(np.roll(ds.S, -rot_shift, axis=0), -rot_shift, axis=1)
+                    else:
+                        ds.S = ds.S - np.roll(ds.S, -rot_shift, axis=0)
+                ds.processing_history.append(f"rotational_differential(shift={rot_shift})")
+            elif self.dataset.time_signals is not None:
                 ds = subtract_time_background(self.dataset, mode=mode)  # type: ignore[arg-type]
             else:
                 ds = subtract_frequency_reference(self.dataset, mode=mode)  # type: ignore[arg-type]

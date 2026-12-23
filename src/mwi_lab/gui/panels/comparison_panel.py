@@ -7,8 +7,13 @@ import numpy as np
 import pandas as pd
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QFileDialog,
+    QFrame,
+    QScrollArea,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -44,6 +49,7 @@ class ComparisonPanel(QWidget):
         self,
         on_compare: Callable[[], None],
         on_channel_reduction: Callable[[], None],
+        on_multi_compare: Optional[Callable[[], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -164,6 +170,58 @@ class ComparisonPanel(QWidget):
         )
         ds_lay.addWidget(self.plot_ds_cmp, 1)
 
+        # Tab 0: 1-Click Multi-Algorithm Comparison (2-5 algorithms side-by-side + metric cards)
+        tab_multi = QWidget()
+        m_lay = QVBoxLayout(tab_multi)
+        m_lay.setContentsMargins(6, 6, 6, 6)
+        m_lay.setSpacing(6)
+        sel_bar = QHBoxLayout()
+        sel_bar.addWidget(QLabel("Select 2–5 algorithms:"))
+        self._multi_checks: dict[str, QCheckBox] = {}
+        default_checked = {"das", "dmas", "cf_das", "bpa"}
+        for aid, lbl in [
+            ("das", "DAS"),
+            ("dmas", "DMAS"),
+            ("cf_das", "CF-DAS"),
+            ("gcf_das", "GCF-DAS"),
+            ("bpa", "BPA"),
+            ("born_tikhonov", "Tikhonov"),
+            ("tv_regularization", "TV Reg"),
+            ("csi", "CSI"),
+        ]:
+            chk = QCheckBox(lbl)
+            chk.setChecked(aid in default_checked)
+            self._multi_checks[aid] = chk
+            sel_bar.addWidget(chk)
+        sel_bar.addStretch(1)
+        self.btn_multi_cmp = make_primary_button(
+            "Run 1-Click Comparison",
+            "Run the 2–5 checked algorithms on the active dataset and display side-by-side images + SCR/CNR/SMR/FWHM cards.",
+            on_multi_compare,
+        )
+        self.btn_multi_cmp.setEnabled(on_multi_compare is not None)
+        self.dataset_buttons.append(self.btn_multi_cmp)
+        self.btn_export_multi = make_secondary_button(
+            "Export PNG...",
+            "Save the side-by-side multi-algorithm comparison grid as PNG.",
+            self._export_multi_png,
+        )
+        sel_bar.addWidget(self.btn_export_multi)
+        sel_bar.addWidget(self.btn_multi_cmp)
+        m_lay.addLayout(sel_bar)
+
+        self.multi_cards_host = QWidget()
+        self.multi_cards_lay = QHBoxLayout(self.multi_cards_host)
+        self.multi_cards_lay.setContentsMargins(4, 4, 4, 4)
+        self.multi_cards_lay.setSpacing(10)
+        self.multi_cards_lay.addWidget(QLabel("Select 2–5 algorithms above and click 'Run 1-Click Comparison'."))
+        scroll_m = QScrollArea()
+        scroll_m.setWidgetResizable(True)
+        scroll_m.setWidget(self.multi_cards_host)
+        m_lay.addWidget(scroll_m, 1)
+        self._last_multi_records: list[ExperimentRecord] = []
+
+        bot_tabs.addTab(tab_multi, safe_text("1-Click Multi-Algorithm Comparison"))
         bot_tabs.addTab(tab_cr, safe_text("Metrics & Channel Reduction"))
         bot_tabs.addTab(tab_img, safe_text("Synced Image Side-by-Side / Diff"))
         bot_tabs.addTab(tab_ds, safe_text("Dataset Raw vs Active"))
@@ -263,3 +321,68 @@ class ComparisonPanel(QWidget):
                     color=CURVE_COLORS[idx % len(CURVE_COLORS)],
                     width=2.0,
                 )
+
+    def selected_multi_algorithms(self) -> list[str]:
+        return [aid for aid, chk in self._multi_checks.items() if chk.isChecked()]
+
+    def show_multi_comparison(self, records: list[ExperimentRecord], db_floor: float = -35.0) -> None:
+        """Render side-by-side images + SCR/CNR/SMR/FWHM/Runtime cards for 2-5 compared runs."""
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from io import BytesIO
+
+        self._last_multi_records = list(records)
+        while self.multi_cards_lay.count():
+            item = self.multi_cards_lay.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+        eps = 10.0 ** (db_floor / 10.0)
+        for rec in records:
+            card = QFrame()
+            card.setFrameShape(QFrame.Shape.StyledPanel)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(8, 8, 8, 8)
+            cl.setSpacing(4)
+            title = QLabel(f"<b>{safe_text(rec.result.algorithm_name)}</b>")
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cl.addWidget(title)
+
+            arr = np.asarray(rec.result.normalized_image, dtype=np.float64)
+            sl = arr[:, :, arr.shape[2] // 2] if arr.ndim == 3 else arr
+            disp = np.clip(10.0 * np.log10(np.maximum(sl, eps)), db_floor, 0.0)
+            fig, ax = plt.subplots(figsize=(2.8, 2.5), dpi=100)
+            fig.patch.set_facecolor("#0f172a")
+            ax.imshow(disp, origin="lower", cmap="inferno", vmin=db_floor, vmax=0.0, aspect="equal")
+            ax.axis("off")
+            fig.tight_layout(pad=0.1)
+            buf = BytesIO()
+            fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+            plt.close(fig)
+            pix = QPixmap.fromImage(QImage.fromData(buf.getvalue(), "PNG"))
+            lbl_img = QLabel()
+            lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl_img.setPixmap(pix)
+            cl.addWidget(lbl_img)
+
+            m = rec.metrics or {}
+            def _f(k: str, s: float = 1.0, u: str = "") -> str:
+                v = m.get(k)
+                return f"{float(v)*s:.2f}{u}" if isinstance(v, (int, float)) and np.isfinite(v) else "—"
+            kpi = QLabel(
+                f"SCR: <b>{_f('SCR_dB', 1.0, ' dB')}</b> | CNR: <b>{_f('CNR_dB', 1.0, ' dB')}</b><br>"
+                f"SMR: <b>{_f('SMR_dB', 1.0, ' dB')}</b> | FWHM: <b>{_f('fwhm_x_m', 1e3, ' mm')}</b><br>"
+                f"Runtime: <b>{rec.result.runtime_s:.3f} s</b>"
+            )
+            kpi.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cl.addWidget(kpi)
+            self.multi_cards_lay.addWidget(card)
+        self.multi_cards_lay.addStretch(1)
+
+    def _export_multi_png(self) -> None:
+        if not self._last_multi_records:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export Side-by-Side Comparison PNG", "multi_algo_comparison.png", "PNG (*.png)")
+        if path:
+            self.multi_cards_host.grab().save(path, "PNG")

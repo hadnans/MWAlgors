@@ -81,6 +81,36 @@ class ExportController:
             df_m.to_csv(Path(out) / "markers.csv", index=False)
         self.export_panel.record_export_path(out, f"Exported complete experiment bundle to:\n{out}")
 
+    def _on_export_lab_report(self) -> None:
+        if self.dataset is None and self.last_result is None:
+            if not os_headless():
+                QMessageBox.information(self, "Nothing to Report", "Load a dataset or run an algorithm first.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Select Lab Report Output Directory")
+        if not folder:
+            return
+        from mwi_lab.export.lab_report import generate_lab_report
+        recs = list(getattr(self.experiment_mgr, "records", []))
+        if recs:
+            results = [r.result for r in recs[-6:]]
+            metrics_list = [r.metrics for r in recs[-6:]]
+        elif self.last_result is not None:
+            results = [self.last_result]
+            metrics_list = [self.last_metrics or {}]
+        else:
+            results, metrics_list = [], []
+        html_p, pdf_p = generate_lab_report(
+            self.dataset,
+            results=results,
+            metrics_list=metrics_list,
+            output_dir=folder,
+            db_floor=self.algorithms_panel.sp_db_floor.value(),
+        )
+        self.export_panel.record_export_path(
+            str(html_p),
+            f"1-Click Lab Report generated:\n  HTML: {html_p}\n  PDF:  {pdf_p}",
+        )
+
     def _on_build_report(self) -> None:
         if self.last_result is None or self.dataset is None:
             if not os_headless():

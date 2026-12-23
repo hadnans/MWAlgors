@@ -153,6 +153,10 @@ class AlgorithmsController:
         from mwi_lab.algorithms.registry import run_entry
 
         entry = self.registry[aid]
+        if aid in ("solt", "trl", "two_x_thru", "afr", "ref_plane_ext") and self.dataset is not None:
+            from mwi_lab.gui.dialogs import CalibrationDialog
+            CalibrationDialog(self.dataset, self._push_dataset_step, self, initial_tab=aid).exec()
+            return
         if entry.kind == "unavailable":
             msg = f"{entry.manifest.name}: {entry.manifest.implementation_status}"
             self.state.status_message.emit(msg)
@@ -202,6 +206,8 @@ class AlgorithmsController:
         self.algorithms_panel.redraw_image(self.last_result, ground_truth_xy=gt_xy)
         self.algorithms_panel.show_metrics(rec.metrics)
         self.comparison_panel.refresh_history(self.experiment_mgr.records)
+        if getattr(self.algorithms_panel, "chk_multi_window", None) is not None and self.algorithms_panel.chk_multi_window.isChecked():
+            self._on_popout_result_window(result=rec.result, metrics=rec.metrics)
 
     def _on_cancel_algorithm(self) -> None:
         if self._active_algo_task_id is not None:
@@ -213,6 +219,45 @@ class AlgorithmsController:
         if self.dataset and self.dataset.ground_truth and isinstance(self.dataset.ground_truth.get("targets"), list):
             gt_xy = [(float(t["x"]), float(t["y"])) for t in self.dataset.ground_truth["targets"] if "x" in t and "y" in t]
         self.algorithms_panel.redraw_image(self.last_result, ground_truth_xy=gt_xy)
+
+    def _on_popout_result_window(
+        self,
+        result: ReconstructionResult | None = None,
+        metrics: dict[str, Any] | None = None,
+    ) -> Any:
+        res = result if result is not None else self.last_result
+        if res is None:
+            return None
+        from mwi_lab.gui.result_window import AlgorithmResultWindow
+        gt_xy: list[tuple[float, float]] = []
+        if self.dataset and self.dataset.ground_truth and isinstance(self.dataset.ground_truth.get("targets"), list):
+            gt_xy = [(float(t["x"]), float(t["y"])) for t in self.dataset.ground_truth["targets"] if "x" in t and "y" in t]
+        met = metrics if metrics is not None else getattr(self.state, "last_metrics", {})
+
+        def _provider() -> tuple[ReconstructionResult | None, list[tuple[float, float]]]:
+            cur_gt: list[tuple[float, float]] = []
+            if self.dataset and self.dataset.ground_truth and isinstance(self.dataset.ground_truth.get("targets"), list):
+                cur_gt = [(float(t["x"]), float(t["y"])) for t in self.dataset.ground_truth["targets"] if "x" in t and "y" in t]
+            return self.last_result, cur_gt
+
+        win = AlgorithmResultWindow(
+            res,
+            metrics=met,
+            ground_truth_xy=gt_xy,
+            scale_text=self.algorithms_panel.cb_scale.currentText(),
+            db_floor=self.algorithms_panel.sp_db_floor.value(),
+            cmap_name=self.algorithms_panel.cb_cmap.currentText(),
+            on_refresh_provider=_provider,
+            parent=None,
+        )
+        if not hasattr(self, "_result_windows"):
+            self._result_windows: list[Any] = []
+        self._result_windows.append(win)
+        offset = 28 * ((len(self._result_windows) - 1) % 6)
+        win.move(self.x() + 80 + offset, self.y() + 60 + offset)
+        win.show()
+        win.raise_()
+        return win
 
 
     # ---- Hybrid Pipeline Actions ----

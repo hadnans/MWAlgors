@@ -22,6 +22,56 @@ class StudiesController:
     """Comparison, channel reduction, parameter optimization, the ML / DL lab and the recommender."""
 
     # ---- Comparison & Channel Reduction Actions ----
+    def _on_run_multi_compare(self) -> None:
+        if self.dataset is None:
+            if not os_headless():
+                QMessageBox.information(self, "No Dataset", "Load or generate a dataset first.")
+            return
+        algos = self.comparison_panel.selected_multi_algorithms()
+        if len(algos) < 2 or len(algos) > 5:
+            if not os_headless():
+                QMessageBox.warning(self, "Select 2–5 Algorithms", f"Please check between 2 and 5 algorithms (currently {len(algos)}).")
+            return
+        ds = self.dataset
+        if ds.time_signals is None and ds.S is not None and ds.frequencies is not None:
+            ds = sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+        domain = self._current_domain()
+        ctx = dict(self.context_flags)
+        if ds.antenna_positions is not None and ds.S is not None and ds.frequencies is not None:
+            ctx["has_forward_model"] = True
+
+        def _task() -> Any:
+            from mwi_lab.core.compatibility import check_algorithm_compatibility
+            recs = []
+            skipped = []
+            for aid in algos:
+                if aid not in self.registry:
+                    continue
+                comp = check_algorithm_compatibility(self.registry[aid].manifest, ds, context=ctx)
+                if not comp.can_run:
+                    skipped.append(aid)
+                    continue
+                recs.append(self.experiment_mgr.run_and_record(ds, domain, aid, context=ctx))
+            return recs, skipped
+
+        def _done(out: Any) -> None:
+            recs, skipped = out
+            self.comparison_panel.refresh_history(self.experiment_mgr.records)
+            if recs:
+                self.comparison_panel.show_multi_comparison(recs, db_floor=self.algorithms_panel.sp_db_floor.value())
+            msg = f"1-Click Comparison complete ({len(recs)} algorithms)."
+            if skipped:
+                msg += f" Skipped incompatible: {', '.join(skipped)}"
+            self.state.status_message.emit(msg)
+
+        self._run_async(
+            _task,
+            _done,
+            f"Comparing {len(algos)} algorithms ({', '.join(algos)})...",
+            trigger_widgets=[self.comparison_panel.btn_multi_cmp],
+            guard_dataset=True,
+        )
+
     def _on_compare_runs(self) -> None:
         df, warns = self.experiment_mgr.compare_records(self.experiment_mgr.records)
         self.comparison_panel.txt_comp_out.setPlainText(df.to_string(index=False) + "\n\nWarnings:\n" + "\n".join(warns))

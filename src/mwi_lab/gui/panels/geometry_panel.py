@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from pathlib import Path
 from typing import Callable, Optional
 import numpy as np
 import pyqtgraph as pg
@@ -315,15 +316,27 @@ class GeometryPanel(QWidget):
             "Re-orient the S-matrix using the edited Tx/Rx antenna numbers below (Ctrl+Z to undo).",
             self._on_commit_file_remap,
         )
+        self.btn_save_setup = make_secondary_button(
+            "Save Setup JSON...",
+            "Save antenna coordinates, active antennas, and Tx/Rx file mapping to a reusable JSON preset.",
+            self._on_save_setup_json,
+        )
+        self.btn_load_setup = make_secondary_button(
+            "Load Setup JSON...",
+            "Load a saved antenna coordinates + active subset + Tx/Rx mapping JSON preset.",
+            self._on_load_setup_json,
+        )
         f_top.addWidget(self.lbl_file_map, 1)
+        f_top.addWidget(self.btn_save_setup)
+        f_top.addWidget(self.btn_load_setup)
         f_top.addWidget(self.btn_apply_remap)
         files_lay.addLayout(f_top)
 
-        self.tbl_file_map = QTableWidget(0, 5)
-        self.tbl_file_map.setHorizontalHeaderLabels(["File (.sXp)", "Tx Antenna #", "Rx Antenna #", "Freq (GHz)", "Pts"])
+        self.tbl_file_map = QTableWidget(0, 6)
+        self.tbl_file_map.setHorizontalHeaderLabels(["File (.sXp)", "Tx #", "Rx #", "Reflection", "Transmission", "Cable Check"])
         self.tbl_file_map.verticalHeader().setVisible(False)
         self.tbl_file_map.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for _c in (1, 2, 3, 4):
+        for _c in (1, 2, 3, 4, 5):
             self.tbl_file_map.horizontalHeader().setSectionResizeMode(_c, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_file_map.setAlternatingRowColors(True)
         files_lay.addWidget(self.tbl_file_map, 1)
@@ -527,6 +540,36 @@ class GeometryPanel(QWidget):
             self.plot_geom.plot(
                 pos_ok[:, 0], pos_ok[:, 1], pen=None, symbol="o", symbolBrush="#14B8A6", symbolPen="#FFFFFF", symbolSize=9, name="Antennas"
             )
+            # Numbered antenna labels (1..N)
+            n_pos = pos_ok.shape[0]
+            label_step = 1 if n_pos <= 24 else max(1, n_pos // 16)
+            for idx_a in range(0, n_pos, label_step):
+                txt = pg.TextItem(f"{idx_a + 1}", color="#E2E8F0", anchor=(0.5, 1.25))
+                self.plot_geom.addItem(txt)
+                txt.setPos(float(pos_ok[idx_a, 0]), float(pos_ok[idx_a, 1]))
+            # Directional Tx -> Rx link arrows
+            ds_cur = self._last_dataset
+            if ds_cur is not None and ds_cur.tx_rx_pairs is not None and len(ds_cur.tx_rx_pairs) > 0:
+                pairs_draw = [(int(tx), int(rx)) for tx, rx in ds_cur.tx_rx_pairs if int(tx) != int(rx) and int(tx) < n_pos and int(rx) < n_pos]
+                if 0 < len(pairs_draw) <= 64:
+                    xs_l, ys_l = [], []
+                    for tx, rx in pairs_draw:
+                        x0, y0 = float(pos_ok[tx, 0]), float(pos_ok[tx, 1])
+                        x1, y1 = float(pos_ok[rx, 0]), float(pos_ok[rx, 1])
+                        xs_l.extend([x0, x1, np.nan])
+                        ys_l.extend([y0, y1, np.nan])
+                        ang_deg = float(np.degrees(np.arctan2(y1 - y0, x1 - x0)))
+                        mx, my = x0 + 0.65 * (x1 - x0), y0 + 0.65 * (y1 - y0)
+                        arr_it = pg.ArrowItem(angle=180.0 - ang_deg, tipAngle=30, headLen=9, brush="#F59E0B", pen=None)
+                        arr_it.setPos(mx, my)
+                        self.plot_geom.addItem(arr_it)
+                    self.plot_geom.plot(
+                        np.asarray(xs_l, dtype=np.float64),
+                        np.asarray(ys_l, dtype=np.float64),
+                        pen=pg.mkPen("#F59E0B", width=1.1, style=Qt.PenStyle.DashLine),
+                        connect="finite",
+                        name="Tx → Rx Links",
+                    )
 
         # Imaging domain box & phantom circle
         x0, x1 = sorted((self.sp_xmin.value(), self.sp_xmax.value()))
@@ -568,6 +611,8 @@ class GeometryPanel(QWidget):
 
     def refresh(self, ds: MWIDataset | None) -> None:
         self._last_dataset = ds
+        if ds is not None:
+            self._populate_file_mapping_table(ds)
         if ds is None or ds.antenna_positions is None:
             self.plot_geom.clear()
             self.lbl_sampling_warn.setText("No antenna_positions loaded (use Array Builder above or load geometry).")
@@ -673,19 +718,31 @@ class GeometryPanel(QWidget):
             ]
         self.tbl_file_map.setRowCount(len(recs))
         for i, rec in enumerate(recs):
+            tx_i = int(rec.get("tx_idx", 0))
+            rx_i = int(rec.get("rx_idx", 0))
             fn = QTableWidgetItem(str(rec.get("filename", "")))
             fn.setFlags(fn.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            tx_it = QTableWidgetItem(str(int(rec.get("tx_idx", 0)) + 1))
-            rx_it = QTableWidgetItem(str(int(rec.get("rx_idx", 0)) + 1))
-            fr = QTableWidgetItem(f"{float(rec.get('f_min_hz', 0))/1e9:.2f}–{float(rec.get('f_max_hz', 0))/1e9:.2f}")
-            fr.setFlags(fr.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            nf = QTableWidgetItem(str(rec.get("n_freq", "")))
-            nf.setFlags(nf.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tx_it = QTableWidgetItem(str(tx_i + 1))
+            rx_it = QTableWidgetItem(str(rx_i + 1))
+            refl_s = str(rec.get("reflection_channels") or f"S11 (Ant {tx_i + 1})")
+            trans_s = str(rec.get("transmission_channels") or (f"S21 (Ant {tx_i + 1}→{rx_i + 1})" if tx_i != rx_i else "Monostatic"))
+            cable_s = str(rec.get("cable_status") or "OK")
+            it_refl = QTableWidgetItem(refl_s)
+            it_refl.setFlags(it_refl.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            it_trans = QTableWidgetItem(trans_s)
+            it_trans.setFlags(it_trans.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            it_cab = QTableWidgetItem(cable_s)
+            it_cab.setFlags(it_cab.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if cable_s.startswith("WARN"):
+                it_cab.setForeground(pg.mkColor("#F59E0B"))
+            else:
+                it_cab.setForeground(pg.mkColor("#22C55E"))
             self.tbl_file_map.setItem(i, 0, fn)
             self.tbl_file_map.setItem(i, 1, tx_it)
             self.tbl_file_map.setItem(i, 2, rx_it)
-            self.tbl_file_map.setItem(i, 3, fr)
-            self.tbl_file_map.setItem(i, 4, nf)
+            self.tbl_file_map.setItem(i, 3, it_refl)
+            self.tbl_file_map.setItem(i, 4, it_trans)
+            self.tbl_file_map.setItem(i, 5, it_cab)
         self.btn_apply_remap.setEnabled(bool((ds.metadata or {}).get("file_records")))
 
     def _on_commit_file_remap(self) -> None:
@@ -712,3 +769,48 @@ class GeometryPanel(QWidget):
             updated.append(rec_new)
         if self._on_remap_file_pairs is not None:
             self._on_remap_file_pairs(updated)
+
+    def _on_save_setup_json(self, path: str | None = None) -> str | None:
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Save .sXp Setup Preset", "mwi_setup_preset.json", "JSON (*.json)")
+        if not path:
+            return None
+        pos = self.coordinates_from_table()
+        recs = []
+        for i in range(self.tbl_file_map.rowCount()):
+            recs.append({
+                "filename": self.tbl_file_map.item(i, 0).text() if self.tbl_file_map.item(i, 0) else "",
+                "tx_idx": int(self.tbl_file_map.item(i, 1).text()) - 1 if self.tbl_file_map.item(i, 1) else 0,
+                "rx_idx": int(self.tbl_file_map.item(i, 2).text()) - 1 if self.tbl_file_map.item(i, 2) else 0,
+            })
+        payload = {
+            "antenna_positions": pos.tolist(),
+            "active_antennas": self.selected_antenna_indices(),
+            "file_records": recs,
+        }
+        Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def _on_load_setup_json(self, path: str | None = None) -> bool:
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Load .sXp Setup Preset", "", "JSON (*.json)")
+        if not path:
+            return False
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if "antenna_positions" in data and data["antenna_positions"]:
+            pos = np.asarray(data["antenna_positions"], dtype=np.float64)
+            self.set_coordinates_table(pos)
+            if self._on_apply_array is not None:
+                self._on_apply_array(pos)
+        if "active_antennas" in data:
+            active_set = set(int(i) for i in data["active_antennas"])
+            self._syncing_active_ant = True
+            try:
+                for i in range(self.tbl_active_ant.rowCount()):
+                    it = self.tbl_active_ant.item(i, 0)
+                    if it is not None:
+                        it.setCheckState(Qt.CheckState.Checked if i in active_set else Qt.CheckState.Unchecked)
+            finally:
+                self._syncing_active_ant = False
+            self._on_active_ant_toggled()
+        return True

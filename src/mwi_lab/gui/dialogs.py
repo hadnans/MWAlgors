@@ -38,6 +38,7 @@ from mwi_lab.preprocessing.calibration import (
     apply_2x_thru_deembedding,
     apply_afr_deembedding,
     apply_reference_plane_extension,
+    apply_sol_1port_calibration,
     apply_solt_calibration,
     apply_trl_calibration,
 )
@@ -65,7 +66,7 @@ def _pick(parent: QWidget, caption: str, ed: QLineEdit) -> None:
 class CalibrationDialog(QDialog):
     """VNA Calibration (#20 SOLT, #21 TRL) & De-embedding (#23 2x-Thru, #24 AFR, Ref-Plane)."""
 
-    def __init__(self, dataset: MWIDataset, on_calibrated: Callable[[MWIDataset], None], parent: Optional[QWidget] = None) -> None:
+    def __init__(self, dataset: MWIDataset, on_calibrated: Callable[[MWIDataset], None], parent: Optional[QWidget] = None, initial_tab: Optional[str] = None) -> None:
         super().__init__(parent)
         self.dataset = dataset
         self.on_calibrated = on_calibrated
@@ -145,6 +146,24 @@ class CalibrationDialog(QDialog):
         f_2x.addRow(right_aligned_row(btn_2x, btn_afr))
         tabs.addTab(t_2x, "2x-Thru / AFR")
 
+        # 5. 1-Port SOL Calibration (3-term error box)
+        t_sol1 = QWidget()
+        f_sol1 = QFormLayout(t_sol1)
+        self.ed_sol1_s, w1s = _file_picker_row(self, "Measured 1-Port Short (.s1p/.s2p)")
+        self.ed_sol1_o, w1o = _file_picker_row(self, "Measured 1-Port Open (.s1p/.s2p)")
+        self.ed_sol1_l, w1l = _file_picker_row(self, "Measured 1-Port Load (.s1p/.s2p)")
+        f_sol1.addRow("Short:", w1s)
+        f_sol1.addRow("Open:", w1o)
+        f_sol1.addRow("Load:", w1l)
+        btn_sol1 = make_primary_button("Apply 1-Port SOL Calibration", slot=self._run_sol_1port)
+        f_sol1.addRow(right_aligned_row(btn_sol1))
+        tabs.addTab(t_sol1, "1-Port SOL")
+
+        if initial_tab:
+            tab_map = {"ref_plane_ext": 0, "solt": 1, "trl": 2, "two_x_thru": 3, "afr": 3, "sol_1port": 4}
+            if initial_tab in tab_map:
+                tabs.setCurrentIndex(tab_map[initial_tab])
+
         lay.addWidget(tabs, 1)
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         btns.rejected.connect(self.reject)
@@ -157,6 +176,24 @@ class CalibrationDialog(QDialog):
             self.accept()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Calibration Guard", str(exc))
+
+    def _run_sol_1port(self) -> None:
+        try:
+            if not (self.ed_sol1_s.text() and self.ed_sol1_o.text() and self.ed_sol1_l.text()):
+                raise ValueError("Provide Short, Open, and Load Touchstone files.")
+            n_s = rf.Network(self.ed_sol1_s.text())
+            n_o = rf.Network(self.ed_sol1_o.text())
+            n_l = rf.Network(self.ed_sol1_l.text())
+            out = apply_sol_1port_calibration(
+                self.dataset,
+                measured_short=n_s.s[:, 0, 0],
+                measured_open=n_o.s[:, 0, 0],
+                measured_load=n_l.s[:, 0, 0],
+            )
+            self.on_calibrated(out)
+            self.accept()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "1-Port SOL Guard", str(exc))
 
     def _run_solt(self) -> None:
         try:

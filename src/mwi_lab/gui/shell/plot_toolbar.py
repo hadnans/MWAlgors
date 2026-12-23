@@ -39,6 +39,7 @@ class PlotToolbar(QFrame):
         self.plot = plot
         self._overlay = overlay
         self.buttons: dict[str, QToolButton] = {}
+        self._refresh_cb: Optional[Callable[[], None]] = None
         self.setObjectName("PlotToolbar")
 
         lay = QHBoxLayout(self)
@@ -46,6 +47,7 @@ class PlotToolbar(QFrame):
         lay.setSpacing(2)
 
         is_marker = hasattr(plot, "add_marker")
+        self._add("refresh", "↻", "Refresh graph from latest data/settings (without re-running)", self._refresh_plot)
         self._add("autorange", "⤢", "Auto-range (reset zoom)", self._auto_range)
         if is_marker:
             self._add("crosshair", "✛", "Crosshair (C)", self._toggle_crosshair, checkable=True)
@@ -150,7 +152,21 @@ class PlotToolbar(QFrame):
             self.buttons["linkx"].setEnabled(has_links)
             self.buttons["linkx"].setChecked(bool(getattr(p, "_linked_plots", [])))
 
+    def set_refresh_callback(self, fn: Optional[Callable[[], None]]) -> None:
+        """Register a callback invoked when the user clicks the ↻ Refresh button."""
+        self._refresh_cb = fn
+
     # ---- actions (delegate to existing widget methods) ----
+    def _refresh_plot(self) -> None:
+        if self._refresh_cb is not None:
+            self._refresh_cb()
+        elif hasattr(self.plot, "refresh_plot"):
+            self.plot.refresh_plot()
+        else:
+            self._auto_range()
+            self.plot.update()
+        self.sync_state()
+
     def _auto_range(self) -> None:
         p = self.plot
         if hasattr(p, "autoRange"):

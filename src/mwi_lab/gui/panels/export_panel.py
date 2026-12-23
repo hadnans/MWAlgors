@@ -40,6 +40,7 @@ class ExportPanel(QWidget):
         on_pytest: Callable[[], None],
         on_batch_run: Optional[Callable[[], None]] = None,
         on_build_report: Optional[Callable[[], None]] = None,
+        on_lab_report: Optional[Callable[[], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -128,8 +129,15 @@ class ExportPanel(QWidget):
             on_build_report,
         )
         self.btn_report.setEnabled(on_build_report is not None)
+        self.btn_lab_report = make_primary_button(
+            "1-Click Lab Report (HTML + PDF)...",
+            "Bundle S-parameters, Time-Domain Fidelity Factor, Antenna Geometry, Cable Check, and 2D/3D Reconstructions into LAB_REPORT.html & LAB_REPORT.pdf.",
+            on_lab_report,
+        )
+        self.btn_lab_report.setEnabled(on_lab_report is not None)
+        self.dataset_buttons.append(self.btn_lab_report)
         self.result_buttons.extend([self.btn_exp, self.btn_report])
-        l_exp.addLayout(right_aligned_row(self.btn_report, self.btn_exp))
+        l_exp.addLayout(right_aligned_row(self.btn_lab_report, self.btn_report, self.btn_exp))
         left_lay.addWidget(c_exp)
 
         # Card 4: Batch-Run over folder of files

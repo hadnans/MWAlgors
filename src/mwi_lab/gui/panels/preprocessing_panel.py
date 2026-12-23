@@ -53,6 +53,7 @@ class PreprocessingPanel(QWidget):
         on_redo: Optional[Callable[[], None]] = None,
         on_extra_op: Optional[Callable[[str], None]] = None,
         on_open_calibration: Optional[Callable[[], None]] = None,
+        on_load_empty_ref: Optional[Callable[[], None]] = None,
         on_go_to_data: Optional[Callable[[], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -137,12 +138,25 @@ class PreprocessingPanel(QWidget):
             "Remove static antenna/skin clutter via spatial mean, empty-chamber reference, or rotational difference."
         )
         constrain_input(self.cb_bg_mode)
+        self.sp_rot_shift = QSpinBox()
+        self.sp_rot_shift.setRange(1, 64)
+        self.sp_rot_shift.setValue(1)
+        self.sp_rot_shift.setSuffix(" ant")
+        self.sp_rot_shift.setToolTip("Antenna index shift Δ for rotational_differential subtraction (S_k - S_{k+Δ}).")
+        constrain_input(self.sp_rot_shift, 80, 120)
         add_form_row(f_ref, "Method", self.cb_bg_mode)
+        add_form_row(f_ref, "Rotation Shift", self.sp_rot_shift)
         l_ref.addLayout(f_ref)
+        self.btn_load_empty = make_secondary_button(
+            "Load Empty Scan (.s2p)...",
+            "Load an empty-phantom / background .s2p scan as reference_S for Target − Empty subtraction.",
+            on_load_empty_ref,
+        )
+        self.btn_load_empty.setEnabled(on_load_empty_ref is not None)
         self.btn_bg_sub = make_secondary_button(
             "Apply", "Subtract background clutter in the active signal domain.", on_bg_sub
         )
-        l_ref.addLayout(right_aligned_row(self.btn_bg_sub))
+        l_ref.addLayout(right_aligned_row(self.btn_load_empty, self.btn_bg_sub))
         left_lay.addWidget(c_ref)
 
         # 4. Frequency -> Time card
@@ -244,7 +258,7 @@ class PreprocessingPanel(QWidget):
         left_lay.addStretch(1)
 
         self.dataset_buttons.extend(
-            [self.btn_set_med, self.btn_win, self.btn_bg_sub, self.btn_ifft, self.btn_gate, self.btn_extra_op, self.btn_calibration]
+            [self.btn_set_med, self.btn_win, self.btn_load_empty, self.btn_bg_sub, self.btn_ifft, self.btn_gate, self.btn_extra_op, self.btn_calibration]
         )
 
         # Right side: Live Preview Plot + Applied Pipeline History with Undo/Redo/Reset

@@ -46,6 +46,11 @@ class S2PFileRecord:
     f_min_hz: float
     f_max_hz: float
     parse_note: str = ""
+    reflection_channels: str = ""
+    transmission_channels: str = ""
+    s11_mean_db: float = float("nan")
+    s21_mean_db: float = float("nan")
+    cable_status: str = "OK"
 
 
 @dataclass
@@ -288,6 +293,13 @@ def assemble_multi_s2p(
                 s11 = ntwk_use.s[:, 0, 0]
                 S11_all[tx, rx, :] = s11
                 S_assembled[tx, rx, :] = s11
+                rec.reflection_channels = f"S11 (Ant {tx+1})"
+                rec.transmission_channels = "None (1-port)"
+                mag11 = np.abs(s11)
+                rec.s11_mean_db = float(20.0 * np.log10(max(float(np.mean(mag11)), 1e-12)))
+                if not np.all(np.isfinite(s11)) or float(np.max(mag11)) < 1e-5 or float(np.std(mag11)) < 1e-7:
+                    rec.cable_status = "WARN: flat/near-zero S11"
+                    warnings.append(f"{rec.filename}: {rec.cable_status}")
             elif ntwk_use.nports == 2:
                 s11 = ntwk_use.s[:, 0, 0]
                 s21 = ntwk_use.s[:, 1, 0]
@@ -299,12 +311,29 @@ def assemble_multi_s2p(
                 S12_all[tx, rx, :] = s12
                 S22_all[tx, rx, :] = s22
 
+                rec.reflection_channels = f"S11 (Ant {tx+1}), S22 (Ant {rx+1})"
+                rec.transmission_channels = f"{primary_transmission} (Ant {tx+1}→{rx+1})"
+                mag11 = np.abs(s11)
+                tr_sig = s21 if primary_transmission == "S21" else s12
+                mag21 = np.abs(tr_sig)
+                rec.s11_mean_db = float(20.0 * np.log10(max(float(np.mean(mag11)), 1e-12)))
+                rec.s21_mean_db = float(20.0 * np.log10(max(float(np.mean(mag21)), 1e-12)))
+                issues = []
+                if not np.all(np.isfinite(s11)) or float(np.max(mag11)) < 1e-5 or float(np.std(mag11)) < 1e-7:
+                    issues.append("flat/near-zero S11")
+                if tx != rx and (not np.all(np.isfinite(tr_sig)) or float(np.max(mag21)) < 1e-5 or float(np.std(mag21)) < 1e-7):
+                    issues.append(f"flat/near-zero {primary_transmission}")
+                if issues:
+                    rec.cable_status = "WARN: " + ", ".join(issues)
+                    warnings.append(f"{rec.filename}: {rec.cable_status}")
+
                 if tx == rx:
                     S_assembled[tx, rx, :] = s11
                 else:
-                    S_assembled[tx, rx, :] = s21 if primary_transmission == "S21" else s12
-                    denom = np.linalg.norm(s21) + 1e-15
-                    rec_errors.append(float(np.linalg.norm(s21 - s12) / denom))
+                    S_assembled[tx, rx, :] = tr_sig
+                    if float(np.max(np.abs(s12))) > 1e-8:
+                        denom = np.linalg.norm(s21) + 1e-15
+                        rec_errors.append(float(np.linalg.norm(s21 - s12) / denom))
             else:
                 raise ValueError(
                     f"Multi-file assembly supports 1-port (.s1p) or 2-port (.s2p) files per pair; "
@@ -355,6 +384,11 @@ def assemble_multi_s2p(
                         "n_freq": r.n_freq,
                         "f_min_hz": r.f_min_hz,
                         "f_max_hz": r.f_max_hz,
+                        "reflection_channels": r.reflection_channels,
+                        "transmission_channels": r.transmission_channels,
+                        "s11_mean_db": r.s11_mean_db,
+                        "s21_mean_db": r.s21_mean_db,
+                        "cable_status": r.cable_status,
                     }
                     for r in records
                 ],

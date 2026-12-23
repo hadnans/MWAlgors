@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -261,14 +262,19 @@ class AlgorithmsPanel(QWidget):
         self.tree_algos.setHeaderLabels(["Algorithm", "Input", "Algorithm #"])
         self.tree_algos.setRootIsDecorated(True)
         self.tree_algos.setUniformRowHeights(True)
-        self.tree_algos.setMinimumHeight(160)
+        self.tree_algos.setMinimumHeight(180)
+        self.tree_algos.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.tree_algos.setAlternatingRowColors(True)
+        self.tree_algos.setIndentation(14)
         self.tree_algos.header().setStretchLastSection(False)
+        self.tree_algos.header().setMinimumSectionSize(44)
         self.tree_algos.header().setSectionResizeMode(0, self.tree_algos.header().ResizeMode.Stretch)
-        self.tree_algos.header().setSectionResizeMode(1, self.tree_algos.header().ResizeMode.ResizeToContents)
+        self.tree_algos.header().setSectionResizeMode(1, self.tree_algos.header().ResizeMode.Interactive)
         self.tree_algos.header().setSectionResizeMode(2, self.tree_algos.header().ResizeMode.ResizeToContents)
+        self.tree_algos.setColumnWidth(1, 108)
         self.tree_algos.currentItemChanged.connect(self._on_tree_selected)
         self.tree_algos.itemDoubleClicked.connect(lambda item, _col: self._on_run_algorithm() if item and item.data(0, Qt.ItemDataRole.UserRole) else None)
+        l_br.setSpacing(6)
         l_br.addWidget(self.tree_algos, 1)
 
         legend_html = (
@@ -278,10 +284,13 @@ class AlgorithmsPanel(QWidget):
                        [("runs", STATUS_COLORS["ok"]), ("warnings", STATUS_COLORS["warn"]),
                         ("blocked", STATUS_COLORS["blocked"]), ("needs data/model", STATUS_COLORS["unavailable"])])
         )
-        legend = QLabel("ⓘ Hover for input-lane & status color legend")
-        legend.setProperty("role", "muted")
-        legend.setToolTip(legend_html)
-        l_br.addWidget(legend)
+        self.lbl_legend = QLabel("ⓘ Hover for input-lane & status color legend")
+        self.lbl_legend.setProperty("role", "muted")
+        self.lbl_legend.setWordWrap(True)
+        self.lbl_legend.setMinimumHeight(20)
+        self.lbl_legend.setContentsMargins(2, 4, 2, 2)
+        self.lbl_legend.setToolTip(legend_html)
+        l_br.addWidget(self.lbl_legend, 0)
 
         f_sel = QFormLayout()
         f_sel.setSpacing(6)
@@ -414,6 +423,16 @@ class AlgorithmsPanel(QWidget):
         constrain_input(self.cb_cmap, 100, 130)
         self.cb_cmap.currentIndexChanged.connect(lambda *_: self.redraw_image(self._last_result, self._last_gt))
         top_img.addWidget(self.cb_cmap)
+        self.btn_refresh_result = QPushButton("↻ Refresh")
+        self.btn_refresh_result.setToolTip("Re-read current display settings and dataset overlays without re-running the algorithm.")
+        self.btn_refresh_result.clicked.connect(lambda: self.redraw_image(self._last_result, self._last_gt))
+        top_img.addWidget(self.btn_refresh_result)
+        self.btn_popout_result = QPushButton("Pop Out Window")
+        self.btn_popout_result.setToolTip("Open the current reconstruction in an independent floating window so you can compare multiple algorithms.")
+        top_img.addWidget(self.btn_popout_result)
+        self.chk_multi_window = QCheckBox("New window per run")
+        self.chk_multi_window.setToolTip("Automatically open each completed algorithm run in its own independent result window.")
+        top_img.addWidget(self.chk_multi_window)
         top_img.addStretch(1)
         self.lbl_result_title = QLabel("")
         self.lbl_result_title.setProperty("role", "muted")
@@ -440,6 +459,10 @@ class AlgorithmsPanel(QWidget):
         self.lbl_slice_pos.setProperty("role", "muted")
         self.lbl_slice_pos.setMinimumWidth(115)
         sb_lay.addWidget(self.lbl_slice_pos)
+        self.btn_montage = QPushButton("2D Montage")
+        self.btn_montage.setToolTip("View multiple 2D slices across Z, Y, or X in a single grid and export PNG.")
+        self.btn_montage.clicked.connect(self._on_open_montage)
+        sb_lay.addWidget(self.btn_montage)
         self.btn_open_3d = QPushButton("3D View (Plotly)")
         self.btn_open_3d.setToolTip("Open interactive 3D volume with XY/XZ/YZ slices & spherical ROI in browser.")
         self.btn_open_3d.clicked.connect(self._on_open_3d_view)
@@ -481,12 +504,12 @@ class AlgorithmsPanel(QWidget):
         right_vsplit.setSizes([520, 150])
         right.addWidget(right_vsplit, 1)
 
-        left_inner.setMinimumWidth(320)
+        left_inner.setMinimumWidth(370)
         splitter.addWidget(left_inner)
         splitter.addWidget(right_w)
-        splitter.setStretchFactor(0, 35)
-        splitter.setStretchFactor(1, 65)
-        splitter.setSizes([350, 650])
+        splitter.setStretchFactor(0, 40)
+        splitter.setStretchFactor(1, 60)
+        splitter.setSizes([430, 620])
         root.addWidget(splitter, 1)
 
     # ------------------------------------------------------------------ ProvidesProperties
@@ -552,7 +575,7 @@ class AlgorithmsPanel(QWidget):
             it = QTreeWidgetItem([m.name, lane_label(m.input_lane), str(m.original_number or "—")])
             it.setData(0, Qt.ItemDataRole.UserRole, aid)
             it.setIcon(0, _dot_icon(STATUS_COLORS[status]))
-            it.setToolTip(0, f"{aid}: {tip}")
+            it.setToolTip(0, f"{m.name} ({aid})\n{tip}")
             it.setForeground(1, QBrush(QColor(lane_color(m.input_lane))))
             it.setToolTip(1, LANES.get(m.input_lane, ("", "", ""))[2])
             if status == "blocked":
@@ -947,6 +970,21 @@ class AlgorithmsPanel(QWidget):
             self.sl_slice.setValue(max_i // 2)
             self.sl_slice.blockSignals(False)
         self.redraw_image(self._last_result, self._last_gt)
+
+    def _on_open_montage(self) -> None:
+        res = self._last_result
+        if res is None or res.normalized_image is None or res.normalized_image.ndim != 3:
+            return
+        from mwi_lab.gui.result_window import MultiSliceMontageDialog
+        dlg = MultiSliceMontageDialog(
+            res,
+            axis_idx=self.cb_slice_axis.currentIndex(),
+            use_db=("dB" in self.cb_scale.currentText()),
+            db_floor=self.sp_db_floor.value(),
+            cmap_name=self.cb_cmap.currentText(),
+            parent=self,
+        )
+        dlg.exec()
 
     def _on_open_3d_view(self) -> None:
         res = self._last_result

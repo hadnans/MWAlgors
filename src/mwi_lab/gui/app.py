@@ -235,6 +235,7 @@ class MWILabMainWindow(
             on_redo=self._on_redo_step,
             on_extra_op=self._on_extra_preproc_op,
             on_open_calibration=self._on_open_calibration_dialog,
+            on_load_empty_ref=self._on_load_empty_reference_s2p,
             on_go_to_data=go_data,
         )
         self.dsp_panel = DSPToolboxPanel(on_apply_to_dataset=self._on_commit_dsp, on_go_to_data=go_data)
@@ -258,6 +259,7 @@ class MWILabMainWindow(
             get_last_result=lambda: self.last_result,
         )
         self.algorithms_panel.psf_requested.connect(self._on_open_psf)
+        self.algorithms_panel.btn_popout_result.clicked.connect(lambda: self._on_popout_result_window())
         self.pipelines_panel = PipelinesPanel(
             on_validate=self._on_validate_pipeline,
             on_run=self._on_run_pipeline,
@@ -266,6 +268,7 @@ class MWILabMainWindow(
         self.comparison_panel = ComparisonPanel(
             on_compare=self._on_compare_runs,
             on_channel_reduction=self._on_run_channel_reduction,
+            on_multi_compare=self._on_run_multi_compare,
         )
         self.optimization_panel = OptimizationPanel(
             on_run_opt=self._on_run_opt,
@@ -284,6 +287,7 @@ class MWILabMainWindow(
             on_pytest=self._on_run_pytest,
             on_batch_run=self._on_batch_run_folder,
             on_build_report=self._on_build_report,
+            on_lab_report=self._on_export_lab_report,
         )
 
         # Compatibility aliases for existing tests & direct callers
@@ -679,6 +683,20 @@ class MWILabMainWindow(
     def _wire_cursor_status(self) -> None:
         for plt in self._all_marker_plots().values():
             plt.cursor_readout.connect(lambda txt: self.lbl_sb_cursor.setText(f"Cursor: {txt}"))
+        # Wire ↻ Refresh callbacks on PlotToolbars so graphs re-read latest values without re-running
+        refresh_map = [
+            (self.sparam_panel.plot_s11, lambda: self.sparam_panel.refresh(self.dataset)),
+            (self.sparam_panel.plot_s21, lambda: self.sparam_panel.refresh(self.dataset)),
+            (self.dsp_panel.plot_freq, lambda: self.dsp_panel.refresh(self.dataset)),
+            (self.dsp_panel.plot_time, lambda: self.dsp_panel.refresh(self.dataset)),
+            (self.dsp_panel.plot_tf_1d, lambda: self.dsp_panel.refresh(self.dataset)),
+            (self.geometry_panel.plot_geom, lambda: self.geometry_panel.refresh(self.dataset)),
+            (self.algorithms_panel.img_view, self._redraw_image),
+        ]
+        for w, cb in refresh_map:
+            tb = getattr(w, "plot_toolbar", None)
+            if tb is not None and hasattr(tb, "set_refresh_callback"):
+                tb.set_refresh_callback(cb)
 
     def _jump_to_panel_name(self, name: str) -> None:
         mapping = {
@@ -709,10 +727,21 @@ class MWILabMainWindow(
         goto.extend([
             ("Action: Generate Synthetic Point Scatterer", self._on_generate_point_scatterer),
             ("Action: Generate 2D MoM Phantom", self._on_generate_2d_phantom),
+            ("Action: Interactive Step-by-Step Tutorial", self._on_open_tutorial),
             ("Action: Open Properties & Markers Dock", lambda: self.dock_properties.show()),
             ("Action: Open Console & Tasks Dock", lambda: self.dock_console.show()),
         ])
         CommandPaletteDialog(self.action_registry, goto, self).exec()
+
+    def _on_open_tutorial(self) -> None:
+        from mwi_lab.gui.tutorial_dialog import InteractiveTutorialDialog
+        if getattr(self, "_tutorial_dlg", None) is None:
+            self._tutorial_dlg = InteractiveTutorialDialog(
+                on_jump_to_tab=self._jump_to_panel_name,
+                parent=self,
+            )
+        self._tutorial_dlg.show()
+        self._tutorial_dlg.raise_()
 
     def _on_show_shortcuts(self) -> None:
         ShortcutsHelpDialog(self.action_registry, self).exec()

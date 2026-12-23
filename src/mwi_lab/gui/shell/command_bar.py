@@ -25,6 +25,7 @@ class CommandBar(QToolBar):
         on_redo=None,
         on_reset_raw=None,
         on_unload_file=None,
+        on_tutorial=None,
     ) -> None:
         super().__init__("Command Bar", parent)
         self.setObjectName("CommandBar")
@@ -86,6 +87,10 @@ class CommandBar(QToolBar):
             self.btn_inspector.setCheckable(True)
             self.btn_inspector.setChecked(True)
             self.addWidget(self.btn_inspector)
+        self.btn_tutorial = None
+        if on_tutorial is not None:
+            self.btn_tutorial = make_secondary_button("? Tutorial", "Open the interactive 7-step MWI Lab walkthrough.", on_tutorial)
+            self.addWidget(self.btn_tutorial)
         self.addWidget(btn_palette)
         self.addWidget(btn_theme)
 
