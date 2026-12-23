@@ -11,6 +11,7 @@ import importlib
 import logging
 import pkgutil
 from types import ModuleType
+import numpy as np
 from typing import Any
 
 from mwi_lab.algorithms._core.spec import LANES, ROLES, ParamSpec, default_params_from
@@ -177,5 +178,10 @@ def run_entry(
     if entry.kind == "postprocess":
         if last_result is None or domain is None:
             raise ValueError(f"'{algorithm_id}' post-processes an image: run an imaging algorithm first.")
-        return entry.runner(last_result, domain, **p)
+        out = entry.runner(last_result, domain, **p)
+        if isinstance(out, ReconstructionResult) and np.shape(out.intensity) != tuple(domain.grid_shape):
+            raise ValueError(
+                f"'{algorithm_id}' returned an image of shape {np.shape(out.intensity)}, expected {tuple(domain.grid_shape)}."
+            )
+        return out
     return entry.runner(dataset, **p)

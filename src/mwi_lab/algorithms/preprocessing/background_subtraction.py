@@ -22,7 +22,7 @@ from typing import Any
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
-from mwi_lab.preprocessing.time_domain import subtract_time_background
+from mwi_lab.preprocessing.reference import subtract_background
 
 KIND = "transform"
 
@@ -52,10 +52,10 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("mode", "choice", "spatial_average", choices=("spatial_average", "empty_reference", "rotational_differential"), help="How the background is estimated."),
-    ParamSpec("step_shift", "int", 1, min=1, max=1000, step=1, help="Channel shift for the rotational differential mode."),
+    ParamSpec("mode", "choice", "spatial_average", choices=("spatial_average", "empty_reference", "rotational_differential", "mean_rotation"), help="How the background is estimated."),
+    ParamSpec("step_shift", "int", 1, min=-1000, max=1000, step=1, help="Antenna shift Δ for the rotational differential mode."),
 ]
 
 
 def apply(ds: MWIDataset, mode: str = "spatial_average", step_shift: int = 1) -> MWIDataset:
-    return subtract_time_background(ds, mode=mode, step_shift=step_shift)  # type: ignore[arg-type]
+    return subtract_background(ds, mode, step_shift)

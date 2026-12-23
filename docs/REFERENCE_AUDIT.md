@@ -1,6 +1,6 @@
 # Reference Audit — `Qwen algorithms Explanation.md`
 
-This document audits the primary specification [`Qwen algorithms Explanation.md`](../Qwen%20algorithms%20Explanation.md) as required by Section 2 & Section 3 of `antigravity_master_prompt.md`. All **39 original algorithms** are catalogued with their exact original numbering, names, domains, data requirements, limitations, discrepancies found in the source text, and implementation status in `mwi_lab`.
+This document audits the primary specification [`Qwen algorithms Explanation.md`](../md%20files/Qwen%20algorithms%20Explanation.md) as required by Section 2 & Section 3 of `antigravity_master_prompt.md`. All **39 original algorithms** are catalogued with their exact original numbering, names, domains, data requirements, limitations, discrepancies found in the source text, and implementation status in `mwi_lab`.
 
 ---
 
@@ -95,3 +95,16 @@ Per Section 4 of `antigravity_master_prompt.md`, the following extensions are in
 | Fresnel (tangential E, impedance form) and multilayer impedance recursion | Balanis, *Advanced Engineering Electromagnetics*; Orfanidis, *Electromagnetic Waves and Antennas* | Verified by known answers: normal incidence (n1−n2)/(n1+n2), Brewster angle, total internal reflection, quarter-wave match (Γ=0), half-wave absentee layer. The TM coefficient here is the **tangential-E** ratio, so it equals TE at normal incidence. Some texts use the H-field convention, which flips the sign. |
 | Dispersion compensation `H(f)=exp(+j(β−ω/v)L_ref)·exp(+αL_ref)` | Reference-range approximation, in the spirit of Bond et al., *IEEE TAP* 51(8) 2003 | Exact only at L = L_ref; first-order elsewhere. The gain is capped (default 40 dB). In tests it improves focus (peak/mean) by ~12–35 % on a dispersive synthetic case; localisation was already exact without it. |
 | Tissue reflectivity of point targets (`PointScatterer.tissue`) | Heuristic: normal-incidence Fresnel Γ(f) | **Heuristic, not a scattering cross-section.** It is labelled as such in the dataset's `physical_assumptions`. |
+
+---
+
+## 5. Changed maths: background subtraction and 1-port SOL (2026-12-23)
+
+| Item | Definition now used | Verification status |
+|---|---|---|
+| Rotational differential | Channels grouped by d = (rx − tx) mod N; `S[t,r] − S[(t+Δ) mod N, (r+Δ) mod N]`. Channels without a partner are dropped. | Assumes an evenly spaced, numbered ring (warned otherwise). Checked element-wise in `test_vna_workflow.py`. Leaves a negative ghost rotated by Δ. |
+| Rotation mean | Channel minus the mean of its spacing group. | Removes a centred target. |
+| Spatial average (frequency) | Mean over measured pairs only; unmeasured cells stay empty. | Tested. |
+| Empty scan | `S_target − S_empty`, matched by (Tx, Rx) antenna label; interpolation only inside the reference band. | Demo scan reproduces the clutter-free simulation. Not checked on measured hardware data. |
+| 1-port SOL | 3-term model `S_m = e00 + e10e01·Γ/(1 − e11·Γ)`, solved per frequency, applied to every measured Tx = Rx channel. | Ideal standards return the input. |
+

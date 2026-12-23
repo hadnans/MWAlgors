@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
+from dataclasses import replace
+
 import numpy as np
+from scipy.interpolate import RegularGridInterpolator
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
@@ -69,6 +73,37 @@ def finalize_chi_result(
     )
     res.finalize_representations()
     return res
+
+
+#: Unknowns the nonlinear solvers can handle. Every iteration solves dense N x N systems, so time
+#: grows with N^3 and memory with N^2: 81 x 81 cells need minutes per iteration and gigabytes.
+MAX_SOLVER_CELLS = 41 * 41
+
+
+def run_on_solver_grid(
+    solver: Callable[..., ReconstructionResult], ds: MWIDataset, domain: ImagingDomain, params: dict[str, Any]
+) -> ReconstructionResult:
+    """Run a dense nonlinear ``solver``, on a coarser grid of the same area when ``domain`` is too fine.
+
+    The contrast is then interpolated back to ``domain`` and the result says so in ``warnings``.
+    """
+    n_cells = domain.nx * domain.ny
+    if domain.nz > 1 or n_cells <= MAX_SOLVER_CELLS:
+        return solver(ds, domain, **params)
+    shrink = np.sqrt(MAX_SOLVER_CELLS / n_cells)
+    coarse = replace(domain, nx=max(2, int(domain.nx * shrink)), ny=max(2, int(domain.ny * shrink)))
+    res = solver(ds, coarse, **params)
+    chi = RegularGridInterpolator((coarse.y, coarse.x), res.complex_image)((domain.points[:, 1], domain.points[:, 0]))
+    out = finalize_chi_result(
+        res.algorithm_id, res.algorithm_name, chi, ds, domain,
+        {**res.config, "solver_grid": f"{coarse.nx}x{coarse.ny}"},
+        history=res.convergence_history, metadata=res.metadata,
+    )
+    out.warnings.append(
+        f"Solved on a {coarse.nx} x {coarse.ny} grid ({coarse.dx * 1e3:.1f} mm cells) and interpolated to "
+        f"{domain.nx} x {domain.ny}: this method is too slow on the full grid."
+    )
+    return out
 
 
 def otsu_window_mask(energy_trace: np.ndarray) -> np.ndarray:

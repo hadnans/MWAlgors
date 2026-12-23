@@ -14,7 +14,7 @@ from mwi_lab.gui.errors import enable_faulthandler  # noqa: E402
 
 enable_faulthandler()
 
-from mwi_lab.gui.app import launch_gui  # noqa: E402
+from mwi_lab.gui.startup import launch_gui  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(launch_gui(sys.argv))

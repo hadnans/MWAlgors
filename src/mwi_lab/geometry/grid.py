@@ -107,3 +107,47 @@ def check_aperture_and_sampling(
                 f"Element spacing ({min_spacing*1e3:.2f} mm) exceeds lambda_min/2 ({lambda_min*500:.2f} mm): risk of spatial aliasing / grating lobes."
             )
     return info
+
+
+def suggest_domain(positions: np.ndarray, velocity: float, f_max: Optional[float]) -> Optional["ImagingDomain"]:
+    """An imaging grid that fits the antenna array; None when the positions span no area.
+
+    Ring (or any 2-D array): centred on the array, half-width 0.75 x the closest antenna's
+    distance from the centre. Line array: its length along the line and the same distance in
+    front of it. Pixel size near lambda_min/8, limited to 41-121 pixels per side.
+    """
+    xy = np.asarray(positions, dtype=np.float64)[:, :2]
+    if xy.shape[0] < 2:
+        return None
+    centre = xy.mean(axis=0)
+    spread = np.linalg.svd(xy - centre, compute_uv=False)
+    if spread[0] <= 0:
+        return None
+    if spread.size < 2 or spread[1] < 0.02 * spread[0]:
+        along = int(np.argmax(np.ptp(xy, axis=0)))
+        length = float(np.ptp(xy[:, along]))
+        gap = 0.05 * length
+        ranges = [(0.0, 0.0), (0.0, 0.0)]
+        ranges[along] = (float(xy[:, along].min()), float(xy[:, along].max()))
+        ranges[1 - along] = (float(centre[1 - along]) + gap, float(centre[1 - along]) + length)
+        half = length / 2.0
+    else:
+        half = 0.75 * float(np.min(np.linalg.norm(xy - centre, axis=1)))
+        ranges = [(float(c) - half, float(c) + half) for c in centre]
+    if half <= 0:
+        return None
+    ranges = [(round(a, 3), round(b, 3)) for a, b in ranges]
+    pixel = velocity / f_max / 8.0 if f_max else (2.0 * half) / 64.0
+
+    def pixels(span: float) -> int:
+        n = int(np.ceil(span / pixel - 1e-9)) + 1
+        return int(min(121, max(41, n | 1)))
+
+    return ImagingDomain(
+        x_range=ranges[0],
+        y_range=ranges[1],
+        nx=pixels(ranges[0][1] - ranges[0][0]),
+        ny=pixels(ranges[1][1] - ranges[1][0]),
+        phantom_radius_m=round(0.9 * half, 3),
+        phantom_center=(round(sum(ranges[0]) / 2.0, 4), round(sum(ranges[1]) / 2.0, 4)),
+    )

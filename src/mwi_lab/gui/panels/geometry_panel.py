@@ -10,6 +10,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -29,6 +30,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_dir, start_path
+from mwi_lab.core.setup_ops import antenna_labels
+from mwi_lab.gui.controllers._common import os_headless
+from mwi_lab.io.setup_preset import apply_preset, load_preset, save_preset
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.geometry.arrays import (
     make_circular_array,
@@ -36,7 +41,7 @@ from mwi_lab.geometry.arrays import (
     make_linear_array,
     make_planar_array,
 )
-from mwi_lab.geometry.grid import ImagingDomain, check_aperture_and_sampling
+from mwi_lab.geometry.grid import ImagingDomain, check_aperture_and_sampling, suggest_domain
 from mwi_lab.gui.plotting import make_plot_detachable
 from mwi_lab.gui.widgets import (
     add_form_row,
@@ -71,12 +76,16 @@ class GeometryPanel(QWidget):
         on_apply_array: Optional[Callable[[np.ndarray], None]] = None,
         on_apply_antenna_subset: Optional[Callable[[list[int]], None]] = None,
         on_remap_file_pairs: Optional[Callable[[list[dict[str, Any]]], None]] = None,
+        on_expand_channels: Optional[Callable[[], None]] = None,
+        on_apply_preset: Optional[Callable[[MWIDataset, list[str]], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._on_apply_array = on_apply_array
         self._on_apply_antenna_subset = on_apply_antenna_subset
         self._on_remap_file_pairs = on_remap_file_pairs
+        self._on_expand_channels = on_expand_channels
+        self._on_apply_preset = on_apply_preset
         self._last_dataset: Optional[MWIDataset] = None
         self.dataset_buttons: list[QPushButton] = []
 
@@ -127,6 +136,10 @@ class GeometryPanel(QWidget):
         add_form_row(f_arr, "Radius / Span", self.sp_arr_size)
         add_form_row(f_arr, "Ny / Nz", self.sp_arr_nz)
         l_arr.addLayout(f_arr)
+        lbl_arr_mm = QLabel(f"Radius / span = {round(self.sp_arr_size.value() * 1000)} mm")
+        lbl_arr_mm.setProperty("role", "muted")
+        self.sp_arr_size.valueChanged.connect(lambda v: lbl_arr_mm.setText(f"Radius / span = {round(v * 1000)} mm"))
+        l_arr.addWidget(lbl_arr_mm)
         self.btn_preview_arr = make_secondary_button("Preview Array", "Preview generated aperture coordinates.", self._preview_built_array)
         self.btn_apply_arr = make_secondary_button("Attach to Dataset", "Attach built antenna positions to active dataset.", self._commit_built_array)
         self.dataset_buttons.append(self.btn_apply_arr)
@@ -206,6 +219,15 @@ class GeometryPanel(QWidget):
         add_form_row(f_dom, "Z Max", self.sp_zmax)
         add_form_row(f_dom, "Phantom Radius", self.sp_prad)
         l_dom.addLayout(f_dom)
+        self.lbl_domain_mm = QLabel("")
+        self.lbl_domain_mm.setProperty("role", "muted")
+        self.lbl_domain_mm.setWordWrap(True)
+        l_dom.addWidget(self.lbl_domain_mm)
+        self.btn_fit_array = make_secondary_button(
+            "Fit to array", "Set the grid and phantom radius from the antenna positions.", self.fit_to_array
+        )
+        self.dataset_buttons.append(self.btn_fit_array)
+        l_dom.addLayout(right_aligned_row(self.btn_fit_array))
         left_lay.addWidget(c_dom)
 
         # Card 3: Grid Sampling
@@ -242,6 +264,15 @@ class GeometryPanel(QWidget):
         l_grid.addLayout(f_grid)
         left_lay.addWidget(c_grid)
 
+        self.domain_user_edited = False
+        self._applying_domain = False
+        self._phantom_center = (0.0, 0.0)
+        for box in (self.sp_xmin, self.sp_xmax, self.sp_ymin, self.sp_ymax, self.sp_prad, self.sp_nx, self.sp_ny):
+            box.valueChanged.connect(self._on_domain_edited)
+        for box in (self.sp_zmin, self.sp_zmax):
+            box.valueChanged.connect(lambda *_: self._update_domain_label())
+        self._update_domain_label()
+
         # Card 4: Aperture & Sampling Checks
         c_chk, l_chk = make_card("Aperture & Sampling Checks")
         self.lbl_sampling_warn = QLabel("Load a dataset or preview an array.")
@@ -262,6 +293,20 @@ class GeometryPanel(QWidget):
         self.plot_geom.setLabel("left", "Y", units="m")
         self.plot_geom.addLegend()
         make_plot_detachable(self.plot_geom, "Antenna Aperture & Imaging Domain")
+        opts = QHBoxLayout()
+        self.chk_numbers = QCheckBox("Numbers")
+        self.chk_links = QCheckBox("Links")
+        for _chk in (self.chk_numbers, self.chk_links):
+            _chk.setChecked(True)
+            _chk.toggled.connect(lambda *_: self._replot_overlays())
+            opts.addWidget(_chk)
+        self.cb_link_tx = QComboBox()
+        self.cb_link_tx.addItem("Tx: All", None)
+        self.cb_link_tx.setToolTip("Show the links of one transmitter only.")
+        self.cb_link_tx.currentIndexChanged.connect(lambda *_: self._replot_overlays())
+        opts.addWidget(self.cb_link_tx)
+        opts.addStretch(1)
+        l_plot.addLayout(opts)
         l_plot.addWidget(self.plot_geom)
 
         # Array/domain/grid fields live in the properties dock; the centre is plot-first.
@@ -331,6 +376,13 @@ class GeometryPanel(QWidget):
         f_top.addWidget(self.btn_load_setup)
         f_top.addWidget(self.btn_apply_remap)
         files_lay.addLayout(f_top)
+        self.btn_expand = make_secondary_button(
+            "Use S11/S22/S12 as extra channels",
+            "Add S11→(i,i), S22→(j,j) and S12→(j,i) from the raw files. Do this before subtraction or calibration.",
+            self._on_expand_channels,
+        )
+        self.btn_expand.setEnabled(False)
+        files_lay.addLayout(right_aligned_row(self.btn_expand))
 
         self.tbl_file_map = QTableWidget(0, 6)
         self.tbl_file_map.setHorizontalHeaderLabels(["File (.sXp)", "Tx #", "Rx #", "Reflection", "Transmission", "Cable Check"])
@@ -444,7 +496,8 @@ class GeometryPanel(QWidget):
         self._preview_table_coords()
 
     def _on_import_coords_csv(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Import Antenna Coordinates CSV", "", "CSV Files (*.csv);;All Files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Import Antenna Coordinates CSV", start_dir("coordinates"), "CSV Files (*.csv);;All Files (*)")
+        remember_dir("coordinates", path)
         if not path:
             return
         pts: list[list[float]] = []
@@ -472,7 +525,8 @@ class GeometryPanel(QWidget):
         pos = self.coordinates_from_table()
         if pos.shape[0] == 0:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Antenna Coordinates CSV", "antenna_coordinates.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Antenna Coordinates CSV", start_path("coordinates", "antenna_coordinates.csv"), "CSV Files (*.csv)")
+        remember_dir("coordinates", path)
         if not path:
             return
         with open(path, "w", encoding="utf-8", newline="") as fh:
@@ -492,6 +546,55 @@ class GeometryPanel(QWidget):
         if self._on_apply_array is not None:
             pos = self._build_array_from_controls()
             self._on_apply_array(pos)
+
+    def _on_domain_edited(self, *_: object) -> None:
+        if not self._applying_domain:
+            self.domain_user_edited = True
+        self._update_domain_label()
+
+    def _update_domain_label(self) -> None:
+        def mm(box: QDoubleSpinBox) -> str:
+            value = round(box.value() * 1000)
+            return f"{value:+d} mm" if value else "0 mm"
+
+        self.lbl_domain_mm.setText(
+            f"X = {mm(self.sp_xmin)} … {mm(self.sp_xmax)}, Y = {mm(self.sp_ymin)} … {mm(self.sp_ymax)}, "
+            f"Z = {mm(self.sp_zmin)} … {mm(self.sp_zmax)}, "
+            f"phantom radius {round(self.sp_prad.value() * 1000)} mm"
+        )
+
+    def apply_domain(self, domain: ImagingDomain) -> None:
+        """Show `domain` in the boxes without marking it as edited by the user."""
+        self._applying_domain = True
+        try:
+            self._phantom_center = domain.phantom_center
+            for box, value in (
+                (self.sp_xmin, domain.x_range[0]),
+                (self.sp_xmax, domain.x_range[1]),
+                (self.sp_ymin, domain.y_range[0]),
+                (self.sp_ymax, domain.y_range[1]),
+                (self.sp_nx, domain.nx),
+                (self.sp_ny, domain.ny),
+            ):
+                box.setValue(value)
+            if domain.phantom_radius_m is not None:
+                self.sp_prad.setValue(domain.phantom_radius_m)
+        finally:
+            self._applying_domain = False
+        self._update_domain_label()
+
+    def auto_fit(self, ds: MWIDataset | None) -> None:
+        """Fit the grid to the antennas of `ds` unless the user has set it by hand."""
+        if self.domain_user_edited or ds is None or ds.antenna_positions is None:
+            return
+        f_max = float(ds.frequencies.max()) if ds.frequencies is not None and ds.frequencies.size else None
+        domain = suggest_domain(ds.antenna_positions, ds.propagation_velocity, f_max)
+        if domain is not None:
+            self.apply_domain(domain)
+
+    def fit_to_array(self) -> None:
+        self.domain_user_edited = False
+        self.auto_fit(self._last_dataset)
 
     def current_domain(self) -> ImagingDomain:
         x0, x1 = sorted((self.sp_xmin.value(), self.sp_xmax.value()))
@@ -515,6 +618,7 @@ class GeometryPanel(QWidget):
             ny=self.sp_ny.value(),
             nz=nz,
             phantom_radius_m=self.sp_prad.value(),
+            phantom_center=self._phantom_center,
         )
 
     def _replot_overlays(self) -> None:
@@ -525,6 +629,59 @@ class GeometryPanel(QWidget):
                 self._last_dataset.propagation_velocity,
                 ground_truth=self._last_dataset.ground_truth,
             )
+
+    def _draw_links(self, pos: np.ndarray, finite: np.ndarray) -> None:
+        """Directional Tx -> Rx arrows between ticked antennas, optionally for one Tx."""
+        ds = self._last_dataset
+        if ds is None or ds.tx_rx_pairs is None:
+            return
+        n = pos.shape[0]
+        use = np.ones(n, dtype=bool)
+        if self.tbl_active_ant.rowCount() == n:
+            use = np.zeros(n, dtype=bool)
+            use[self.selected_antenna_indices()] = True
+        only_tx = self.cb_link_tx.currentData()
+        xs_l: list[float] = []
+        ys_l: list[float] = []
+        for tx, rx in ds.tx_rx_pairs:
+            tx, rx = int(tx), int(rx)
+            if tx == rx or max(tx, rx) >= n or (only_tx is not None and tx != only_tx):
+                continue
+            if not (finite[tx] and finite[rx] and use[tx] and use[rx]):
+                continue
+            x0, y0 = float(pos[tx, 0]), float(pos[tx, 1])
+            x1, y1 = float(pos[rx, 0]), float(pos[rx, 1])
+            xs_l.extend([x0, x1, np.nan])
+            ys_l.extend([y0, y1, np.nan])
+            ang_deg = float(np.degrees(np.arctan2(y1 - y0, x1 - x0)))
+            arr_it = pg.ArrowItem(angle=180.0 - ang_deg, tipAngle=30, headLen=9, brush="#F59E0B", pen=None)
+            arr_it.setPos(x0 + 0.65 * (x1 - x0), y0 + 0.65 * (y1 - y0))
+            self.plot_geom.addItem(arr_it)
+        if xs_l:
+            self.plot_geom.plot(
+                np.asarray(xs_l, dtype=np.float64),
+                np.asarray(ys_l, dtype=np.float64),
+                pen=pg.mkPen("#F59E0B", width=1.1, style=Qt.PenStyle.DashLine),
+                connect="finite",
+                name="Tx → Rx Links",
+            )
+
+    def _refresh_link_selector(self, ds: MWIDataset) -> None:
+        """One entry per transmitter; above 64 links start on the first one."""
+        links = [] if ds.tx_rx_pairs is None else [(int(t), int(r)) for t, r in ds.tx_rx_pairs if t != r]
+        txs = sorted({t for t, _ in links})
+        labels = antenna_labels(ds)
+        previous = self.cb_link_tx.currentData()
+        self.cb_link_tx.blockSignals(True)
+        self.cb_link_tx.clear()
+        self.cb_link_tx.addItem("Tx: All", None)
+        for t in txs:
+            self.cb_link_tx.addItem(f"Tx: {labels[t] if t < len(labels) else t + 1}", t)
+        index = self.cb_link_tx.findData(previous) if previous is not None else -1
+        if index < 0:
+            index = 1 if len(links) > 64 else 0
+        self.cb_link_tx.setCurrentIndex(index)
+        self.cb_link_tx.blockSignals(False)
 
     def _render_geometry(
         self,
@@ -540,36 +697,18 @@ class GeometryPanel(QWidget):
             self.plot_geom.plot(
                 pos_ok[:, 0], pos_ok[:, 1], pen=None, symbol="o", symbolBrush="#14B8A6", symbolPen="#FFFFFF", symbolSize=9, name="Antennas"
             )
-            # Numbered antenna labels (1..N)
-            n_pos = pos_ok.shape[0]
-            label_step = 1 if n_pos <= 24 else max(1, n_pos // 16)
-            for idx_a in range(0, n_pos, label_step):
-                txt = pg.TextItem(f"{idx_a + 1}", color="#E2E8F0", anchor=(0.5, 1.25))
+        if self.chk_numbers.isChecked():
+            # Numbered by row, so a non-finite row never shifts the other numbers
+            labels = self._labels(pos.shape[0])
+            label_step = 1 if pos.shape[0] <= 24 else max(1, pos.shape[0] // 16)
+            for idx_a in range(0, pos.shape[0], label_step):
+                if not finite[idx_a]:
+                    continue
+                txt = pg.TextItem(f"{labels[idx_a]}", color="#E2E8F0", anchor=(0.5, 1.25))
                 self.plot_geom.addItem(txt)
-                txt.setPos(float(pos_ok[idx_a, 0]), float(pos_ok[idx_a, 1]))
-            # Directional Tx -> Rx link arrows
-            ds_cur = self._last_dataset
-            if ds_cur is not None and ds_cur.tx_rx_pairs is not None and len(ds_cur.tx_rx_pairs) > 0:
-                pairs_draw = [(int(tx), int(rx)) for tx, rx in ds_cur.tx_rx_pairs if int(tx) != int(rx) and int(tx) < n_pos and int(rx) < n_pos]
-                if 0 < len(pairs_draw) <= 64:
-                    xs_l, ys_l = [], []
-                    for tx, rx in pairs_draw:
-                        x0, y0 = float(pos_ok[tx, 0]), float(pos_ok[tx, 1])
-                        x1, y1 = float(pos_ok[rx, 0]), float(pos_ok[rx, 1])
-                        xs_l.extend([x0, x1, np.nan])
-                        ys_l.extend([y0, y1, np.nan])
-                        ang_deg = float(np.degrees(np.arctan2(y1 - y0, x1 - x0)))
-                        mx, my = x0 + 0.65 * (x1 - x0), y0 + 0.65 * (y1 - y0)
-                        arr_it = pg.ArrowItem(angle=180.0 - ang_deg, tipAngle=30, headLen=9, brush="#F59E0B", pen=None)
-                        arr_it.setPos(mx, my)
-                        self.plot_geom.addItem(arr_it)
-                    self.plot_geom.plot(
-                        np.asarray(xs_l, dtype=np.float64),
-                        np.asarray(ys_l, dtype=np.float64),
-                        pen=pg.mkPen("#F59E0B", width=1.1, style=Qt.PenStyle.DashLine),
-                        connect="finite",
-                        name="Tx → Rx Links",
-                    )
+                txt.setPos(float(pos[idx_a, 0]), float(pos[idx_a, 1]))
+        if self.chk_links.isChecked():
+            self._draw_links(pos, finite)
 
         # Imaging domain box & phantom circle
         x0, x1 = sorted((self.sp_xmin.value(), self.sp_xmax.value()))
@@ -581,7 +720,8 @@ class GeometryPanel(QWidget):
         )
         th = np.linspace(0.0, 2.0 * np.pi, 121)
         r = self.sp_prad.value()
-        self.plot_geom.plot(r * np.cos(th), r * np.sin(th), pen=pg.mkPen("#F59E0B", width=1.2, style=Qt.PenStyle.DotLine), name="Phantom ROI")
+        cx, cy = self._phantom_center
+        self.plot_geom.plot(cx + r * np.cos(th), cy + r * np.sin(th), pen=pg.mkPen("#F59E0B", width=1.2, style=Qt.PenStyle.DotLine), name="Phantom ROI")
 
         if ground_truth and isinstance(ground_truth.get("targets"), list):
             txs = [t["x"] for t in ground_truth["targets"] if "x" in t and "y" in t]
@@ -624,20 +764,29 @@ class GeometryPanel(QWidget):
         self.set_coordinates_table(ds.antenna_positions)
         self._populate_active_antennas_table(ds.antenna_positions)
         self._populate_file_mapping_table(ds)
+        self._refresh_link_selector(ds)
         self._render_geometry(ds.antenna_positions, ds.frequencies, ds.propagation_velocity, ground_truth=ds.ground_truth)
+
+    def _labels(self, n: int) -> list[int]:
+        """Original 1-based antenna numbers (they survive an antenna subset)."""
+        if self._last_dataset is None:
+            return list(range(1, n + 1))
+        return antenna_labels(self._last_dataset, n)
 
     def _populate_active_antennas_table(self, pos: np.ndarray) -> None:
         self._syncing_active_ant = True
         try:
             arr = np.asarray(pos, dtype=np.float64)
             n = arr.shape[0]
+            labels = self._labels(n)
             self.tbl_active_ant.setRowCount(n)
             for i in range(n):
                 chk = QTableWidgetItem("")
                 chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 chk.setCheckState(Qt.CheckState.Checked)
                 self.tbl_active_ant.setItem(i, 0, chk)
-                lbl = QTableWidgetItem(f"Ant {i + 1} (T{i + 1}/R{i + 1})")
+                lab = labels[i]
+                lbl = QTableWidgetItem(f"Ant {lab} (T{lab}/R{lab})")
                 lbl.setFlags(lbl.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.tbl_active_ant.setItem(i, 1, lbl)
                 for j in range(3):
@@ -680,7 +829,8 @@ class GeometryPanel(QWidget):
             return
         sel = self.selected_antenna_indices()
         total = self.tbl_active_ant.rowCount()
-        shown = ", ".join(str(i + 1) for i in sel[:12]) + ("…" if len(sel) > 12 else "")
+        labels = self._labels(total)
+        shown = ", ".join(str(labels[i]) for i in sel[:12]) + ("…" if len(sel) > 12 else "")
         self.lbl_ant_subset.setText(f"Active antennas: {len(sel)} / {total} ({shown or 'none'})")
         if self._last_dataset is not None and self._last_dataset.antenna_positions is not None:
             pos = np.asarray(self._last_dataset.antenna_positions, dtype=np.float64)
@@ -716,16 +866,19 @@ class GeometryPanel(QWidget):
                 {"filename": f"{ds.name} [pair {k+1}]", "tx_idx": int(tx), "rx_idx": int(rx), "f_min_hz": f0 * 1e9, "f_max_hz": f1 * 1e9, "n_freq": nf}
                 for k, (tx, rx) in enumerate(ds.tx_rx_pairs[:256])
             ]
+        labels = antenna_labels(ds)
         self.tbl_file_map.setRowCount(len(recs))
         for i, rec in enumerate(recs):
             tx_i = int(rec.get("tx_idx", 0))
             rx_i = int(rec.get("rx_idx", 0))
             fn = QTableWidgetItem(str(rec.get("filename", "")))
             fn.setFlags(fn.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            tx_it = QTableWidgetItem(str(tx_i + 1))
-            rx_it = QTableWidgetItem(str(rx_i + 1))
-            refl_s = str(rec.get("reflection_channels") or f"S11 (Ant {tx_i + 1})")
-            trans_s = str(rec.get("transmission_channels") or (f"S21 (Ant {tx_i + 1}→{rx_i + 1})" if tx_i != rx_i else "Monostatic"))
+            lt = labels[tx_i] if tx_i < len(labels) else tx_i + 1
+            lr = labels[rx_i] if rx_i < len(labels) else rx_i + 1
+            tx_it = QTableWidgetItem(str(lt))
+            rx_it = QTableWidgetItem(str(lr))
+            refl_s = str(rec.get("reflection_channels") or f"S11 (Ant {lt})")
+            trans_s = str(rec.get("transmission_channels") or (f"S21 (Ant {lt}→{lr})" if tx_i != rx_i else "Monostatic"))
             cable_s = str(rec.get("cable_status") or "OK")
             it_refl = QTableWidgetItem(refl_s)
             it_refl.setFlags(it_refl.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -743,7 +896,13 @@ class GeometryPanel(QWidget):
             self.tbl_file_map.setItem(i, 3, it_refl)
             self.tbl_file_map.setItem(i, 4, it_trans)
             self.tbl_file_map.setItem(i, 5, it_cab)
-        self.btn_apply_remap.setEnabled(bool((ds.metadata or {}).get("file_records")))
+        meta = ds.metadata or {}
+        self.btn_apply_remap.setEnabled(bool(meta.get("file_records")))
+        self.btn_expand.setEnabled(
+            self._on_expand_channels is not None
+            and meta.get("S11_matrix") is not None
+            and not meta.get("extra_channels")
+        )
 
     def _on_commit_file_remap(self) -> None:
         if self._last_dataset is None:
@@ -751,6 +910,14 @@ class GeometryPanel(QWidget):
         orig_recs = (self._last_dataset.metadata or {}).get("file_records") or []
         if not orig_recs:
             return
+        labels = antenna_labels(self._last_dataset)
+        subsetted = labels != list(range(1, len(labels) + 1))
+
+        def _index(label: int) -> int:
+            if label in labels:
+                return labels.index(label)
+            return -1 if subsetted else label - 1  # -1 is rejected by remap_pairs
+
         updated: list[dict[str, Any]] = []
         for i, orig in enumerate(orig_recs):
             try:
@@ -764,53 +931,55 @@ class GeometryPanel(QWidget):
             rec_new = dict(orig)
             rec_new["old_tx_idx"] = int(orig["tx_idx"])
             rec_new["old_rx_idx"] = int(orig["rx_idx"])
-            rec_new["tx_idx"] = tx1 - 1
-            rec_new["rx_idx"] = rx1 - 1
+            rec_new["tx_idx"] = _index(tx1)
+            rec_new["rx_idx"] = _index(rx1)
             updated.append(rec_new)
         if self._on_remap_file_pairs is not None:
             self._on_remap_file_pairs(updated)
 
     def _on_save_setup_json(self, path: str | None = None) -> str | None:
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(self, "Save .sXp Setup Preset", "mwi_setup_preset.json", "JSON (*.json)")
+            path, _ = QFileDialog.getSaveFileName(self, "Save .sXp Setup Preset", start_path("save", "mwi_setup_preset.json"), "JSON (*.json)")
+            remember_dir("save", path)
         if not path:
             return None
-        pos = self.coordinates_from_table()
         recs = []
         for i in range(self.tbl_file_map.rowCount()):
-            recs.append({
-                "filename": self.tbl_file_map.item(i, 0).text() if self.tbl_file_map.item(i, 0) else "",
-                "tx_idx": int(self.tbl_file_map.item(i, 1).text()) - 1 if self.tbl_file_map.item(i, 1) else 0,
-                "rx_idx": int(self.tbl_file_map.item(i, 2).text()) - 1 if self.tbl_file_map.item(i, 2) else 0,
-            })
-        payload = {
-            "antenna_positions": pos.tolist(),
-            "active_antennas": self.selected_antenna_indices(),
-            "file_records": recs,
-        }
-        Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            cells = [self.tbl_file_map.item(i, c) for c in (0, 1, 2)]
+            records = (self._last_dataset.metadata or {}).get("file_records") if self._last_dataset else None
+            if records and i < len(records):
+                tx, rx = int(records[i]["tx_idx"]), int(records[i]["rx_idx"])
+            else:
+                tx, rx = int(cells[1].text()) - 1, int(cells[2].text()) - 1
+            recs.append({"filename": cells[0].text() if cells[0] else "", "tx_idx": tx, "rx_idx": rx})
+        try:
+            save_preset(path, self._last_dataset, self.coordinates_from_table(), self.selected_antenna_indices(), recs)
+        except (OSError, ValueError) as exc:
+            self._preset_error("Save Setup", str(exc))
+            return None
         return path
+
+    def _preset_error(self, title: str, message: str) -> None:
+        self.lbl_file_map.setText(f"{title}: {message}")
+        if not os_headless():
+            QMessageBox.warning(self, title, message)
 
     def _on_load_setup_json(self, path: str | None = None) -> bool:
         if path is None:
-            path, _ = QFileDialog.getOpenFileName(self, "Load .sXp Setup Preset", "", "JSON (*.json)")
+            path, _ = QFileDialog.getOpenFileName(self, "Load .sXp Setup Preset", start_dir("open"), "JSON (*.json)")
+            remember_dir("open", path)
         if not path:
             return False
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if "antenna_positions" in data and data["antenna_positions"]:
-            pos = np.asarray(data["antenna_positions"], dtype=np.float64)
-            self.set_coordinates_table(pos)
-            if self._on_apply_array is not None:
-                self._on_apply_array(pos)
-        if "active_antennas" in data:
-            active_set = set(int(i) for i in data["active_antennas"])
-            self._syncing_active_ant = True
-            try:
-                for i in range(self.tbl_active_ant.rowCount()):
-                    it = self.tbl_active_ant.item(i, 0)
-                    if it is not None:
-                        it.setCheckState(Qt.CheckState.Checked if i in active_set else Qt.CheckState.Unchecked)
-            finally:
-                self._syncing_active_ant = False
-            self._on_active_ant_toggled()
+        try:
+            preset = load_preset(path)
+            if self._last_dataset is None:
+                if "antenna_positions" in preset:
+                    self.set_coordinates_table(preset["antenna_positions"])
+                return True
+            out, notes = apply_preset(self._last_dataset, preset)
+        except ValueError as exc:
+            self._preset_error("Load Setup", str(exc))
+            return False
+        if self._on_apply_preset is not None:
+            self._on_apply_preset(out, notes)
         return True

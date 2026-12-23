@@ -2,6 +2,8 @@
 
 A modular, scientifically rigorous local Python & PySide6 desktop laboratory for microwave imaging, VNA Touchstone processing, beamforming, inverse scattering, signal analysis, and ML/DL experiments.
 
+**Start with a double-click:** run `Start MWI Lab.bat` in this folder.
+
 ## Quickstart
 
 1. Activate the Python 3.12 virtual environment (`.venv`) or install dependencies:
@@ -21,6 +23,16 @@ A modular, scientifically rigorous local Python & PySide6 desktop laboratory for
    .\.venv\Scripts\python.exe -m mwi_lab.cli.main list-algorithms
    .\.venv\Scripts\python.exe -m mwi_lab.cli.main run-synthetic --algorithm das
    ```
+
+## Build the Windows app (`.exe`)
+
+```powershell
+.\packaging\build_windows_exe.ps1
+```
+
+This writes one self-contained file, `dist\MWI_Lab.exe`, that runs without Python. It is not stored in this
+repository because it exceeds GitHub's 100 MB file limit. The exe unpacks itself on every start, so a picture is
+shown first, followed by the loading screen (`src/mwi_lab/gui/startup.py`). Its log is `%USERPROFILE%\.mwi_lab\logs\mwi_lab.log`.
 
 ## Documentation & Guides
 

@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import copy
+import dataclasses
 from pathlib import Path
 from typing import Any, Literal, Optional
 import json
 import numpy as np
 import yaml
+from scipy.ndimage import gaussian_filter
 
-from mwi_lab.algorithms.registry import RegisteredAlgorithm, execute_algorithm
+from mwi_lab.algorithms.registry import RegisteredAlgorithm, execute_algorithm, run_entry
 from mwi_lab.core.compatibility import check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.core.fingerprint import stamp_result
 from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.metrics.evaluation import evaluate_reconstruction
 from mwi_lab.postprocessing.blobs import detect_targets
 from mwi_lab.preprocessing.frequency import apply_frequency_window, subtract_frequency_reference
 from mwi_lab.preprocessing.time_conversion import compute_hilbert_envelope, sparam_to_time
@@ -52,9 +57,79 @@ class PipelineValidationReport:
 
 #: Old / GUI stage names mapped to the canonical op names handled below.
 _STAGE_ALIASES = {
+    "ml_contrast_enhancer": "contrast_enhance",
     "time_background_subtraction": "time_background_sub",
     "svd_clutter_removal": "svd_clutter",
 }
+
+
+def _with_forward_model(context: Optional[dict[str, Any]], dataset: MWIDataset) -> dict[str, Any]:
+    """Apply AppState's forward-model rule for callers without an AppState; an explicit False still blocks."""
+    ctx = dict(context or {})
+    if "has_forward_model" not in ctx:
+        ctx["has_forward_model"] = (
+            dataset.S is not None and dataset.frequencies is not None and dataset.antenna_positions is not None
+        )
+        ctx["forward_model_kind"] = "homogeneous"
+    return ctx
+
+
+#: Built-in preprocessing / clutter stages; any registry "transform" (without standards) also works.
+BUILTIN_STAGES = (
+    "frequency_window", "freq_background_sub", "sparam_to_time", "hilbert_envelope",
+    "time_background_sub", "time_gate", "pulse_compression", "svd_clutter",
+)
+_TIME_STAGES = ("time_background_sub", "time_gate", "pulse_compression", "hilbert_envelope")
+#: Built-in image stages next to the registry's "postprocess" entries.
+BUILTIN_POST = ("contrast_enhance", "detect_targets")
+
+
+def contrast_enhance(
+    result: ReconstructionResult, sigma: float = 1.2, contrast_gain: float = 1.5, noise_quantile: float = 0.55
+) -> ReconstructionResult:
+    """Unsharp mask plus a soft threshold. Display only: nothing is learned and metrics must not use it."""
+    arr = np.asarray(result.normalized_image, dtype=np.float64)
+    smooth = gaussian_filter(arr, sigma=float(sigma))
+    enh = np.maximum(smooth + float(contrast_gain) * (arr - smooth), 0.0)
+    tau = float(np.quantile(enh, np.clip(noise_quantile, 0.0, 0.95))) * 0.65
+    out = copy.copy(result)
+    out.intensity = np.maximum(enh - tau, 0.0)
+    out.complex_image = out.magnitude = None
+    out.algorithm_name = f"{result.algorithm_name} (contrast enhanced, display only)"
+    out.processing_history = list(result.processing_history) + ["post:contrast_enhance"]
+    out.metadata = {**(result.metadata or {}), "display_only": True}
+    out.finalize_representations()
+    return out
+
+
+def stage_needs_time(op: str, registry: dict[str, RegisteredAlgorithm]) -> bool:
+    if op in _TIME_STAGES:
+        return True
+    return op not in BUILTIN_STAGES and op in registry and registry[op].manifest.requires_domain == "time"
+
+
+def with_auto_ifft(
+    pipeline: HybridPipeline, dataset: MWIDataset, registry: dict[str, RegisteredAlgorithm]
+) -> tuple[HybridPipeline, bool]:
+    """Insert sparam_to_time when a time-domain stage or branch needs it and nothing provides it."""
+    if dataset.time_signals is not None or dataset.S is None or dataset.frequencies is None:
+        return pipeline, False
+    stages = list(pipeline.preprocess_stages)
+    ops = [_STAGE_ALIASES.get(s.op_name, s.op_name) for s in stages]
+    if "sparam_to_time" in ops:
+        return pipeline, False
+    first_time = next((i for i, op in enumerate(ops) if stage_needs_time(op, registry)), None)
+    branch_needs = any(
+        b.op_name in registry and registry[b.op_name].manifest.requires_domain == "time"
+        for b in pipeline.reconstruction_branches
+    )
+    if first_time is None and not branch_needs:
+        return pipeline, False
+    auto = PipelineStage(
+        "preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 4, "keep_complex": True}
+    )
+    stages.insert(len(stages) if first_time is None else first_time, auto)
+    return dataclasses.replace(pipeline, preprocess_stages=stages), True
 
 
 def validate_pipeline(
@@ -68,6 +143,10 @@ def validate_pipeline(
     warnings: list[str] = []
     trace: list[dict[str, str]] = []
 
+    pipeline, inserted = with_auto_ifft(pipeline, dataset, registry)
+    if inserted:
+        warnings.append("sparam_to_time was inserted automatically for the time-domain stages.")
+
     has_S = dataset.S is not None
     has_time = dataset.time_signals is not None
     has_phase = dataset.has_phase
@@ -77,7 +156,15 @@ def validate_pipeline(
     for st in pipeline.preprocess_stages + [
         s for s in pipeline.reconstruction_branches if s.stage_type == "clutter"
     ]:
-        op = st.op_name
+        op = _STAGE_ALIASES.get(st.op_name, st.op_name)
+        if op not in BUILTIN_STAGES:
+            entry = registry.get(op)
+            if entry is None or entry.kind != "transform":
+                errors.append(f"Unknown preprocessing stage '{st.op_name}'.")
+            elif entry.manifest.requires_calibration_standards:
+                errors.append(f"Stage '{op}' needs measured calibration standards; run it from Calibration.")
+            elif entry.manifest.requires_domain == "time" and not has_time:
+                errors.append(f"Stage '{op}' requires time_signals.")
         if op == "frequency_window":
             if not has_S:
                 errors.append("Stage 'frequency_window' requires S-parameters.")
@@ -123,7 +210,10 @@ def validate_pipeline(
     # Simulate virtual dataset domain state for compatibility check on each reconstruction branch
     sim_ds = dataset.copy()
     if has_time and sim_ds.time_signals is None and sim_ds.S is not None and sim_ds.frequencies is not None:
-        sim_ds = sparam_to_time(sim_ds, mode="bandpass", pad_factor=4, keep_complex=has_phase)
+        try:
+            sim_ds = sparam_to_time(sim_ds, mode="bandpass", pad_factor=4, keep_complex=has_phase)
+        except ValueError as exc:  # e.g. a single frequency point
+            errors.append(f"Frequency-to-time conversion is not possible: {exc}")
     if not has_phase and sim_ds.time_signals is not None:
         sim_ds = compute_hilbert_envelope(sim_ds)
 
@@ -131,10 +221,9 @@ def validate_pipeline(
         if br.op_name not in registry:
             errors.append(f"Unknown reconstruction algorithm '{br.op_name}'.")
             continue
-        eff_ctx = dict(context or {})
-        if sim_ds.antenna_positions is not None and sim_ds.S is not None and sim_ds.frequencies is not None:
-            eff_ctx["has_forward_model"] = True
-        comp = check_algorithm_compatibility(registry[br.op_name].manifest, sim_ds, context=eff_ctx)
+        comp = check_algorithm_compatibility(
+            registry[br.op_name].manifest, sim_ds, context=_with_forward_model(context, sim_ds)
+        )
         if not comp.can_run:
             errors.append(f"Branch '{br.op_name}' incompatible: {'; '.join(comp.reasons)}")
         warnings.extend(comp.warnings)
@@ -144,6 +233,13 @@ def validate_pipeline(
         errors.append("Multiple reconstruction branches require an explicit fusion_method.")
     if len(recon_branches) > 1:
         trace.append({"stage": f"fusion:{pipeline.fusion_method}", "output_domain": "image [ny, nx]"})
+
+    for post in pipeline.postprocess_stages:
+        op = _STAGE_ALIASES.get(post.op_name, post.op_name)
+        if op not in BUILTIN_POST and not (op in registry and registry[op].kind == "postprocess"):
+            errors.append(f"Unknown post-processing stage '{post.op_name}'.")
+            continue
+        trace.append({"stage": f"post:{op}", "output_domain": "image (display only)" if op == "contrast_enhance" else "image"})
 
     return PipelineValidationReport(
         is_valid=(len(errors) == 0),
@@ -165,6 +261,7 @@ def execute_pipeline(
     if not report.is_valid:
         raise ValueError("Invalid pipeline: " + " | ".join(report.errors))
 
+    pipeline, _inserted = with_auto_ifft(pipeline, dataset, registry)
     ds = dataset.copy()
     for st in pipeline.preprocess_stages:
         op = _STAGE_ALIASES.get(st.op_name, st.op_name)
@@ -238,31 +335,24 @@ def execute_pipeline(
         )
         fused.finalize_representations()
 
+    measured = fused  # last image before any display-only stage: detection and metrics use it
     for post in pipeline.postprocess_stages:
-        op_p = post.op_name
+        op_p = _STAGE_ALIASES.get(post.op_name, post.op_name)
         if op_p == "detect_targets":
-            detect_targets(fused, domain, **post.params)
-        elif op_p == "ml_contrast_enhancer":
-            # Self-contained ML-style multi-scale contrast + soft-threshold shrinkage denoiser
-            from scipy.ndimage import gaussian_filter
-            arr = np.asarray(fused.normalized_image, dtype=np.float64)
-            sigma = float(post.params.get("sigma", 1.2))
-            gain = float(post.params.get("contrast_gain", 1.5))
-            thresh_q = float(post.params.get("noise_quantile", 0.55))
-            smooth = gaussian_filter(arr, sigma=sigma)
-            detail = arr - smooth
-            enh = np.maximum(smooth + gain * detail, 0.0)
-            tau = float(np.quantile(enh, np.clip(thresh_q, 0.0, 0.95))) * 0.65
-            enh = np.maximum(enh - tau, 0.0)
-            fused.intensity = enh
-            fused.processing_history.append("post:ml_contrast_enhancer")
-            fused.finalize_representations()
+            detect_targets(measured, domain, **post.params)
+            fused.target_localization = measured.target_localization
+        elif op_p == "contrast_enhance":
+            fused = contrast_enhance(fused, **post.params)
         elif op_p in registry and registry[op_p].kind == "postprocess":
-            from mwi_lab.algorithms.registry import run_entry
-            out_post = run_entry(registry, op_p, ds, domain, post.params, last_result=fused)
-            if isinstance(out_post, ReconstructionResult):
-                fused = out_post
+            fused = run_entry(registry, op_p, ds, domain, post.params, last_result=fused)
+            if not fused.metadata.get("display_only"):
+                measured = fused
+        else:
+            raise ValueError(f"Unknown post-processing stage '{post.op_name}'.")
 
+    stamp_result(fused, dataset, domain)
+    if fused is not measured and fused.metadata.get("display_only"):
+        fused.metadata["metrics"] = evaluate_reconstruction(measured, domain, dataset=ds)
     return fused, branch_results, report
 
 
@@ -354,23 +444,6 @@ def get_preset_pipelines() -> dict[str, HybridPipeline]:
             ],
             fusion_method="product",
         ),
-        "Guided: Tikhonov Regularization + DAS -> ML Enhancement": HybridPipeline(
-            name="Guided_Tikhonov_DAS_ML",
-            preprocess_stages=[
-                PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8, "keep_complex": True}),
-                PipelineStage("clutter", "time_background_sub", {"mode": "spatial_average"}),
-            ],
-            reconstruction_branches=[
-                PipelineStage("reconstruction", "born_tikhonov", {}),
-                PipelineStage("reconstruction", "das", {}),
-            ],
-            fusion_method="weighted_sum",
-            fusion_weights=[0.5, 0.5],
-            postprocess_stages=[
-                PipelineStage("postprocessing", "ml_contrast_enhancer", {"sigma": 1.2, "contrast_gain": 1.5}),
-                PipelineStage("postprocessing", "detect_targets", {}),
-            ],
-        ),
         "Guided: SVD Clutter -> CF-DAS -> CLEAN Deconvolution": HybridPipeline(
             name="Guided_SVD_CFDAS_CLEAN",
             preprocess_stages=[
@@ -385,7 +458,34 @@ def get_preset_pipelines() -> dict[str, HybridPipeline]:
                 PipelineStage("postprocessing", "richardson_lucy_clean", {}),
             ],
         ),
-        "Guided: TV Regularization + DMAS -> Otsu Mask": HybridPipeline(
+    }
+
+
+def get_multistatic_presets() -> dict[str, HybridPipeline]:
+    """Presets with a regularized inverse branch: they need multistatic data.
+
+    The inverse solver outputs an image, so it cannot feed DAS; the two run as parallel
+    branches and their images are fused.
+    """
+    return {
+        "Guided: Tikhonov fused with DAS -> Contrast Enhance": HybridPipeline(
+            name="Guided_Tikhonov_DAS_Contrast",
+            preprocess_stages=[
+                PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8, "keep_complex": True}),
+                PipelineStage("clutter", "time_background_sub", {"mode": "spatial_average"}),
+            ],
+            reconstruction_branches=[
+                PipelineStage("reconstruction", "born_tikhonov", {}),
+                PipelineStage("reconstruction", "das", {}),
+            ],
+            fusion_method="weighted_sum",
+            fusion_weights=[0.5, 0.5],
+            postprocess_stages=[
+                PipelineStage("postprocessing", "contrast_enhance", {"sigma": 1.2, "contrast_gain": 1.5}),
+                PipelineStage("postprocessing", "detect_targets", {}),
+            ],
+        ),
+        "Guided: TV fused with DMAS -> Otsu Mask": HybridPipeline(
             name="Guided_TV_DMAS_Otsu",
             preprocess_stages=[
                 PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8, "keep_complex": True}),

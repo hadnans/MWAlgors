@@ -1,74 +1,298 @@
-"""One-Click Lab Report Generator (Self-Contained HTML + Multi-Page PDF).
+"""One-Click Lab Report Generator (self-contained HTML + multi-page PDF).
 
-Bundles S-parameter curves, time-domain pulse, UWB Fidelity Factor table,
-antenna geometry + Tx->Rx links, file/cable diagnostics, and 2D/3D
-reconstructed images (including multi-algorithm comparison) into a single
-shareable HTML report and matching multi-page PDF.
+Dataset summary, file/cable diagnostics, antenna geometry, S-parameter curves,
+time-domain pulses, UWB fidelity, reconstructed images (with 3D slices and an
+embedded offline Plotly view) and metrics. Uses `matplotlib.figure.Figure` only,
+so it can run in a worker thread. Every inserted string is HTML-escaped.
 """
 
 from __future__ import annotations
 
 import base64
+import html
+import textwrap
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
+from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.figure import Figure
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.core.fingerprint import dataset_fingerprint
+from mwi_lab.core.setup_ops import antenna_labels, channel_pairs
+from mwi_lab.metrics.fidelity import compute_fidelity_pair
+
+MAX_CURVES = 8
+_PDF_ROWS = 30
 
 
-def _fig_to_png_bytes(fig: Any) -> bytes:
+def _e(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _plain(value: Any) -> str:
+    """Text safe for matplotlib (no accidental mathtext)."""
+    return str(value).replace("$", r"\$")
+
+
+def _table_html(header: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
+    head = "".join(f"<th>{_e(h)}</th>" for h in header)
+    body = "".join("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in row) + "</tr>" for row in rows)
+    return f"<table><tr>{head}</tr>{body}</table>"
+
+
+def _table_figures(title: str, header: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[Figure]:
+    """The same table as PDF pages; long cells are wrapped, long tables continue."""
+    width = max(14, 110 // max(len(header), 1))
+    flat: list[list[str]] = []
+    for row in rows:
+        cells = [textwrap.wrap(str(c), width) or [""] for c in row]
+        for k in range(max(len(c) for c in cells)):
+            flat.append([_plain(c[k]) if k < len(c) else "" for c in cells])
+    figs = []
+    for start in range(0, max(len(flat), 1), _PDF_ROWS):
+        chunk = flat[start : start + _PDF_ROWS] or [[""] * len(header)]
+        fig = Figure(figsize=(11.0, 8.0))
+        ax = fig.add_subplot(111)
+        ax.axis("off")
+        ax.set_title(_plain(title))
+        table = ax.table(cellText=chunk, colLabels=list(header), loc="upper center", cellLoc="left")
+        table.auto_set_font_size(False)
+        table.set_fontsize(7)
+        figs.append(fig)
+    return figs
+
+
+def _png_tag(fig: Figure, alt: str) -> str:
     buf = BytesIO()
     fig.savefig(buf, format="png", dpi=130, bbox_inches="tight", facecolor=fig.get_facecolor())
-    return buf.getvalue()
+    data = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"<img src='data:image/png;base64,{data}' alt='{_e(alt)}'/>"
 
 
-def _b64_img(png_bytes: bytes) -> str:
-    return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+class _Report:
+    """Collects HTML sections and PDF pages side by side."""
+
+    def __init__(self) -> None:
+        self.sections: list[str] = []
+        self.figures: list[Figure] = []
+
+    def table(self, heading: str, header: Sequence[str], rows: Sequence[Sequence[Any]], note: str = "") -> None:
+        cap = f"<p class='cap'>{_e(note)}</p>" if note else ""
+        self.sections.append(f"<section><h2>{_e(heading)}</h2>{_table_html(header, rows)}{cap}</section>")
+        self.figures.extend(_table_figures(heading, header, rows))
+
+    def figure(self, heading: str, fig: Figure, caption: str = "", extra_html: str = "") -> None:
+        cap = f"<p class='cap'>{_e(caption)}</p>" if caption else ""
+        self.sections.append(f"<section><h2>{_e(heading)}</h2>{_png_tag(fig, heading)}{cap}{extra_html}</section>")
+        self.figures.append(fig)
 
 
-def _compute_fidelity_rows(ds: MWIDataset) -> list[dict[str, Any]]:
-    """Compute UWB Fidelity Factor between channel 0 (reference) and other channels if time signals exist."""
-    from mwi_lab.preprocessing.time_conversion import sparam_to_time
-
+def _time_traces(ds: MWIDataset) -> tuple[np.ndarray, np.ndarray, list[str]] | None:
+    """(time_s, real traces [n_channels, n_t], channel names) of the measured channels."""
     ds_t = ds
     if ds_t.time_signals is None and ds_t.S is not None and ds_t.frequencies is not None and ds_t.n_freq >= 4:
+        from mwi_lab.preprocessing.time_conversion import sparam_to_time
+
         try:
             ds_t = sparam_to_time(ds_t, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
-        except Exception:
-            return []
-    if ds_t.time_signals is None:
-        return []
-    sig = np.asarray(ds_t.time_signals)
-    if sig.ndim == 3:
-        # Take off-diagonal or flattened channels up to 8
-        n = sig.shape[0]
-        pairs = [(i, j) for i in range(n) for j in range(n) if i != j and np.any(np.abs(sig[i, j]) > 0)]
-        if not pairs:
-            pairs = [(i, i) for i in range(n)]
-        traces = [(f"T{i+1}->R{j+1}", np.real(sig[i, j])) for i, j in pairs[:8]]
-    else:
-        traces = [(f"Ch {i+1}", np.real(sig[i])) for i in range(min(sig.shape[0], 8))]
-    if len(traces) < 1:
-        return []
-    ref_name, ref = traces[0]
-    ref_n = np.linalg.norm(ref)
-    if ref_n <= 1e-18:
-        return []
-    ref_u = ref / ref_n
-    rows: list[dict[str, Any]] = []
-    for name, tr in traces:
-        tn = np.linalg.norm(tr)
-        if tn <= 1e-18:
-            fid = 0.0
+        except ValueError:
+            return None
+    if ds_t.time_signals is None or ds_t.time is None:
+        return None
+    sig = np.real(np.asarray(ds_t.time_signals))
+    pairs = channel_pairs(ds_t)
+    labels = antenna_labels(ds_t)
+    names = [f"Ch {i + 1}" for i in range(sig.shape[0])]
+    rows = list(range(sig.shape[0]))
+    if pairs is not None and len(pairs) == sig.shape[0]:
+        names = [f"T{labels[t]}→R{labels[r]}" if max(t, r) < len(labels) else names[i] for i, (t, r) in enumerate(pairs)]
+        rows = [i for i, (t, r) in enumerate(pairs) if t != r] or rows
+    rows = [i for i in rows if np.any(sig[i])]
+    return ds_t.time, sig[rows], [names[i] for i in rows]
+
+
+def _sparameter_curves(ds: MWIDataset) -> tuple[list[tuple[str, np.ndarray]], list[tuple[str, np.ndarray]]]:
+    """Measured (reflection, transmission) traces only."""
+    S = np.asarray(ds.S)
+    labels = antenna_labels(ds, max(ds.n_antennas, S.shape[0], S.shape[1]))
+    reflection: dict[int, tuple[str, np.ndarray]] = {}
+    records = ds.metadata.get("file_records") or []
+    s11, s22 = ds.metadata.get("S11_matrix"), ds.metadata.get("S22_matrix")
+    if records and s11 is not None and s22 is not None:  # assembled scan: S[i, i] is empty there
+        for rec in records:
+            t, r = int(rec["tx_idx"]), int(rec["rx_idx"])
+            for ant, matrix, port in ((t, s11, "S11"), (r, s22, "S22")):
+                trace = np.asarray(matrix)[t, r]
+                if ant not in reflection and np.any(trace):
+                    reflection[ant] = (f"Ant {labels[ant]} ({port}, raw file)", trace)
+    pairs = ds.tx_rx_pairs
+    if pairs is None:
+        pairs = np.argwhere(np.any(S != 0, axis=2))
+    transmission = []
+    for t, r in pairs:
+        t, r = int(t), int(r)
+        if t >= S.shape[0] or r >= S.shape[1] or not np.any(S[t, r]):
+            continue
+        if t != r:
+            transmission.append((f"T{labels[t]}→R{labels[r]}", S[t, r]))
+        elif t not in reflection:
+            reflection[t] = (f"Ant {labels[t]}", S[t, r])
+    return [reflection[k] for k in sorted(reflection)], transmission
+
+
+def _dataset_sections(rep: _Report, ds: MWIDataset) -> None:
+    band = (
+        f"{ds.frequencies[0] / 1e9:.3f} – {ds.frequencies[-1] / 1e9:.3f} GHz"
+        if ds.frequencies is not None and len(ds.frequencies) >= 2
+        else "N/A"
+    )
+    rows = [
+        ("Dataset Name", ds.name),
+        ("Channels", ds.n_channels),
+        ("Frequency Points", ds.n_freq),
+        ("Frequency Band", band),
+        ("Propagation Velocity", f"{ds.propagation_velocity:.3e} m/s"),
+        ("Calibration", ds.calibration_status),
+    ]
+    rows += [(f"Processing step {i + 1}", step) for i, step in enumerate(ds.processing_history)] or [("Processing", "Raw")]
+    rep.table("1. Dataset & Experiment Summary", ["Property", "Value"], rows)
+
+    records = ds.metadata.get("file_records") or []
+    labels = antenna_labels(ds)
+    if records:
+        def _lab(i: int) -> int:
+            return labels[i] if 0 <= i < len(labels) else i + 1
+
+        rep.table(
+            "2. File ↔ Tx/Rx Mapping & Cable Diagnostics",
+            ["File", "Tx", "Rx", "Reflection", "Transmission", "Cable Check"],
+            [
+                (r.get("filename", ""), _lab(int(r.get("tx_idx", 0))), _lab(int(r.get("rx_idx", 0))),
+                 r.get("reflection_channels", "—"), r.get("transmission_channels", "—"), r.get("cable_status", "OK"))
+                for r in records
+            ],
+        )
+
+    warnings = [f"{r.get('filename', '')}: {r['cable_status']}" for r in records if str(r.get("cable_status", "OK")) != "OK"]
+    warnings += (ds.metadata.get("reference_info") or {}).get("warnings", [])
+    warnings += (ds.metadata.get("subtraction_report") or {}).get("warnings", [])
+    if warnings:
+        rep.table("Dataset Warnings", ["Warning"], [(w,) for w in warnings])
+
+    if ds.antenna_positions is not None and len(ds.antenna_positions) > 0:
+        pos = np.asarray(ds.antenna_positions, dtype=np.float64) * 1e3
+        fig = Figure(figsize=(6.2, 5.2))
+        ax = fig.add_subplot(111)
+        ax.scatter(pos[:, 0], pos[:, 1], s=70, color="#0ea5e9", zorder=3)
+        for i in range(pos.shape[0]):
+            ax.annotate(str(labels[i]), (pos[i, 0], pos[i, 1]), textcoords="offset points", xytext=(6, 6), fontweight="bold")
+        links = [] if ds.tx_rx_pairs is None else [(int(t), int(r)) for t, r in ds.tx_rx_pairs if t != r]
+        if len(links) > 64:
+            links = [(t, r) for t, r in links if t == links[0][0]]
+        for t, r in links:
+            if max(t, r) < pos.shape[0]:
+                ax.annotate("", xy=(pos[r, 0], pos[r, 1]), xytext=(pos[t, 0], pos[t, 1]),
+                            arrowprops=dict(arrowstyle="->", color="#f59e0b", lw=1.2, alpha=0.8))
+        ax.set_aspect("equal")
+        ax.set_xlabel("x (mm)")
+        ax.set_ylabel("y (mm)")
+        ax.set_title("Antenna Array Geometry & Tx → Rx Links")
+        ax.grid(True, alpha=0.3)
+        rep.figure("3. Antenna Geometry & Tx → Rx Orientation", fig)
+
+    if ds.S is not None and ds.frequencies is not None:
+        f_ghz = np.asarray(ds.frequencies) / 1e9
+        reflection, transmission = _sparameter_curves(ds)
+        fig = Figure(figsize=(10.5, 4.0))
+        axes = fig.subplots(1, 2)
+        for ax, curves, name in ((axes[0], reflection, "Reflection"), (axes[1], transmission, "Transmission")):
+            for label, trace in curves[:MAX_CURVES]:
+                ax.plot(f_ghz, 20.0 * np.log10(np.maximum(np.abs(trace), 1e-12)), label=_plain(label), lw=1.0)
+            ax.set_title(f"{name} (dB)")
+            ax.set_xlabel("Frequency (GHz)")
+            ax.set_ylabel("Magnitude (dB)")
+            ax.grid(True, alpha=0.3)
+            if curves:
+                ax.legend(fontsize=7)
+        fig.tight_layout()
+        left_out = max(0, len(reflection) - MAX_CURVES) + max(0, len(transmission) - MAX_CURVES)
+        note = f"Measured channels only; {left_out} curve(s) left out to keep the plot readable."
+        rep.figure("4. S-Parameter Curves (Reflection & Transmission)", fig, note)
+
+    traces = _time_traces(ds)
+    if traces is None or not traces[1].shape[0]:
+        return
+    time_s, sig, names = traces
+    fig = Figure(figsize=(10.5, 4.0))
+    ax = fig.add_subplot(111)
+    for trace, name in zip(sig[:MAX_CURVES], names):
+        ax.plot(time_s * 1e9, trace, label=_plain(name), lw=0.9)
+    ax.set_xlabel("Time (ns)")
+    ax.set_ylabel("s(t)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7)
+    fig.tight_layout()
+    rep.figure("5. Time-Domain Pulses", fig, f"{max(0, sig.shape[0] - MAX_CURVES)} channel(s) left out.")
+    dt = float(time_s[1] - time_s[0]) if time_s.size > 1 else 1e-11
+    rows = [
+        (name, names[0], f"{compute_fidelity_pair(sig[0], trace, dt)[0]:.4f}")
+        for trace, name in zip(sig[:MAX_CURVES], names)
+    ]
+    rep.table("6. UWB Time-Domain Fidelity Factor", ["Channel", "Reference", "Fidelity Factor"], rows)
+
+
+def _image_sections(rep: _Report, results: Sequence[ReconstructionResult], current_hash: str, db_floor: float) -> None:
+    eps = 10.0 ** (db_floor / 10.0)
+    plotly_done = False
+    for number, res in enumerate(results, 1):
+        vol = np.asarray(res.normalized_image, dtype=np.float64)
+        db = np.clip(10.0 * np.log10(np.maximum(vol, eps)), db_floor, 0.0)
+        gx, gy = np.asarray(res.grid_x) * 1e3, np.asarray(res.grid_y) * 1e3
+        meta = res.metadata or {}
+        if meta.get("dataset_hash") == current_hash:
+            state = "Computed from the active dataset."
         else:
-            u = tr / tn
-            corr = np.correlate(u, ref_u, mode="full")
-            fid = float(np.clip(np.max(np.abs(corr)), 0.0, 1.0))
-        rows.append({"channel": name, "reference": ref_name, "fidelity": fid})
-    return rows
+            history = " → ".join(meta.get("history") or res.processing_history) or "unknown"
+            state = f"From a different dataset state ({meta.get('dataset_name', 'unknown')}): {history}"
+        if res.warnings:
+            state += " Warnings: " + " ".join(res.warnings)
+        extra = ""
+        if vol.ndim == 3 and res.grid_z is not None:
+            gz = np.asarray(res.grid_z) * 1e3
+            iy, ix, iz = np.unravel_index(int(np.nanargmax(vol)), vol.shape)
+            panels = [
+                (db[:, :, iz], gx, gy, "x", "y", f"z = {gz[iz]:+.1f} mm"),
+                (db[iy, :, :].T, gx, gz, "x", "z", f"y = {gy[iy]:+.1f} mm"),
+                (db[:, ix, :].T, gy, gz, "y", "z", f"x = {gx[ix]:+.1f} mm"),
+            ]
+            from mwi_lab.gui.volume_viewer import build_volume_3d_figure
+
+            radius = meta.get("phantom_radius_m")
+            figure3d = build_volume_3d_figure(
+                vol, res.grid_x, res.grid_y, res.grid_z, slice_indices=(int(iy), int(ix), int(iz)),
+                db_floor=max(db_floor, -30.0), sphere_radius_m=radius,
+                antenna_positions=meta.get("antenna_positions"), title=html.escape(res.algorithm_name),
+            )
+            # plotly.js is embedded once, so the report works offline.
+            extra = figure3d.to_html(full_html=False, include_plotlyjs=not plotly_done)
+            plotly_done = True
+        else:
+            panels = [(db[:, :, 0] if vol.ndim == 3 else db, gx, gy, "x", "y", "")]
+        fig = Figure(figsize=(4.6 * len(panels), 3.9))
+        axes = np.atleast_1d(fig.subplots(1, len(panels)))
+        for ax, (img, a, b, xn, yn, label) in zip(axes, panels):
+            im = ax.imshow(img, origin="lower", cmap="inferno", vmin=db_floor, vmax=0.0,
+                           extent=[a[0], a[-1], b[0], b[-1]], aspect="equal")
+            ax.set_title(_plain(f"{res.algorithm_name} {label}".strip()), fontsize=9)
+            ax.set_xlabel(f"{xn} (mm)")
+            ax.set_ylabel(f"{yn} (mm)")
+            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="dB")
+        fig.tight_layout()
+        rep.figure(f"Reconstruction {number}: {res.algorithm_name}", fig, state, extra)
 
 
 def generate_lab_report(
@@ -80,207 +304,48 @@ def generate_lab_report(
     db_floor: float = -35.0,
 ) -> tuple[Path, Path]:
     """Generate both `LAB_REPORT.html` (embedded figures) and `LAB_REPORT.pdf` in `output_dir`."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.backends.backend_pdf import PdfPages
-
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / "LAB_REPORT.html"
     pdf_path = out_dir / "LAB_REPORT.pdf"
-
-    sections_html: list[str] = []
-    pdf_figs: list[Any] = []
-
-    def _add_figure(fig: Any, heading: str, caption: str = "") -> None:
-        png = _fig_to_png_bytes(fig)
-        b64 = _b64_img(png)
-        cap_html = f"<p class='cap'>{caption}</p>" if caption else ""
-        sections_html.append(
-            f"<section><h2>{heading}</h2><img src='{b64}' alt='{heading}'/>{cap_html}</section>"
-        )
-        pdf_figs.append(fig)
-
-    # 1. Dataset Summary & File/Cable Table
+    rep = _Report()
     if dataset is not None:
-        meta_rows = [
-            ("Dataset Name", str(dataset.name)),
-            ("Channels / Antennas", str(dataset.n_channels)),
-            ("Frequency Points", str(dataset.n_freq)),
-            (
-                "Frequency Band",
-                f"{float(dataset.frequencies[0])/1e9:.3f} – {float(dataset.frequencies[-1])/1e9:.3f} GHz"
-                if dataset.frequencies is not None and len(dataset.frequencies) >= 2
-                else "N/A",
-            ),
-            ("Propagation Velocity", f"{dataset.propagation_velocity:.3e} m/s"),
-            ("Processing Steps", ", ".join(dataset.processing_history[-6:]) or "Raw"),
-        ]
-        tbl_meta = "<table><tr><th>Property</th><th>Value</th></tr>" + "".join(
-            f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in meta_rows
-        ) + "</table>"
-        sections_html.append(f"<section><h2>1. Dataset & Experiment Summary</h2>{tbl_meta}</section>")
+        _dataset_sections(rep, dataset)
+    _image_sections(rep, results, dataset_fingerprint(dataset), db_floor)
 
-        recs = (dataset.metadata or {}).get("file_records") or []
-        if recs:
-            tbl_rec = (
-                "<table><tr><th>File</th><th>Tx</th><th>Rx</th><th>Reflection</th>"
-                "<th>Transmission</th><th>Cable Check</th></tr>"
-                + "".join(
-                    f"<tr><td>{r.get('filename','')}</td><td>{int(r.get('tx_idx',0))+1}</td>"
-                    f"<td>{int(r.get('rx_idx',0))+1}</td><td>{r.get('reflection_channels','—')}</td>"
-                    f"<td>{r.get('transmission_channels','—')}</td><td>{r.get('cable_status','OK')}</td></tr>"
-                    for r in recs
-                )
-                + "</table>"
-            )
-            sections_html.append(f"<section><h2>2. File ↔ Tx/Rx Mapping & Cable Diagnostics</h2>{tbl_rec}</section>")
+    if results and metrics_list:
+        rows = []
+        for res, met in zip(results, metrics_list):
+            flat: dict[str, Any] = {}
+            for k, v in (met or {}).items():
+                flat.update(v) if isinstance(v, dict) else flat.__setitem__(k, v)
 
-        # 2. Antenna Geometry Plot
-        if dataset.antenna_positions is not None and len(dataset.antenna_positions) > 0:
-            pos = np.asarray(dataset.antenna_positions, dtype=np.float64) * 1e3
-            fig, ax = plt.subplots(figsize=(6.2, 5.2))
-            ax.scatter(pos[:, 0], pos[:, 1], s=70, color="#0ea5e9", zorder=3, label="Antennas")
-            for i in range(pos.shape[0]):
-                ax.annotate(str(i + 1), (pos[i, 0], pos[i, 1]), textcoords="offset points", xytext=(6, 6), fontweight="bold")
-            for r in recs:
-                tx, rx = int(r.get("tx_idx", -1)), int(r.get("rx_idx", -1))
-                if 0 <= tx < pos.shape[0] and 0 <= rx < pos.shape[0] and tx != rx:
-                    ax.annotate(
-                        "",
-                        xy=(pos[rx, 0], pos[rx, 1]),
-                        xytext=(pos[tx, 0], pos[tx, 1]),
-                        arrowprops=dict(arrowstyle="->", color="#f59e0b", lw=1.4, alpha=0.8),
-                    )
-            ax.set_aspect("equal")
-            ax.set_xlabel("x (mm)")
-            ax.set_ylabel("y (mm)")
-            ax.set_title("Antenna Array Geometry & Tx → Rx Links")
-            ax.grid(True, alpha=0.3)
-            _add_figure(fig, "3. Antenna Geometry & Tx → Rx Orientation")
+            def _fmt(k: str, scale: float = 1.0) -> str:
+                v = flat.get(k)
+                return f"{float(v) * scale:.2f}" if isinstance(v, (int, float)) and np.isfinite(v) else "—"
 
-        # 3. S-Parameters & Time-Domain Pulse
-        if dataset.S is not None and dataset.frequencies is not None:
-            f_ghz = np.asarray(dataset.frequencies, dtype=np.float64) / 1e9
-            S = np.asarray(dataset.S)
-            fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.0))
-            if S.ndim == 3:
-                n = S.shape[0]
-                for i in range(min(n, 6)):
-                    s11 = 20.0 * np.log10(np.maximum(np.abs(S[i, i]), 1e-12))
-                    axes[0].plot(f_ghz, s11, label=f"S{i+1}{i+1}")
-                plotted = 0
-                for i in range(n):
-                    for j in range(n):
-                        if i != j and np.any(np.abs(S[i, j]) > 0) and plotted < 6:
-                            s21 = 20.0 * np.log10(np.maximum(np.abs(S[i, j]), 1e-12))
-                            axes[1].plot(f_ghz, s21, label=f"S{j+1}{i+1} (T{i+1}→R{j+1})")
-                            plotted += 1
-            else:
-                for i in range(min(S.shape[0], 6)):
-                    axes[0].plot(f_ghz, 20.0 * np.log10(np.maximum(np.abs(S[i]), 1e-12)), label=f"Ch {i+1}")
-            axes[0].set_title("Reflection |Sii| (dB)")
-            axes[0].set_xlabel("Frequency (GHz)")
-            axes[0].set_ylabel("Magnitude (dB)")
-            axes[0].grid(True, alpha=0.3)
-            axes[0].legend(fontsize=7)
-            axes[1].set_title("Transmission |Sij| (dB)")
-            axes[1].set_xlabel("Frequency (GHz)")
-            axes[1].set_ylabel("Magnitude (dB)")
-            axes[1].grid(True, alpha=0.3)
-            if axes[1].has_data():
-                axes[1].legend(fontsize=7)
-            fig.tight_layout()
-            _add_figure(fig, "4. S-Parameter Curves (Reflection & Transmission)")
+            rows.append((res.algorithm_name, _fmt("SCR_dB"), _fmt("CNR_dB"), _fmt("SMR_dB"), _fmt("fwhm_x_m", 1e3),
+                         _fmt("fwhm_y_m", 1e3), _fmt("localization_error_m", 1e3), f"{res.runtime_s:.3f}"))
+        rep.table(
+            "Quantitative Metrics Summary",
+            ["Algorithm", "SCR (dB)", "CNR (dB)", "SMR (dB)", "FWHM x (mm)", "FWHM y (mm)", "Loc Err (mm)", "Runtime (s)"],
+            rows,
+        )
 
-        # 4. Time-Domain Pulse & Fidelity Factor Table
-        fid_rows = _compute_fidelity_rows(dataset)
-        if fid_rows:
-            tbl_fid = (
-                "<table><tr><th>Channel</th><th>Reference</th><th>UWB Fidelity Factor</th></tr>"
-                + "".join(
-                    f"<tr><td>{r['channel']}</td><td>{r['reference']}</td><td><b>{r['fidelity']:.4f}</b></td></tr>"
-                    for r in fid_rows
-                )
-                + "</table>"
-            )
-            sections_html.append(f"<section><h2>5. UWB Time-Domain Fidelity Factor</h2>{tbl_fid}</section>")
-
-    # 5. Reconstructed Images & Multi-Algorithm Comparison
-    if results:
-        n_res = len(results)
-        cols = min(n_res, 3)
-        rows = int(np.ceil(n_res / cols))
-        fig, axes = plt.subplots(rows, cols, figsize=(cols * 4.2, rows * 3.8))
-        axes_flat = np.atleast_1d(axes).ravel()
-        eps = 10.0 ** (db_floor / 10.0)
-        for i, ax in enumerate(axes_flat):
-            if i >= n_res:
-                ax.axis("off")
-                continue
-            res = results[i]
-            arr = np.asarray(res.normalized_image, dtype=np.float64)
-            sl = arr[:, :, arr.shape[2] // 2] if arr.ndim == 3 else arr
-            disp = np.clip(10.0 * np.log10(np.maximum(sl, eps)), db_floor, 0.0)
-            ext = [
-                float(res.grid_x[0]) * 1e3, float(res.grid_x[-1]) * 1e3,
-                float(res.grid_y[0]) * 1e3, float(res.grid_y[-1]) * 1e3,
-            ]
-            im = ax.imshow(disp, origin="lower", cmap="inferno", vmin=db_floor, vmax=0.0, extent=ext, aspect="equal")
-            ax.set_title(res.algorithm_name, fontsize=9)
-            ax.set_xlabel("x (mm)")
-            ax.set_ylabel("y (mm)")
-            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="dB")
-        fig.tight_layout()
-        _add_figure(fig, "6. Reconstructed Images (dB Scale)")
-
-        # Metrics table
-        if metrics_list:
-            m_rows: list[str] = []
-            for res, met in zip(results, metrics_list):
-                flat: dict[str, Any] = {}
-                for k, v in (met or {}).items():
-                    if isinstance(v, dict):
-                        flat.update(v)
-                    else:
-                        flat[k] = v
-                def _fmt(k: str, scale: float = 1.0, dec: int = 2) -> str:
-                    v = flat.get(k)
-                    return f"{float(v)*scale:.{dec}f}" if isinstance(v, (int, float)) and np.isfinite(v) else "—"
-                m_rows.append(
-                    f"<tr><td><b>{res.algorithm_name}</b></td>"
-                    f"<td>{_fmt('SCR_dB')}</td><td>{_fmt('CNR_dB')}</td><td>{_fmt('SMR_dB')}</td>"
-                    f"<td>{_fmt('fwhm_x_m', 1e3, 1)}</td><td>{_fmt('localization_error_m', 1e3, 2)}</td>"
-                    f"<td>{res.runtime_s:.3f}</td></tr>"
-                )
-            tbl_m = (
-                "<table><tr><th>Algorithm</th><th>SCR (dB)</th><th>CNR (dB)</th><th>SMR (dB)</th>"
-                "<th>FWHM x (mm)</th><th>Loc Err (mm)</th><th>Runtime (s)</th></tr>"
-                + "".join(m_rows)
-                + "</table>"
-            )
-            sections_html.append(f"<section><h2>7. Quantitative Metrics Summary</h2>{tbl_m}</section>")
-
-    # Write PDF
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with PdfPages(pdf_path) as pdf:
-        if not pdf_figs:
-            fig, ax = plt.subplots(figsize=(8, 3))
-            ax.axis("off")
-            ax.text(0.5, 0.5, f"{title}\nGenerated {datetime.now().strftime('%Y-%m-%d %H:%M')}", ha="center", va="center", fontsize=13)
+        if not rep.figures:
+            fig = Figure(figsize=(8, 3))
+            fig.text(0.5, 0.5, _plain(f"{title}\nGenerated {stamp}"), ha="center", va="center", fontsize=13)
             pdf.savefig(fig)
-            plt.close(fig)
-        else:
-            for fig in pdf_figs:
-                pdf.savefig(fig, bbox_inches="tight")
-                plt.close(fig)
+        for fig in rep.figures:
+            pdf.savefig(fig, bbox_inches="tight")
 
-    # Write HTML
-    html = f"""<!DOCTYPE html>
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>{title}</title>
+<title>{_e(title)}</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 28px auto; max-width: 1080px; color: #0f172a; background: #f8fafc; line-height: 1.5; }}
   header {{ background: #0f172a; color: #f8fafc; padding: 20px 26px; border-radius: 10px; margin-bottom: 22px; }}
@@ -297,12 +362,12 @@ def generate_lab_report(
 </head>
 <body>
 <header>
-  <h1>{title}</h1>
-  <p>Generated on {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} &bull; MWI Lab</p>
+  <h1>{_e(title)}</h1>
+  <p>Generated on {stamp} &bull; MWI Lab</p>
 </header>
-{"".join(sections_html)}
+{"".join(rep.sections)}
 </body>
 </html>
 """
-    html_path.write_text(html, encoding="utf-8")
+    html_path.write_text(page, encoding="utf-8")
     return html_path, pdf_path

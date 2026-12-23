@@ -16,10 +16,12 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.gui.widgets import (
     constrain_input,
     make_card,
@@ -31,12 +33,31 @@ from mwi_lab.gui.widgets import (
     safe_text,
 )
 from mwi_lab.pipelines.builder import (
+    BUILTIN_STAGES,
     HybridPipeline,
     PipelineStage,
+    get_multistatic_presets,
     get_preset_pipelines,
     load_pipeline,
     save_pipeline,
 )
+
+
+#: Built-in entries of the "Add Stage" box.
+_STAGE_MENU = {
+    "frequency_window (kaiser)": PipelineStage("preprocessing", "frequency_window", {"window": "kaiser"}),
+    "sparam_to_time (bandpass)": PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8}),
+    "freq_background_sub (spatial_average)": PipelineStage("clutter", "freq_background_sub", {"mode": "spatial_average"}),
+    "time_background_subtraction (spatial_average)": PipelineStage("clutter", "time_background_sub", {"mode": "spatial_average"}),
+    "time_gate (bandpass)": PipelineStage("preprocessing", "time_gate", {"t_start_s": 0.5e-9, "t_stop_s": 4.5e-9}),
+    "pulse_compression": PipelineStage("clutter", "pulse_compression", {}),
+    "svd_clutter_removal": PipelineStage("clutter", "svd_clutter", {"n_clutter_components": 1}),
+    "hilbert_envelope": PipelineStage("preprocessing", "hilbert_envelope", {}),
+}
+
+
+def _all_presets() -> dict[str, HybridPipeline]:
+    return {**get_preset_pipelines(), **get_multistatic_presets()}
 
 
 class PipelinesPanel(QWidget):
@@ -48,9 +69,18 @@ class PipelinesPanel(QWidget):
         on_run: Callable[[], None],
         on_save: Callable[[], None],
         parent: QWidget | None = None,
+        registry: Optional[dict[str, Any]] = None,
+        on_check: Optional[Callable[[HybridPipeline], Any]] = None,
+        on_chain_run: Optional[Callable[[str], None]] = None,
+        on_chain_undo: Optional[Callable[[], None]] = None,
+        on_chain_reset: Optional[Callable[[], None]] = None,
+        on_chain_to_editor: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(parent)
         self.dataset_buttons: list[QPushButton] = []
+        self._registry = dict(registry or {})
+        self._on_check = on_check
+        self._on_chain_run = on_chain_run
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
@@ -74,7 +104,7 @@ class PipelinesPanel(QWidget):
         f_sel.setSpacing(8)
         f_sel.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.cb_presets = QComboBox()
-        for k in get_preset_pipelines():
+        for k in _all_presets():
             self.cb_presets.addItem(k)
         self.cb_presets.setMinimumWidth(240)
         self.cb_presets.setMaximumWidth(400)
@@ -102,14 +132,10 @@ class PipelinesPanel(QWidget):
 
         add_row = QHBoxLayout()
         self.cb_add_stage = QComboBox()
-        self.cb_add_stage.addItems([
-            "frequency_window (kaiser)",
-            "sparam_to_time (bandpass)",
-            "time_background_subtraction (spatial_average)",
-            "time_gate (bandpass)",
-            "svd_clutter_removal",
-            "hilbert_envelope",
-        ])
+        self.cb_add_stage.addItems(list(_STAGE_MENU))
+        for aid, entry in self._registry.items():
+            if entry.kind == "transform" and aid not in BUILTIN_STAGES and not entry.manifest.requires_calibration_standards:
+                self.cb_add_stage.addItem(aid)
         constrain_input(self.cb_add_stage, 180, 260)
         btn_add_s = make_secondary_button("Add Stage", "Append selected preprocessing stage.", self._add_stage)
         btn_rem_s = make_secondary_button("Remove", "Remove selected stage.", self._remove_stage)
@@ -151,14 +177,14 @@ class PipelinesPanel(QWidget):
         left_lay.addWidget(c_br)
 
         # Stage 3: Post-Processing & ML Enhancement
-        c_post, l_post = make_card("Stage 3: Post-Processing & ML Enhancement")
+        c_post, l_post = make_card("Stage 3: Image Post-Processing")
         self.lst_post = QListWidget()
         self.lst_post.setMaximumHeight(85)
         l_post.addWidget(self.lst_post)
         post_row = QHBoxLayout()
         self.cb_add_post = QComboBox()
         self.cb_add_post.addItems([
-            "ml_contrast_enhancer",
+            "contrast_enhance",
             "richardson_lucy_clean",
             "adaptive_otsu",
             "cfar_2d_ca_os",
@@ -166,7 +192,7 @@ class PipelinesPanel(QWidget):
             "detect_targets",
         ])
         constrain_input(self.cb_add_post, 170, 240)
-        btn_add_p = make_secondary_button("Add Post/ML", "Append an image post-processing or ML enhancement stage.", self._add_post)
+        btn_add_p = make_secondary_button("Add Post", "Append an image post-processing stage.", self._add_post)
         btn_rem_p = make_secondary_button("Remove", "Remove selected post-processing stage.", self._remove_post)
         post_row.addWidget(self.cb_add_post, 1)
         post_row.addWidget(btn_add_p)
@@ -187,13 +213,16 @@ class PipelinesPanel(QWidget):
         splitter.addWidget(make_scroll_column(left_w, min_width=380))
         splitter.addWidget(c_log)
         splitter.setSizes([480, 620])
-        root.addWidget(splitter, 1)
+        self.tabs_mode = QTabWidget()
+        self.tabs_mode.addTab(self._build_chain_tab(on_chain_undo, on_chain_reset, on_chain_to_editor), "Guided chain")
+        self.tabs_mode.addTab(splitter, "Editor")
+        root.addWidget(self.tabs_mode, 1)
 
         self._loaded_pipeline: Optional[HybridPipeline] = None
         self._load_preset_into_editor(self.cb_presets.currentText())
 
     def _load_preset_into_editor(self, name: str) -> None:
-        presets = get_preset_pipelines()
+        presets = _all_presets()
         if name not in presets:
             return
         self._set_pipeline(presets[name])
@@ -250,19 +279,16 @@ class PipelinesPanel(QWidget):
 
     def _add_stage(self) -> None:
         sel = self.cb_add_stage.currentText()
-        mapping = {
-            "frequency_window (kaiser)": PipelineStage("preprocessing", "frequency_window", {"window": "kaiser"}),
-            "sparam_to_time (bandpass)": PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 8}),
-            "time_background_subtraction (spatial_average)": PipelineStage("clutter", "time_background_sub", {"mode": "spatial_average"}),
-            "time_gate (bandpass)": PipelineStage("preprocessing", "time_gate", {"t_start_s": 0.5e-9, "t_stop_s": 4.5e-9}),
-            "svd_clutter_removal": PipelineStage("clutter", "svd_clutter", {"n_clutter_components": 1}),
-            "hilbert_envelope": PipelineStage("preprocessing", "hilbert_envelope", {}),
-        }
+        mapping = dict(_STAGE_MENU)
+        if sel in self._registry:
+            role = "clutter" if self._registry[sel].manifest.role == "preprocessing" else "preprocessing"
+            mapping[sel] = PipelineStage(role, sel, {})
         st = mapping.get(sel)
         if st:
             it = QListWidgetItem(f"{st.op_name} | {st.params}")
             it.setData(Qt.ItemDataRole.UserRole, st)
             self.lst_stages.addItem(it)
+            self._update_chain_guide()
 
     def _remove_stage(self) -> None:
         r = self.lst_stages.currentRow()
@@ -276,6 +302,7 @@ class PipelinesPanel(QWidget):
         it = QListWidgetItem(f"{br.op_name} | {br.params}")
         it.setData(Qt.ItemDataRole.UserRole, br)
         self.lst_branches.addItem(it)
+        self._insert_ifft_stage(aid)
         self._update_chain_guide()
 
     def _remove_branch(self) -> None:
@@ -300,30 +327,95 @@ class PipelinesPanel(QWidget):
             self.lst_post.takeItem(r)
             self._update_chain_guide()
 
+    def _insert_ifft_stage(self, aid: str) -> None:
+        """Show the IFFT a time-domain branch needs as a real stage."""
+        entry = self._registry.get(aid)
+        if entry is None or entry.manifest.requires_domain != "time":
+            return
+        if any(st.op_name == "sparam_to_time" for st in self.current_pipeline().preprocess_stages):
+            return
+        st = PipelineStage("preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 4, "keep_complex": True})
+        it = QListWidgetItem(f"{st.op_name} (auto) | {st.params}")
+        it.setData(Qt.ItemDataRole.UserRole, st)
+        self.lst_stages.insertItem(0, it)
+
     def _update_chain_guide(self) -> None:
-        stages = [self.lst_stages.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst_stages.count())]
-        branches = [self.lst_branches.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst_branches.count())]
-        posts = [self.lst_post.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst_post.count())]
-        st_names = [s.op_name for s in stages if isinstance(s, PipelineStage)]
-        br_names = [b.op_name for b in branches if isinstance(b, PipelineStage)]
-        po_names = [p.op_name for p in posts if isinstance(p, PipelineStage)]
-        time_algos = {"das", "dmas", "f_dmas", "cf_das", "gcf_das", "mvdr", "itdas"}
-        needs_time = any(b in time_algos for b in br_names)
-        has_ifft = "sparam_to_time" in st_names
+        p = self.current_pipeline()
         flow = " -> ".join(
-            [p for p in [
-                f"Pre({', '.join(st_names)})" if st_names else "Raw S(f)",
-                f"Recon/Reg({' + '.join(br_names)})" if br_names else "No Recon",
-                f"Post/ML({', '.join(po_names)})" if po_names else "",
-            ] if p]
+            part for part in [
+                f"Pre({', '.join(s.op_name for s in p.preprocess_stages)})" if p.preprocess_stages else "Raw data",
+                f"Recon({' + '.join(b.op_name for b in p.reconstruction_branches)})",
+                f"Post({', '.join(s.op_name for s in p.postprocess_stages)})" if p.postprocess_stages else "",
+            ] if part
         )
-        if needs_time and not has_ifft:
-            self.lbl_chain_guide.setText(f"⚠ Guidance: {flow} — Add 'sparam_to_time' before time-domain beamformers (DAS/DMAS/CF-DAS).")
-        else:
-            self.lbl_chain_guide.setText(f"✓ Compatible Chain: {flow}")
+        report = self._on_check(p) if self._on_check is not None else None
+        if report is None:
+            self.lbl_chain_guide.setText(f"{flow}\nLoad a dataset to check.")
+            return
+        head = "✓ Valid chain" if report.is_valid else "✗ Invalid chain"
+        lines = [f"{head}: {flow}"] + [f"Error: {e}" for e in report.errors] + [f"Note: {w}" for w in report.warnings]
+        self.lbl_chain_guide.setText("\n".join(lines))
+
+    def refresh(self, ds: Any) -> None:
+        """Disable multistatic-only presets on monostatic data and re-check the editor."""
+        model = self.cb_presets.model()
+        mono = ds is not None and not ds.is_multistatic
+        multi = get_multistatic_presets()
+        for i in range(self.cb_presets.count()):
+            if self.cb_presets.itemText(i) in multi:
+                model.item(i).setEnabled(not mono)
+                model.item(i).setToolTip("Needs multistatic data; the loaded data is monostatic." if mono else "")
+        self._update_chain_guide()
+
+    # ---- Guided chain tab ----
+    def _build_chain_tab(
+        self, on_undo: Optional[Callable[[], None]], on_reset: Optional[Callable[[], None]],
+        on_to_editor: Optional[Callable[[], None]],
+    ) -> QWidget:
+        tab = QWidget()
+        lay = QHBoxLayout(tab)
+        c_next, l_next = make_card("Next runnable step")
+        self.lst_chain_options = QListWidget()
+        self.lst_chain_options.itemDoubleClicked.connect(lambda *_: self._run_selected_step())
+        l_next.addWidget(self.lst_chain_options)
+        self.btn_chain_run = make_primary_button("Run Step", "Run the selected step.", self._run_selected_step)
+        self.dataset_buttons.append(self.btn_chain_run)
+        l_next.addLayout(right_aligned_row(self.btn_chain_run))
+        c_done, l_done = make_card("Chain so far")
+        self.lst_chain_steps = QListWidget()
+        l_done.addWidget(self.lst_chain_steps)
+        self.btn_chain_undo = make_secondary_button("Undo Step", "Remove the last step.", on_undo)
+        self.btn_chain_reset = make_secondary_button("Start Over", "Restart from the active dataset.", on_reset)
+        self.btn_chain_to_editor = make_secondary_button("Copy to Editor", "Turn this chain into a pipeline.", on_to_editor)
+        l_done.addLayout(right_aligned_row(self.btn_chain_undo, self.btn_chain_reset, self.btn_chain_to_editor))
+        lay.addWidget(c_next, 1)
+        lay.addWidget(c_done, 1)
+        return tab
+
+    def _run_selected_step(self) -> None:
+        item = self.lst_chain_options.currentItem()
+        if item is not None and self._on_chain_run is not None and item.flags() & Qt.ItemFlag.ItemIsEnabled:
+            self._on_chain_run(item.data(Qt.ItemDataRole.UserRole))
+
+    def show_chain(self, options: list[Any], steps: list[str]) -> None:
+        self.lst_chain_options.clear()
+        for o in sorted(options, key=lambda o: (not o.enabled, {"transform": 0, "image": 1}.get(o.kind, 2))):
+            it = QListWidgetItem(safe_text(f"[{o.kind}] {o.name}"))
+            it.setData(Qt.ItemDataRole.UserRole, o.id)
+            it.setToolTip(o.reason)
+            if not o.enabled:
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            self.lst_chain_options.addItem(it)
+        self.lst_chain_steps.clear()
+        self.lst_chain_steps.addItems(steps)
+
+    def set_pipeline(self, p: HybridPipeline) -> None:
+        self._set_pipeline(p)
+        self.tabs_mode.setCurrentIndex(1)
 
     def _on_load_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Load Pipeline YAML/JSON", "", "YAML/JSON (*.yaml *.yml *.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Load Pipeline YAML/JSON", start_dir("open"), "YAML/JSON (*.yaml *.yml *.json)")
+        remember_dir("open", path)
         if not path:
             return
         try:

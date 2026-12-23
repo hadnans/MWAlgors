@@ -7,7 +7,7 @@ import numpy as np
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
-from mwi_lab.postprocessing.blobs import detect_targets
+from mwi_lab.postprocessing.blobs import detect_targets, peak_slice
 
 LogConvention = Literal["amplitude_20log10", "power_10log10"]
 
@@ -109,7 +109,13 @@ def evaluate_reconstruction(
 
     Clearly marks reference-free vs ground-truth metrics.
     """
+    original = result
+    slice_z: Optional[float] = None
+    if len(domain.grid_shape) == 3:
+        result, domain, _iz = peak_slice(original, domain)
+        slice_z = float(domain.z[0])
     loc_info = detect_targets(result, domain, apply_phantom_mask=True)
+    original.target_localization = loc_info
     img = np.asarray(result.intensity, dtype=np.float64)
     fwhm = compute_fwhm_2d(img, domain) if img.ndim == 2 else {}
 
@@ -122,6 +128,8 @@ def evaluate_reconstruction(
         "blob_diameter_m": loc_info["blobs"][0]["equivalent_diameter_m"] if loc_info["blobs"] else None,
         **fwhm,
     }
+    if slice_z is not None:
+        metrics["slice_z_m"] = slice_z
 
     gt = dataset.ground_truth if dataset is not None else None
     if gt and "targets" in gt and gt["targets"]:
@@ -143,8 +151,13 @@ def evaluate_reconstruction(
         if loc_info["primary_location"] is not None:
             px = loc_info["primary_location"]["x"]
             py = loc_info["primary_location"]["y"]
+            dz = [
+                0.0 if slice_z is None else loc_info["primary_location"]["z"] - float(t.get("z", 0.0))
+                for t in gt["targets"]
+            ]
             errs = [
-                float(np.hypot(px - t["x"], py - t["y"])) for t in gt["targets"]
+                float(np.sqrt((px - t["x"]) ** 2 + (py - t["y"]) ** 2 + d**2))
+                for t, d in zip(gt["targets"], dz)
             ]
             metrics["localization_error_m"] = min(errs)
     else:
@@ -158,6 +171,7 @@ def evaluate_reconstruction(
             clutter_m["note"] = "Reference-free estimate using thresholded ROI as signal mask."
             metrics.update(clutter_m)
 
+    result = original
     if gt and "permittivity_map" in gt and result.permittivity_map is not None:
         er_true = np.asarray(gt["permittivity_map"], dtype=np.float64)
         er_est = np.asarray(result.permittivity_map, dtype=np.float64)

@@ -1,53 +1,60 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec file for packaging mwi_lab as a standalone Windows desktop app."""
+"""PyInstaller spec: packs the whole desktop app into the single file dist/MWI_Lab.exe."""
 
-from PyInstaller.utils.hooks import collect_submodules
+from pathlib import Path
 
-hidden = (
-    collect_submodules("mwi_lab")
-    + collect_submodules("PySide6")
-    + collect_submodules("pyqtgraph")
-    + collect_submodules("skrf")
-    + collect_submodules("pywt")
-    + collect_submodules("sklearn")
-    + ["h5py", "yaml", "plotly", "matplotlib", "scipy.special._cdflib"]
-)
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+ROOT = Path(SPECPATH).parent
+SRC = ROOT / "src"
+
+
+def app_modules():
+    """Every mwi_lab module, read from disk.
+
+    collect_submodules() skips folders without an __init__.py (algorithms, gui, core, ...), and the
+    algorithm plugins are imported by name at run time, so they would be missing without any warning.
+    """
+    names = []
+    for path in sorted((SRC / "mwi_lab").rglob("*.py")):
+        parts = path.relative_to(SRC).with_suffix("").parts
+        names.append(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    return names
+
 
 a = Analysis(
-    ["../run_app.py"],
-    pathex=["../src"],
+    [str(ROOT / "run_app.py")],
+    pathex=[str(SRC)],
     binaries=[],
     datas=[
-        ("../docs", "docs"),
-        ("../Qwen algorithms Explanation.md", "."),
-        ("../src/mwi_lab/gui/resources/icons", "mwi_lab/gui/resources/icons"),
-    ],
-    hiddenimports=hidden,
+        (str(ROOT / "docs"), "docs"),
+        (str(ROOT / "md files" / "Qwen algorithms Explanation.md"), "."),
+        (str(SRC / "mwi_lab" / "gui" / "resources" / "icons"), "mwi_lab/gui/resources/icons"),
+    ]
+    + collect_data_files("skrf"),
+    hiddenimports=app_modules()
+    + collect_submodules("skrf", filter=lambda name: ".tests" not in name)
+    + ["h5py", "yaml", "plotly", "matplotlib"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick", "pytest"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
+# A one-file exe unpacks itself on every start; this picture is on screen meanwhile.
+splash = Splash(str(ROOT / "packaging" / "splash.png"), binaries=a.binaries, datas=a.datas, always_on_top=False)
 exe = EXE(
     pyz,
+    splash,
+    splash.binaries,
     a.scripts,
-    [],
-    exclude_binaries=True,
-    name="mwi_lab",
+    a.binaries,
+    a.datas,
+    name="MWI_Lab",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
-)
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name="mwi_lab",
 )

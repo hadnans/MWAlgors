@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Literal, Optional
 import numpy as np
 from scipy.ndimage import label, maximum_filter
@@ -25,6 +26,38 @@ def otsu_threshold_2d(image: np.ndarray, n_bins: int = 128) -> float:
     return float(centers[int(np.argmax(var_between))])
 
 
+def peak_slice(
+    result: ReconstructionResult, domain: ImagingDomain
+) -> tuple[ReconstructionResult, ImagingDomain, int]:
+    """2D view of a 3D result: the z-slice holding the maximum inside the phantom mask."""
+    if result.intensity is None:
+        raise ValueError("ReconstructionResult has no intensity image.")
+    vol = np.asarray(result.intensity, dtype=np.float64).reshape(domain.grid_shape)
+    if vol.ndim != 3:
+        return result, domain, 0
+    masked = np.where(domain.get_phantom_mask(), np.nan_to_num(vol), -np.inf)
+    iz = int(np.unravel_index(int(np.argmax(masked)), vol.shape)[2])
+    z = float(domain.z[iz])
+    dom2d = dataclasses.replace(domain, z_range=(z, z), nz=1)
+
+    def _cut(arr: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        return None if arr is None else np.asarray(arr).reshape(domain.grid_shape)[:, :, iz].copy()
+
+    res2d = dataclasses.replace(
+        result,
+        image_shape=dom2d.grid_shape,
+        grid_z=dom2d.z,
+        intensity=_cut(result.intensity),
+        magnitude=_cut(result.magnitude),
+        normalized_image=_cut(result.normalized_image),
+        log_image_db=_cut(result.log_image_db),
+        complex_image=_cut(result.complex_image),
+        permittivity_map=None,
+        conductivity_map=None,
+    )
+    return res2d, dom2d, iz
+
+
 def detect_targets(
     result: ReconstructionResult,
     domain: ImagingDomain,
@@ -41,6 +74,14 @@ def detect_targets(
     """
     if result.intensity is None:
         raise ValueError("ReconstructionResult has no intensity image.")
+
+    if len(domain.grid_shape) == 3:
+        res2d, dom2d, _iz = peak_slice(result, domain)
+        out3d = detect_targets(
+            res2d, dom2d, threshold_mode, relative_fraction, apply_phantom_mask, min_peak_distance_px, max_targets
+        )
+        result.target_localization = out3d
+        return out3d
 
     img = np.asarray(result.intensity, dtype=np.float64).copy()
     if apply_phantom_mask:

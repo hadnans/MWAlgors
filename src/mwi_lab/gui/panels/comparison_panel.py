@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
+import html
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QGridLayout,
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -27,6 +30,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
+from mwi_lab.core.compatibility import check_algorithm_compatibility
+from mwi_lab.gui.volume_viewer import peak_indices
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.experiments.manager import ExperimentRecord
 from mwi_lab.gui.plotting import CURVE_COLORS, MarkerPlotWidget, make_plot_detachable
@@ -42,6 +48,9 @@ from mwi_lab.gui.widgets import (
 )
 
 
+from mwi_lab.gui.plotting import ImageMarkerWidget
+
+
 class ComparisonPanel(QWidget):
     """Compare recorded runs (synced side-by-side/diff images, sortable metrics, Fairness Guard) & compare datasets."""
 
@@ -50,9 +59,15 @@ class ComparisonPanel(QWidget):
         on_compare: Callable[[], None],
         on_channel_reduction: Callable[[], None],
         on_multi_compare: Optional[Callable[[], None]] = None,
+        on_open_run: Optional[Callable[[str], None]] = None,
+        registry: Optional[dict[str, Any]] = None,
+        on_multi_cancel: Optional[Callable[[], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._registry = dict(registry or {})
+        self._on_open_run = on_open_run
+        self._has_dataset = False
         self.dataset_buttons: list[QPushButton] = []
         self._records: list[ExperimentRecord] = []
 
@@ -80,6 +95,12 @@ class ComparisonPanel(QWidget):
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for col in range(1, 10):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        if on_open_run is not None:
+            self.tbl_history.cellDoubleClicked.connect(
+                lambda row, _col: on_open_run(self.tbl_history.item(row, 0).text())
+            )
+        self.tbl_history.setToolTip("Double-click a run to open its image in a window.")
+        self.tbl_history.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         l_hist.addWidget(self.tbl_history)
 
         self.btn_compare = make_secondary_button(
@@ -178,21 +199,26 @@ class ComparisonPanel(QWidget):
         sel_bar = QHBoxLayout()
         sel_bar.addWidget(QLabel("Select 2–5 algorithms:"))
         self._multi_checks: dict[str, QCheckBox] = {}
-        default_checked = {"das", "dmas", "cf_das", "bpa"}
-        for aid, lbl in [
-            ("das", "DAS"),
-            ("dmas", "DMAS"),
-            ("cf_das", "CF-DAS"),
-            ("gcf_das", "GCF-DAS"),
-            ("bpa", "BPA"),
-            ("born_tikhonov", "Tikhonov"),
-            ("tv_regularization", "TV Reg"),
-            ("csi", "CSI"),
-        ]:
-            chk = QCheckBox(lbl)
+        checks_host = QWidget()
+        grid = QGridLayout(checks_host)
+        grid.setContentsMargins(2, 2, 2, 2)
+        first = [("das", "DAS"), ("dmas", "DMAS"), ("cf_das", "CF-DAS"), ("gcf_das", "GCF-DAS"), ("bpa", "BPA"),
+                 ("born_tikhonov", "Tikhonov"), ("tv_regularization", "TV Reg"), ("csi", "CSI")]
+        known = {a for a, _ in first}
+        first += [(a, e.manifest.name) for a, e in self._registry.items() if e.kind == "image" and a not in known]
+        default_checked = {"das", "dmas", "cf_das", "born_tikhonov", "csi"}
+        for n, (aid, lbl) in enumerate(first):
+            chk = QCheckBox(safe_text(lbl if len(lbl) <= 34 else lbl[:33] + "…"))
+            chk.setToolTip(lbl)
             chk.setChecked(aid in default_checked)
+            chk.toggled.connect(lambda *_: self._update_multi_button())
             self._multi_checks[aid] = chk
-            sel_bar.addWidget(chk)
+            grid.addWidget(chk, n // 4, n % 4)
+        scroll_checks = QScrollArea()
+        scroll_checks.setWidgetResizable(True)
+        scroll_checks.setWidget(checks_host)
+        scroll_checks.setMaximumHeight(92)
+        m_lay.addWidget(scroll_checks)
         sel_bar.addStretch(1)
         self.btn_multi_cmp = make_primary_button(
             "Run 1-Click Comparison",
@@ -206,6 +232,9 @@ class ComparisonPanel(QWidget):
             "Save the side-by-side multi-algorithm comparison grid as PNG.",
             self._export_multi_png,
         )
+        self.btn_multi_cancel = make_secondary_button("Cancel", "Stop the running comparison.", on_multi_cancel)
+        self.btn_multi_cancel.setEnabled(False)
+        sel_bar.addWidget(self.btn_multi_cancel)
         sel_bar.addWidget(self.btn_export_multi)
         sel_bar.addWidget(self.btn_multi_cmp)
         m_lay.addLayout(sel_bar)
@@ -323,15 +352,41 @@ class ComparisonPanel(QWidget):
                 )
 
     def selected_multi_algorithms(self) -> list[str]:
-        return [aid for aid, chk in self._multi_checks.items() if chk.isChecked()]
+        return [aid for aid, chk in self._multi_checks.items() if chk.isChecked() and chk.isEnabled()]
 
-    def show_multi_comparison(self, records: list[ExperimentRecord], db_floor: float = -35.0) -> None:
-        """Render side-by-side images + SCR/CNR/SMR/FWHM/Runtime cards for 2-5 compared runs."""
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        from io import BytesIO
+    def _update_multi_button(self) -> None:
+        if not hasattr(self, "btn_multi_cmp"):
+            return
+        n = len(self.selected_multi_algorithms())
+        self.btn_multi_cmp.setEnabled(self._has_dataset and 2 <= n <= 5)
 
+    def refresh_compatibility(self, ds: Optional[MWIDataset], context: dict[str, Any]) -> None:
+        """Disable the algorithms that cannot run on the loaded data, with the reason."""
+        self._has_dataset = ds is not None
+        for aid, chk in self._multi_checks.items():
+            entry = self._registry.get(aid)
+            if entry is None:
+                continue
+            reason = ""
+            if ds is not None:
+                comp = check_algorithm_compatibility(entry.manifest, ds, context=context)
+                auto = (
+                    ds.time_signals is None and ds.S is not None and ds.frequencies is not None
+                    and all("time_signals" in r for r in comp.reasons)
+                )
+                if not comp.can_run and not auto:
+                    reason = "; ".join(comp.reasons)
+            chk.setEnabled(not reason)
+            chk.setToolTip(f"{entry.manifest.name}\n{reason}" if reason else entry.manifest.name)
+        self._update_multi_button()
+
+    def show_multi_comparison(
+        self,
+        records: list[ExperimentRecord],
+        db_floor: float = -35.0,
+        failures: Optional[list[tuple[str, str]]] = None,
+    ) -> None:
+        """One card per run (shared scale, floor and slice) and one per failed or skipped algorithm."""
         self._last_multi_records = list(records)
         while self.multi_cards_lay.count():
             item = self.multi_cards_lay.takeAt(0)
@@ -339,50 +394,79 @@ class ComparisonPanel(QWidget):
                 item.widget().deleteLater()
 
         eps = 10.0 ** (db_floor / 10.0)
+        slice_z: Optional[int] = None
         for rec in records:
+            res, m = rec.result, rec.metrics or {}
             card = QFrame()
             card.setFrameShape(QFrame.Shape.StyledPanel)
+            card.setMinimumWidth(340)
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(8, 8, 8, 8)
-            cl.setSpacing(4)
-            title = QLabel(f"<b>{safe_text(rec.result.algorithm_name)}</b>")
+            title = QLabel(f"<b>{safe_text(res.algorithm_name)}</b>")
+            title.setWordWrap(True)
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cl.addWidget(title)
 
-            arr = np.asarray(rec.result.normalized_image, dtype=np.float64)
-            sl = arr[:, :, arr.shape[2] // 2] if arr.ndim == 3 else arr
-            disp = np.clip(10.0 * np.log10(np.maximum(sl, eps)), db_floor, 0.0)
-            fig, ax = plt.subplots(figsize=(2.8, 2.5), dpi=100)
-            fig.patch.set_facecolor("#0f172a")
-            ax.imshow(disp, origin="lower", cmap="inferno", vmin=db_floor, vmax=0.0, aspect="equal")
-            ax.axis("off")
-            fig.tight_layout(pad=0.1)
-            buf = BytesIO()
-            fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
-            plt.close(fig)
-            pix = QPixmap.fromImage(QImage.fromData(buf.getvalue(), "PNG"))
-            lbl_img = QLabel()
-            lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl_img.setPixmap(pix)
-            cl.addWidget(lbl_img)
+            arr = np.asarray(res.normalized_image, dtype=np.float64)
+            if arr.ndim == 3:
+                if slice_z is None:
+                    slice_z = peak_indices(arr)[2]
+                arr = arr[:, :, min(slice_z, arr.shape[2] - 1)]
+            view = ImageMarkerWidget()
+            view.set_axis_unit_mm()
+            view.setMinimumHeight(300)
+            view.set_image(
+                np.clip(10.0 * np.log10(np.maximum(arr, eps)), db_floor, 0.0),
+                np.asarray(res.grid_x) * 1e3,
+                np.asarray(res.grid_y) * 1e3,
+                levels=(db_floor, 0.0),
+            )
+            cl.addWidget(view, 1)
 
-            m = rec.metrics or {}
             def _f(k: str, s: float = 1.0, u: str = "") -> str:
                 v = m.get(k)
                 return f"{float(v)*s:.2f}{u}" if isinstance(v, (int, float)) and np.isfinite(v) else "—"
+
+            entry = self._registry.get(rec.algorithm_id)
+            kind = entry.manifest.output_kind if entry is not None else ""
+            tags = ["quantitative" if kind == "quantitative_contrast" else "qualitative"]
+            if m.get("reference_status") == "reference_free_only":
+                tags.append("estimated, no ground truth")
+            if "slice_z_m" in m and res.grid_z is not None and slice_z is not None:
+                tags.append(f"slice z={float(res.grid_z[min(slice_z, len(res.grid_z) - 1)]) * 1e3:+.1f} mm")
             kpi = QLabel(
-                f"SCR: <b>{_f('SCR_dB', 1.0, ' dB')}</b> | CNR: <b>{_f('CNR_dB', 1.0, ' dB')}</b><br>"
-                f"SMR: <b>{_f('SMR_dB', 1.0, ' dB')}</b> | FWHM: <b>{_f('fwhm_x_m', 1e3, ' mm')}</b><br>"
-                f"Runtime: <b>{rec.result.runtime_s:.3f} s</b>"
+                f"SCR: <b>{_f('SCR_dB', 1.0, ' dB')}</b> | CNR: <b>{_f('CNR_dB', 1.0, ' dB')}</b> | "
+                f"SMR: <b>{_f('SMR_dB', 1.0, ' dB')}</b><br>"
+                f"FWHM x: <b>{_f('fwhm_x_m', 1e3, ' mm')}</b> | FWHM y: <b>{_f('fwhm_y_m', 1e3, ' mm')}</b><br>"
+                f"Runtime: <b>{res.runtime_s:.3f} s</b><br><i>{', '.join(tags)}</i>"
             )
             kpi.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            kpi.setWordWrap(True)
             cl.addWidget(kpi)
+            if self._on_open_run is not None:
+                cl.addWidget(make_secondary_button(
+                    "Open in window", "Open this run in its own window.",
+                    lambda _checked=False, rid=rec.run_id: self._on_open_run(rid),
+                ))
+            self.multi_cards_lay.addWidget(card)
+
+        for aid, reason in failures or []:
+            card = QFrame()
+            card.setFrameShape(QFrame.Shape.StyledPanel)
+            card.setMinimumWidth(240)
+            cl = QVBoxLayout(card)
+            entry = self._registry.get(aid)
+            name = entry.manifest.name if entry is not None else aid
+            text = QLabel(f"<b>{safe_text(name)}</b><br><br>Not run: {html.escape(reason)}")
+            text.setWordWrap(True)
+            cl.addWidget(text)
+            cl.addStretch(1)
             self.multi_cards_lay.addWidget(card)
         self.multi_cards_lay.addStretch(1)
 
     def _export_multi_png(self) -> None:
         if not self._last_multi_records:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Side-by-Side Comparison PNG", "multi_algo_comparison.png", "PNG (*.png)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Side-by-Side Comparison PNG", start_path("save", "multi_algo_comparison.png"), "PNG (*.png)")
+        remember_dir("save", path)
         if path:
             self.multi_cards_host.grab().save(path, "PNG")

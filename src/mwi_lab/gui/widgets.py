@@ -154,6 +154,21 @@ def make_scroll_column(inner: QWidget, min_width: int = 360) -> QScrollArea:
     return scroll
 
 
+def make_page_scrollable(page: QWidget) -> None:
+    """Move ``page``'s content into a scroll area inside it, so a small window scrolls instead of squashing it.
+
+    ``page`` itself stays the tab widget; only its layout moves one level down.
+    """
+    content = page.layout()
+    if content is None:
+        return
+    inner = QWidget()
+    inner.setLayout(content)  # Qt re-parents the layout and every widget in it
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.addWidget(make_scroll_column(inner, 0))
+
+
 def make_page_header(title: str, subtitle: str) -> QWidget:
     """Compact single-row header block for each workspace page (preserves vertical space for plots)."""
     w = QWidget()
@@ -166,7 +181,7 @@ def make_page_header(title: str, subtitle: str) -> QWidget:
     lbl_s.setProperty("role", "muted")
     lbl_s.setWordWrap(False)
     lbl_s.setToolTip(subtitle)
-    lbl_s.setMinimumWidth(0)
+    lbl_s.setMinimumWidth(1)  # 0 means "unset": the full text width would become the page minimum
     lay.addWidget(lbl_t, 0, Qt.AlignmentFlag.AlignVCenter)
     lay.addWidget(lbl_s, 1, Qt.AlignmentFlag.AlignVCenter)
     return w

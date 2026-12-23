@@ -21,6 +21,8 @@ import numpy as np
 import skrf as rf
 
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.core.reciprocity import matrix_errors, pair_error
+from mwi_lab.io.channel_diagnostics import diagnose_files
 from mwi_lab.io.loader import _load_skrf_network_any_sxp, is_touchstone_path, load_coordinates
 
 
@@ -64,8 +66,8 @@ class MultiS2PAssemblyReport:
     duplicate_pairs: list[tuple[int, int]]
     frequency_grid_aligned: bool
     interpolation_applied: bool
-    reciprocity_mean_rel_error: float
-    reciprocity_max_rel_error: float
+    reciprocity_mean_rel_error: Optional[float]  # None: no pair was measured in both directions
+    reciprocity_max_rel_error: Optional[float]
     warnings: list[str] = field(default_factory=list)
 
 
@@ -161,6 +163,9 @@ def assemble_multi_s2p(
                 f_max_hz=float(ntwk.f[-1]),
                 parse_note=f"single {n_ports}-port simulation Touchstone",
             )
+            pair_errors = list(matrix_errors(S).values())
+            rec_mean = float(np.mean(pair_errors)) if pair_errors else None
+            rec_max = max(pair_errors) if pair_errors else None
             ds = MWIDataset(
                 name=name,
                 S=S,
@@ -170,7 +175,11 @@ def assemble_multi_s2p(
                 measurement_mode="multistatic",
                 provenance="simulated",
                 processing_history=[f"assemble_multi_s2p({Path(path_str).name}, ports={n_ports})"],
-                metadata={"source_files": [Path(path_str).name]},
+                metadata={
+                    "source_files": [Path(path_str).name],
+                    "reciprocity_mean_rel_error": rec_mean,
+                    "reciprocity_max_rel_error": rec_max,
+                },
             )
             rep = MultiS2PAssemblyReport(
                 records=[rec],
@@ -180,8 +189,8 @@ def assemble_multi_s2p(
                 duplicate_pairs=[],
                 frequency_grid_aligned=True,
                 interpolation_applied=False,
-                reciprocity_mean_rel_error=0.0,
-                reciprocity_max_rel_error=0.0,
+                reciprocity_mean_rel_error=rec_mean,
+                reciprocity_max_rel_error=rec_max,
             )
             return ds, rep
 
@@ -279,6 +288,8 @@ def assemble_multi_s2p(
         counts = np.zeros((n_ant, n_ant), dtype=np.int64)
 
         rec_errors: list[float] = []
+        diag_s11: list[np.ndarray] = []
+        diag_tr: list[Optional[np.ndarray]] = []
         used_pairs: list[tuple[int, int]] = []
 
         for (_, ntwk), rec in zip(networks, records):
@@ -297,9 +308,8 @@ def assemble_multi_s2p(
                 rec.transmission_channels = "None (1-port)"
                 mag11 = np.abs(s11)
                 rec.s11_mean_db = float(20.0 * np.log10(max(float(np.mean(mag11)), 1e-12)))
-                if not np.all(np.isfinite(s11)) or float(np.max(mag11)) < 1e-5 or float(np.std(mag11)) < 1e-7:
-                    rec.cable_status = "WARN: flat/near-zero S11"
-                    warnings.append(f"{rec.filename}: {rec.cable_status}")
+                diag_s11.append(s11)
+                diag_tr.append(None)
             elif ntwk_use.nports == 2:
                 s11 = ntwk_use.s[:, 0, 0]
                 s21 = ntwk_use.s[:, 1, 0]
@@ -318,22 +328,16 @@ def assemble_multi_s2p(
                 mag21 = np.abs(tr_sig)
                 rec.s11_mean_db = float(20.0 * np.log10(max(float(np.mean(mag11)), 1e-12)))
                 rec.s21_mean_db = float(20.0 * np.log10(max(float(np.mean(mag21)), 1e-12)))
-                issues = []
-                if not np.all(np.isfinite(s11)) or float(np.max(mag11)) < 1e-5 or float(np.std(mag11)) < 1e-7:
-                    issues.append("flat/near-zero S11")
-                if tx != rx and (not np.all(np.isfinite(tr_sig)) or float(np.max(mag21)) < 1e-5 or float(np.std(mag21)) < 1e-7):
-                    issues.append(f"flat/near-zero {primary_transmission}")
-                if issues:
-                    rec.cable_status = "WARN: " + ", ".join(issues)
-                    warnings.append(f"{rec.filename}: {rec.cable_status}")
+                diag_s11.append(s11)
+                diag_tr.append(tr_sig if tx != rx else None)
 
                 if tx == rx:
                     S_assembled[tx, rx, :] = s11
                 else:
                     S_assembled[tx, rx, :] = tr_sig
-                    if float(np.max(np.abs(s12))) > 1e-8:
-                        denom = np.linalg.norm(s21) + 1e-15
-                        rec_errors.append(float(np.linalg.norm(s21 - s12) / denom))
+                    rec_err = pair_error(s21, s12)
+                    if rec_err is not None:
+                        rec_errors.append(rec_err)
             else:
                 raise ValueError(
                     f"Multi-file assembly supports 1-port (.s1p) or 2-port (.s2p) files per pair; "
@@ -344,6 +348,11 @@ def assemble_multi_s2p(
             if (tx, rx) not in used_pairs:
                 used_pairs.append((tx, rx))
 
+        for rec, status in zip(records, diagnose_files(diag_s11, diag_tr, primary_transmission)):
+            rec.cable_status = status
+            if status != "OK":
+                warnings.append(f"{rec.filename}: {status}")
+
         missing_pairs = [
             (i, j) for i in range(n_ant) for j in range(n_ant) if counts[i, j] == 0
         ]
@@ -353,9 +362,9 @@ def assemble_multi_s2p(
         if duplicate_pairs:
             warnings.append(f"Duplicate measurements found for pairs: {duplicate_pairs} (latest kept).")
 
-        rec_mean = float(np.mean(rec_errors)) if rec_errors else 0.0
-        rec_max = float(np.max(rec_errors)) if rec_errors else 0.0
-        if rec_max > 0.05:
+        rec_mean = float(np.mean(rec_errors)) if rec_errors else None
+        rec_max = max(rec_errors) if rec_errors else None
+        if rec_max is not None and rec_max > 0.05:
             warnings.append(
                 f"Reciprocity discrepancy between S21 and S12 reached {rec_max*100:.2f}% (preserved without symmetrizing)."
             )

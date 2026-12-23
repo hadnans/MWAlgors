@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from mwi_lab.gui.paths import app_settings, remember_dir, start_dir, start_path  # noqa: F401 - re-exported
 from mwi_lab.logging_config import get_logger
 
 _log = get_logger("gui.app")  # same logger name as before the split, so log output is unchanged

@@ -47,6 +47,8 @@ from scipy.signal import find_peaks
 
 from mwi_lab import C0
 
+from mwi_lab.gui.paths import remember_dir, start_path
+
 MARKER_COLORS = ["#f5c542", "#ff6b9a", "#4dd4ac", "#9c8cff", "#ff9f43", "#56ccf2", "#a3e635", "#f472b6", "#38bdf8", "#fb7185"]
 # Colour-blind-safe Okabe-Ito / Tol inspired palette
 CURVE_COLORS = ["#38BDF8", "#E69F00", "#009E73", "#CC79A7", "#F0E442", "#0072B2", "#D55E00", "#94A3B8"]
@@ -147,11 +149,13 @@ def format_si(value: float, unit: str = "", precision: int = 4) -> str:
 
 
 class FloatingLegendWindow(QFrame):
-    """Independent floating legend window that can be dragged anywhere outside the plot."""
+    """The legend as a lone borderless box: drag it anywhere, on or off the plot and across monitors."""
 
     def __init__(self, owner: "MarkerPlotWidget") -> None:
-        super().__init__(owner, Qt.WindowType.Tool)
+        super().__init__(owner, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self.owner = owner
+        self._grab = None  # cursor offset inside the box while it is being dragged
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
         self.setWindowTitle(f"Legend — {owner.getPlotItem().titleLabel.text or 'Plot'}")
         self.setMinimumWidth(190)
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -188,6 +192,19 @@ class FloatingLegendWindow(QFrame):
             holder.setLayout(row)
             self._items_lay.addWidget(holder)
         self.adjustSize()
+
+    def mousePressEvent(self, ev: Any) -> None:  # noqa: N802
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self._grab = ev.globalPosition().toPoint() - self.pos()
+            ev.accept()
+
+    def mouseMoveEvent(self, ev: Any) -> None:  # noqa: N802
+        if self._grab is not None and ev.buttons() & Qt.MouseButton.LeftButton:
+            self.move(ev.globalPosition().toPoint() - self._grab)
+            ev.accept()
+
+    def mouseReleaseEvent(self, ev: Any) -> None:  # noqa: N802
+        self._grab = None
 
     def closeEvent(self, ev: Any) -> None:  # noqa: N802
         self.owner._on_floating_legend_closed()
@@ -696,8 +713,9 @@ class MarkerPlotWidget(pg.PlotWidget):
             verSpacing=-4,
             horSpacing=14,
         )
-        self.legend.setToolTip("Click a swatch to hide/show its curve. Drag to move, or use Legend menu to float.")
-        self.legend.setFlag(self.legend.GraphicsItemFlag.ItemIsMovable, True)
+        self.legend.setToolTip("Click a swatch to hide/show its curve. Drag to pull the legend out as its own box.")
+        self.legend.mouseDragEvent = self._on_legend_drag  # replaces pyqtgraph's in-plot move
+        self._legend_grab = None
         self.legend.setZValue(90)
         self.legend.sigSampleClicked.connect(self._on_legend_sample_clicked)
         self.legend_position: str = "top-right"
@@ -800,6 +818,35 @@ class MarkerPlotWidget(pg.PlotWidget):
         return item
 
     # ---- legend ----
+    def _on_legend_drag(self, ev: Any) -> None:
+        """Dragging the in-plot legend tears it off; the box then follows the cursor until release."""
+        if ev.button() != Qt.MouseButton.LeftButton:
+            ev.ignore()
+            return
+        ev.accept()  # keeps the plot from panning
+        cursor = ev.screenPos()
+        cursor = QPoint(int(cursor.x()), int(cursor.y()))
+        if ev.isStart():
+            start = ev.buttonDownScreenPos()
+            corner = self.mapToGlobal(self.mapFromScene(self.legend.sceneBoundingRect().topLeft()))
+            self._legend_grab = QPoint(int(start.x()), int(start.y())) - corner
+            self.float_legend()
+        if self._floating_legend is not None and self._legend_grab is not None:
+            self._floating_legend.move(cursor - self._legend_grab)
+        if ev.isFinish():
+            self._legend_grab = None
+
+    def showEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
+        super().showEvent(ev)
+        if getattr(self, "_floating_legend", None) is not None:
+            self._floating_legend.show()
+
+    def hideEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
+        """A separate window does not hide with its plot (page switch), so do it here."""
+        if getattr(self, "_floating_legend", None) is not None:
+            self._floating_legend.hide()
+        super().hideEvent(ev)
+
     def _on_legend_sample_clicked(self, item: Any) -> None:
         for c in self._curves.values():
             if c.item is item:
@@ -821,9 +868,14 @@ class MarkerPlotWidget(pg.PlotWidget):
             self.legend.setVisible(False)
         if self._floating_legend is None:
             self._floating_legend = FloatingLegendWindow(self)
-        self._floating_legend.rebuild()
+            self._floating_legend.rebuild()
+            corner = self.mapToGlobal(QPoint(max(0, self.width() - self._floating_legend.width() - 12), 40))
+            self._floating_legend.move(corner)
+        else:
+            self._floating_legend.rebuild()
         self._floating_legend.show()
         self._floating_legend.raise_()
+        self._layout_marker_labels()
 
     def dock_legend(self, where: str = "top-right") -> None:
         """Dock the floating legend back inside the plot."""
@@ -1585,7 +1637,8 @@ class MarkerTableWidget(QTableWidget):
         if df.empty:
             return None
         if not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Export Marker Table", "markers.csv", "CSV (*.csv)")
+            path, _ = QFileDialog.getSaveFileName(self, "Export Marker Table", start_path("save", "markers.csv"), "CSV (*.csv)")
+            remember_dir("save", path)
         if not path:
             return None
         df.to_csv(path, index=False)
@@ -1674,6 +1727,22 @@ class ImageMarkerWidget(QWidget):
         self._h_cut.sigPositionChanged.connect(self._update_cuts)
         self.glw.scene().sigMouseClicked.connect(self._on_click)
 
+    def clear_image(self) -> None:
+        self._data = None
+        self._gt_targets = []
+        self.img_item.clear()
+        self._gt_scatter.setData([], [])
+        self._pk_scatter.setData([], [])
+        self._xcut_curve.setData([], [])
+        self._ycut_curve.setData([], [])
+        self.lbl_readout.setText("Click image to inspect pixel & X/Y profile cuts")
+
+    def set_axis_unit_mm(self) -> None:
+        """Grids passed to `set_image` are already in millimetres."""
+        self._mm_per_unit = 1.0
+        for axis, name in (("bottom", "X (mm)"), ("left", "Y (mm)")):
+            self.plot_img.setLabel(axis, name, units=None)
+
     def set_image(
         self,
         data_2d: np.ndarray,
@@ -1740,8 +1809,9 @@ class ImageMarkerWidget(QWidget):
         self._xcut_curve.setData(self._gx, self._data[iy, :])
         self._ycut_curve.setData(self._data[:, ix], self._gy)
 
+        k = getattr(self, "_mm_per_unit", 1e3)
         err_txt = ""
         if self._gt_targets:
             d_min = min(np.hypot(xv - gx, yv - gy) for gx, gy in self._gt_targets)
-            err_txt = f"  |  dist to GT={d_min*1e3:.2f} mm"
-        self.lbl_readout.setText(f"Cursor: x={xv*1e3:.2f} mm, y={yv*1e3:.2f} mm, val={val:.3f}{err_txt}")
+            err_txt = f"  |  dist to GT={d_min*k:.2f} mm"
+        self.lbl_readout.setText(f"Cursor: x={xv*k:.2f} mm, y={yv*k:.2f} mm, val={val:.3f}{err_txt}")

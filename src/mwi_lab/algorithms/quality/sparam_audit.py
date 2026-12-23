@@ -7,6 +7,7 @@ import numpy as np
 
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.core.reciprocity import matrix_errors
 
 KIND = "analysis"
 SPEC = AlgorithmManifest(
@@ -28,7 +29,7 @@ SPEC = AlgorithmManifest(
 )
 PARAMS = [
     ParamSpec("passivity_tol", "float", 1e-2, min=1e-5, max=0.1, help="Tolerance above unity singular value", log_scale=True),
-    ParamSpec("reciprocity_tol", "float", 5e-2, min=1e-4, max=0.5, unit="ratio", help="Max relative ||S - S^T||_F", log_scale=True),
+    ParamSpec("reciprocity_tol", "float", 5e-2, min=1e-4, max=0.5, unit="ratio", help="Max relative ||S - S^T||_F over pairs measured both ways", log_scale=True),
     ParamSpec("causality_tail_ratio", "float", 0.05, min=0.0, max=0.5, unit="ratio", help="Acceptable negative-time energy ratio"),
     ParamSpec("snr_warn_db", "float", 15.0, min=0.0, max=50.0, unit="dB", help="Minimum acceptable per-channel SNR"),
 ]
@@ -52,10 +53,16 @@ def analyze(ds: MWIDataset, **params: Any) -> dict:
         smax = np.linalg.svd(Sf, compute_uv=False)[:, 0]
         out["passivity_max_sigma"] = float(smax.max())
         out["passivity_ok"] = bool(smax.max() <= 1 + p["passivity_tol"])
-        num = np.linalg.norm(Sf - np.swapaxes(Sf, 1, 2), axis=(1, 2))
-        rel = num / np.maximum(np.linalg.norm(Sf, axis=(1, 2)), 1e-30)
-        out["reciprocity_max_rel"] = float(rel.max())
-        out["reciprocity_ok"] = bool(rel.max() <= p["reciprocity_tol"])
+        both_ways = list(matrix_errors(S))  # an unmeasured direction is zeros, not a reciprocity error
+        if both_ways:
+            i, j = np.array(both_ways).T
+            fwd, rev = S[i, j], S[j, i]  # [pairs, F]
+            scale = np.sqrt((np.linalg.norm(fwd, axis=0) ** 2 + np.linalg.norm(rev, axis=0) ** 2) / 2)
+            rel = np.linalg.norm(fwd - rev, axis=0) / np.maximum(scale, 1e-30)
+            out["reciprocity_max_rel"] = float(rel.max())
+            out["reciprocity_ok"] = bool(rel.max() <= p["reciprocity_tol"])
+        else:
+            warns.append("no antenna pair measured in both directions: reciprocity skipped")
     else:
         warns.append("non-square S: passivity/reciprocity skipped")
     # causality + SNR from zero-padded IFFT (x4); negative time = last quarter, noise = central region

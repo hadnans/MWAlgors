@@ -15,7 +15,7 @@ SPEC = AlgorithmManifest(
     requires_domain="multistatic", input_lane="multistatic_K", role="calibration", output_kind="processed_signal",
     regularizer="tikhonov", regularization_param="reg_lambda", psf_kind="none",
     principle="K_cal(f) = C_tx^-1 (K_meas(f) - K_coup(f)) C_rx^-1, jointly estimating gain/phase errors and coupling",
-    requires_complex_phase=True, compute_cost="medium",
+    requires_complex_phase=True, min_ports=4, compute_cost="medium",
     documentation={
         "physical_intuition": "Estimates per-port gain/phase errors and adjacent-port coupling directly from the data using a low-rank scene model, then inverts them.",
         "math_summary": "K = G C K_true C^T G + K_direct. Alternate: K_true fitted to steering atoms from ds.antenna_positions (SVD low-rank fallback); Tikhonov LS for g_m (prior g=1) and banded coupling c_k via K-T ~ dC T + T dC^T.",

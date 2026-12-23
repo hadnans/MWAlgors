@@ -14,6 +14,7 @@ from mwi_lab.experiments.manager import ExperimentManager, run_channel_reduction
 from mwi_lab.export.writers import export_reconstruction_bundle
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.io.loader import load_dataset
+from mwi_lab.core.reciprocity import format_error
 from mwi_lab.io.multi_s2p import assemble_multi_s2p
 from mwi_lab.preprocessing.time_conversion import sparam_to_time
 from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
@@ -142,7 +143,7 @@ def validate_cmd(path: str) -> None:
     p = Path(path)
     if p.is_dir() or p.suffix.lower() == ".zip":
         ds, rep = assemble_multi_s2p(p)
-        console.print(f"Assembled {len(rep.records)} .s2p files, reciprocity max={rep.reciprocity_max_rel_error:.4f}")
+        console.print(f"Assembled {len(rep.records)} .s2p files, max reciprocity error: {format_error(rep.reciprocity_max_rel_error)}")
     else:
         ds = load_dataset(p)
     vrep = validate_dataset(ds)

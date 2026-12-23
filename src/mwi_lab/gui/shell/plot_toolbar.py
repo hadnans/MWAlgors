@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Qt
+
+from mwi_lab.gui.paths import remember_dir, start_path
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -220,7 +222,8 @@ class PlotToolbar(QFrame):
 
         filters = {"png": "PNG (*.png)", "svg": "SVG (*.svg)", "csv": "CSV (*.csv)"}
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(self, f"Export {kind.upper()}", f"plot.{kind}", filters[kind])
+            path, _ = QFileDialog.getSaveFileName(self, f"Export {kind.upper()}", start_path("save", f"plot.{kind}"), filters[kind])
+            remember_dir("save", path)
         if not path:
             return None
         item = self._target_item()

@@ -89,6 +89,10 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         shortcut="F5", icon="play", needs=frozenset({"dataset", "idle"}), toolbar=True,
     ),
     ActionSpec(
+        "imaging.quick", "Quick Image", "View", "_on_quick_image",
+        shortcut="F6", icon="play", needs=frozenset({"idle"}), toolbar=True,
+    ),
+    ActionSpec(
         "imaging.cancel", "Cancel Running Task", "View", "_on_cancel_algorithm",
         shortcut="Esc", icon="square", toolbar=True,
     ),
@@ -111,6 +115,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         "help.shortcuts", "Keyboard Shortcuts & Conventions", "Help", "_on_show_shortcuts",
         icon="help-circle",
     ),
+    ActionSpec("help.tutorial", "Step-by-Step Tutorial", "Help", "_on_open_tutorial", icon="help-circle"),
     ActionSpec("help.about", "About mwi_lab", "Help", "_on_about", icon="info"),
 ) + tuple(
     ActionSpec(

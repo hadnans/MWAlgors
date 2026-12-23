@@ -13,6 +13,7 @@ import pandas as pd
 from mwi_lab.algorithms.registry import RegisteredAlgorithm, execute_algorithm
 from mwi_lab.core.compatibility import check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult, select_channel_indices
+from mwi_lab.core.fingerprint import stamp_result
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.metrics.evaluation import LogConvention, evaluate_reconstruction
 
@@ -65,6 +66,7 @@ class ExperimentManager:
 
         res = execute_algorithm(self.registry, algorithm_id, dataset, domain, params=params)
         res.warnings.extend(compat.warnings)
+        stamp_result(res, dataset, domain)
         metrics = evaluate_reconstruction(res, domain, dataset=dataset, convention=convention)
         f_range = (
             (float(dataset.frequencies[0]), float(dataset.frequencies[-1]))
@@ -88,6 +90,28 @@ class ExperimentManager:
         )
         self.records.append(rec)
         return rec
+
+    def run_many(
+        self,
+        dataset: MWIDataset,
+        domain: ImagingDomain,
+        algorithm_ids: list[str],
+        context: Optional[dict[str, Any]] = None,
+        task_context: Any = None,
+    ) -> list[tuple[str, Optional[ExperimentRecord], str]]:
+        """Run one after another; each id gets (id, record, "") or (id, None, reason). Cancellation propagates."""
+        out: list[tuple[str, Optional[ExperimentRecord], str]] = []
+        for i, aid in enumerate(algorithm_ids):
+            if task_context is not None:
+                task_context.check_cancelled()
+                task_context.progress(int(100 * i / max(len(algorithm_ids), 1)), f"Running {aid}...")
+            try:
+                out.append((aid, self.run_and_record(dataset, domain, aid, context=context), ""))
+            except Exception as exc:  # noqa: BLE001 - one failure must not lose the other results
+                out.append((aid, None, str(exc) or type(exc).__name__))
+        if task_context is not None:
+            task_context.check_cancelled()
+        return out
 
     def compare_records(
         self,

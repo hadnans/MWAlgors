@@ -19,12 +19,20 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from scipy import sparse
 
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
-from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import extract_data_and_operator
+from mwi_lab.algorithms._core.results import finalize_chi_result, run_on_solver_grid
+from mwi_lab.algorithms._core.operators import (
+    difference_operators,
+    extract_data_and_operator,
+    measured_mask,
+    solve_data_plus_sparse,
+    tikhonov_solve,
+    weighted_smoothing,
+)
 
 KIND = "image"
 
@@ -78,44 +86,37 @@ def run_mr_gni(
     ny, nx = domain.grid_shape[:2]
     n_cells = ny * nx
 
-    Dx = np.zeros((n_cells, n_cells), dtype=np.complex128)
-    Dy = np.zeros((n_cells, n_cells), dtype=np.complex128)
-    for y in range(ny):
-        for x in range(nx):
-            idx = y * nx + x
-            if x + 1 < nx:
-                Dx[idx, idx] = -1.0; Dx[idx, idx + 1] = 1.0
-            if y + 1 < ny:
-                Dy[idx, idx] = -1.0; Dy[idx, idx + nx] = 1.0
-
+    Dx, Dy = difference_operators(ny, nx)
     I_mat = np.eye(n_cells, dtype=np.complex128)
+    eye_n = sparse.eye(n_cells)
     hist: list[float] = []
     chi: np.ndarray | None = None
 
     for stage_idx, fi in enumerate(hop_indices):
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
-        d_vec = F_mat.T.ravel()
+        rows = measured_mask(ds).T.ravel()
+        d_vec = F_mat.T.ravel()[rows]
         norm_d = float(np.sum(np.abs(d_vec) ** 2)) + 1e-18
 
         if stage_idx == 0 or chi is None:
-            A0 = op.born_linear_matrix()
-            chi = np.linalg.solve(
-                A0.conj().T @ A0 + 0.05 * float(np.trace(A0.conj().T @ A0).real / n_cells) * I_mat,
-                A0.conj().T @ d_vec,
-            )
+            chi = tikhonov_solve(op.born_linear_matrix()[rows], d_vec, 0.05)
 
         for _ in range(max(1, n_iter)):
-            E_tot, F_sim = op.forward_exact(chi)
-            r_vec = (F_sim - F_mat).T.ravel()
+            # G_D is symmetric, so one factorisation of I - G_D diag(chi) gives the total field
+            # and, through its transpose, the total Green's function to the sensors.
+            both = np.linalg.solve(I_mat - op.G_D * chi[None, :], np.hstack([op.E_inc, op.G_S.T]))
+            E_tot, G_S_tot = both[:, : op.n_sensors], both[:, op.n_sensors :].T
+            F_sim = op.G_S @ (chi[:, None] * E_tot)
+            r_vec = (F_sim - F_mat).T.ravel()[rows]
             f_data = float(np.sum(np.abs(r_vec) ** 2)) / norm_d
             hist.append(f_data)
 
-            sys_mat = I_mat - chi[:, None] * op.G_D
-            G_S_tot = np.linalg.solve(sys_mat.T, op.G_S.T).T
             M = op.n_sensors
             J = np.empty((M * M, n_cells), dtype=np.complex128)
             for j in range(M):
                 J[j * M : (j + 1) * M, :] = G_S_tot * E_tot[:, j][None, :]
+
+            J = J[rows]
 
             gx = Dx @ chi
             gy = Dy @ chi
@@ -123,13 +124,12 @@ def run_mr_gni(
             g_scale = max(float(np.mean(g_sq)), 1e-8)
             delta_sq = max(f_data * g_scale, 1e-6 * g_scale)
             b_w = g_scale / (g_sq + delta_sq)
-            L_reg = Dx.conj().T @ (b_w[:, None] * Dx) + Dy.conj().T @ (b_w[:, None] * Dy)
+            L_reg = weighted_smoothing(Dx, Dy, b_w)
 
-            JHJ = J.conj().T @ J
-            jhj_scale = max(float(np.trace(JHJ).real / max(1, n_cells)), 1e-12)
+            jhj_scale = max(float(np.sum(np.abs(J) ** 2)) / max(1, n_cells), 1e-12)
             lam = max(f_data, 1e-3) * 0.15 * jhj_scale
             rhs = -(J.conj().T @ r_vec) - lam * (L_reg @ chi)
-            d_chi = np.linalg.solve(JHJ + lam * L_reg + 1e-3 * jhj_scale * I_mat, rhs)
+            d_chi = solve_data_plus_sparse(J, lam * L_reg + 1e-3 * jhj_scale * eye_n, rhs)
             chi = chi + 0.5 * d_chi
             chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
 
@@ -147,4 +147,4 @@ def run_mr_gni(
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
     """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
-    return run_mr_gni(ds, domain, **params)
+    return run_on_solver_grid(run_mr_gni, ds, domain, params)

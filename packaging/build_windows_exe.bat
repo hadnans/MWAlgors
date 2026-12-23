@@ -13,10 +13,10 @@ if errorlevel 1 (
     if errorlevel 1 exit /b %errorlevel%
 )
 
-echo Building mwi_lab.exe via packaging\mwi_lab.spec...
+echo Building MWI_Lab.exe via packaging\mwi_lab.spec...
 "%PY%" -m PyInstaller --noconfirm --clean packaging\mwi_lab.spec
 if errorlevel 1 exit /b %errorlevel%
 
-echo Done! Executable located at: %ROOT_DIR%\dist\mwi_lab\mwi_lab.exe
+echo Done! Executable located at: %ROOT_DIR%\dist\MWI_Lab.exe
 popd
 endlocal

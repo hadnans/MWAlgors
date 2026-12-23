@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -26,7 +26,9 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         <ul>
           <li><b>Automatic Channel ID:</b> Each file's reflection channels (<code>S11/S22</code>) and transmission channels (<code>S21</code>) are identified automatically.</li>
           <li><b>Cable Check:</b> Flat, unplugged, or noisy VNA cables are flagged right after import.</li>
-          <li><b>Interactive Coordinates:</b> If no coordinates CSV is attached, enter or generate circular/linear antenna positions directly in the dialog.</li>
+          <li><b>No VNA files yet?</b> Click <b>Load demo scan</b> below: 8 antennas, one point target, with its empty scan already attached.</li>
+          <li><b>One import dialog:</b> Check Tx/Rx, choose a ring, line or CSV antenna layout (in mm), add an empty scan and set the background εr. A folder with <code>target/</code> and <code>empty/</code> is sorted for you, and recent scans reopen without questions.</li>
+          <li><b>Quick Image (F6):</b> On Home or in the top bar: subtracts the empty scan, converts to time signals and makes the picture in one step. The bar under the stepper always names the next step.</li>
           <li><b>Undo / Reset:</b> Use the top bar <b>Undo (Ctrl+Z)</b>, <b>Redo</b>, or <b>Reset to Raw</b> at any time.</li>
         </ul>""",
     ),
@@ -37,7 +39,7 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         <p>Open the <b>Geometry</b> tab to visually verify your array before running any reconstruction:</p>
         <ul>
           <li><b>Numbered Antennas + Tx→Rx Arrows:</b> Every antenna dot is numbered (1, 2, 3…) with directional arrows showing your measured transmit-to-receive paths.</li>
-          <li><b>Active Antennas (Illumination):</b> Check/uncheck specific antennas (e.g., Antennas 1, 3, 5, 7) to illuminate the image using only that subset.</li>
+          <li><b>Active Antennas (Illumination):</b> Check/uncheck antennas (e.g., 1, 3, 5, 7) and click <b>Apply Active Antennas</b>. <b>Use S11/S22/S12 as extra channels</b> adds the reflection and reverse paths.</li>
           <li><b>File ↔ Tx/Rx Mapping (.sXp):</b> Inspect reflection/transmission channels and cable health, or remap Tx/Rx indices if needed.</li>
           <li><b>Save / Load Setup JSON:</b> Save your coordinates, active subset, and file mapping as a reusable JSON preset for future scans.</li>
         </ul>""",
@@ -48,9 +50,9 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         """<h3>3. Remove Background Clutter & Calibrate</h3>
         <p>Background subtraction gives the biggest image-quality boost on real VNA data:</p>
         <ul>
-          <li><b>Empty-Scan Subtraction (S<sub>target</sub> − S<sub>empty</sub>):</b> In <b>Preprocessing → Card 3</b>, click <b>Load Empty Scan (.s2p)...</b> to load your empty-beaker scan, then select <code>empty_reference</code> and apply.</li>
-          <li><b>Rotation Subtraction:</b> Choose <code>rotational_differential</code> and set the <b>Rotation Shift</b> (1–64 antennas) to cancel symmetric tank/skin reflections.</li>
-          <li><b>Calibration Shortcuts:</b> Clicking <b>Run</b> on <code>SOLT (#20)</code>, <code>TRL (#21)</code>, <code>2x-Thru (#23)</code>, or opening the Calibration dialog also gives you the <b>1-Port SOL</b> tab.</li>
+          <li><b>Empty-Scan Subtraction (S<sub>target</sub> − S<sub>empty</sub>):</b> In <b>Preprocessing</b> under <b>Reference Subtraction</b>, click <b>Load Empty Scan (.s2p)...</b> or <b>Empty Folder...</b>, then <b>Subtract Empty</b>.</li>
+          <li><b>Rotation Subtraction:</b> <b>Rotation: one step</b> subtracts the pair rotated by the chosen shift (same Tx→Rx spacing); <b>Rotation: mean</b> subtracts the mean of each spacing. Both need more than one transmitter.</li>
+          <li><b>Calibration Shortcuts:</b> Clicking <b>Run</b> on <code>SOLT (#20)</code>, <code>TRL (#21)</code>, <code>2x-Thru (#23)</code>, or opening the Calibration dialog also gives you the <b>1-Port SOL</b> tab. Windowing, gating and calibration are under <b>Advanced</b>.</li>
         </ul>""",
     ),
     (
@@ -59,7 +61,7 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         """<h3>4. Inspect S-Parameters, s(t) Pulses & UWB Fidelity</h3>
         <p>Use the <b>S-Parameters</b> and <b>DSP</b> tabs to inspect your signals before imaging:</p>
         <ul>
-          <li><b>Floating Legend & Freeze Markers:</b> Click <b>☰</b> on any plot toolbar to float an independent legend window, and click <b>🔒</b> (or press <code>L</code>) to freeze/lock markers while inspecting.</li>
+          <li><b>Floating Legend & Freeze Markers:</b> Drag the legend (or click <b>☰</b> on any plot toolbar) to pull it out as its own box, and click <b>🔒</b> (or press <code>L</code>) to freeze/lock markers while inspecting.</li>
           <li><b>Auto Time-Domain s(t):</b> Compute time-domain pulses from <code>S(f)/Δf</code> via IFFT in one click.</li>
           <li><b>Fidelity Factor Tab:</b> Open the <b>Fidelity</b> sub-tab in DSP to quantify UWB pulse distortion across channels.</li>
           <li><b>↻ Refresh Button:</b> Click <b>↻</b> on any plot toolbar to reload the latest values without re-running long computations.</li>
@@ -77,15 +79,14 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         </ul>""",
     ),
     (
-        "Step 6 of 7 — Guided Multi-Step Algorithm Chaining",
+        "Step 6 of 7 — Guided Chaining & Pipelines",
         "pipelines",
-        """<h3>6. Chain Regularization → Beamforming → ML Enhancement</h3>
-        <p>Open the <b>Pipelines</b> tab to connect compatible stages in one run:</p>
+        """<h3>6. Chain Algorithms Step by Step</h3>
+        <p>Open the <b>Pipelines</b> tab:</p>
         <ul>
-          <li><b>Stage 1 (Preprocessing):</b> Frequency windowing, IFFT (<code>sparam_to_time</code>), background subtraction, time gating, or SVD clutter removal.</li>
-          <li><b>Stage 2 (Regularization &amp; Beamforming):</b> Combine regularized inverse solvers (<code>born_tikhonov</code>, <code>tv_regularization</code>, <code>csi</code>) with beamformers (<code>das</code>, <code>dmas</code>, <code>cf_das</code>) using weighted sum, product, max, or min fusion.</li>
-          <li><b>Stage 3 (Post-Processing &amp; ML):</b> Finish with <code>ml_contrast_enhancer</code>, <code>richardson_lucy_clean</code>, <code>adaptive_otsu</code>, or <code>cfar_2d_ca_os</code>.</li>
-          <li><b>Live Guidance:</b> The compatibility banner automatically checks whether every stage connects cleanly.</li>
+          <li><b>Guided chain:</b> only the steps that fit the current data are enabled; each runs on the previous result and can be undone.</li>
+          <li><b>Editor:</b> preprocessing, then one or more reconstructions, then image post-processing.</li>
+          <li><b>Fusion:</b> an inverse solver such as <code>born_tikhonov</code> <i>fused with</i> a beamformer such as <code>das</code> (both run on the same data), followed by <code>contrast_enhance</code> (display only) or <code>adaptive_otsu</code>.</li>
         </ul>""",
     ),
     (
@@ -108,9 +109,12 @@ class InteractiveTutorialDialog(QDialog):
         self,
         on_jump_to_tab: Optional[Callable[[str], None]] = None,
         parent: QWidget | None = None,
+        on_load_demo: Optional[Callable[[], None]] = None,
+        progress: Optional[Callable[[], dict[str, bool]]] = None,
     ) -> None:
         super().__init__(parent)
         self._on_jump = on_jump_to_tab
+        self._progress = progress
         self._idx = 0
         self.setWindowTitle("MWI Lab — Interactive Step-by-Step Tutorial")
         self.resize(640, 440)
@@ -142,6 +146,11 @@ class InteractiveTutorialDialog(QDialog):
 
         nav.addWidget(self.btn_prev)
         nav.addWidget(self.btn_jump)
+        self.btn_demo = QPushButton("Load demo scan")
+        if on_load_demo is not None:
+            self.btn_demo.clicked.connect(lambda *_: on_load_demo())
+        self.btn_demo.setEnabled(on_load_demo is not None)
+        nav.addWidget(self.btn_demo)
         nav.addStretch(1)
         nav.addWidget(self.btn_next)
         nav.addWidget(self.btn_close)
@@ -151,12 +160,24 @@ class InteractiveTutorialDialog(QDialog):
 
     def _render_step(self) -> None:
         title, tab_key, html = TUTORIAL_STEPS[self._idx]
-        self.lbl_title.setText(title)
         self.browser.setHtml(html)
+        self.btn_demo.setVisible(self._idx == 0)
+        self.refresh_marks()
         self.btn_prev.setEnabled(self._idx > 0)
         self.btn_next.setEnabled(self._idx < len(TUTORIAL_STEPS) - 1)
         self.btn_jump.setVisible(self._on_jump is not None)
         self.btn_jump.setText(f"Open '{tab_key.title()}' Tab")
+
+    def refresh_marks(self) -> None:
+        """Show ✓ on the title when the step is really done."""
+        title, tab_key, _ = TUTORIAL_STEPS[self._idx]
+        done = self._progress is not None and self._progress().get(tab_key, False)
+        self.lbl_title.setText(f"✓ {title}" if done else title)
+
+    def event(self, ev: QEvent) -> bool:
+        if ev.type() == QEvent.Type.WindowActivate and hasattr(self, "lbl_title"):
+            self.refresh_marks()
+        return super().event(ev)
 
     def _prev(self) -> None:
         if self._idx > 0:

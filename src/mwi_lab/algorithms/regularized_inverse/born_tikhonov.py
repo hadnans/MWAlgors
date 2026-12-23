@@ -23,7 +23,7 @@ from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import build_linear_system
+from mwi_lab.algorithms._core.operators import build_linear_system, tikhonov_solve
 from mwi_lab.algorithms._core.regularization import LAMBDA_RULES, choose_lambda
 
 KIND = "image"
@@ -85,11 +85,7 @@ def run_born_tikhonov(
     if lambda_rule != "manual":
         chosen = choose_lambda(A, d, rule=lambda_rule, noise_level=noise_level)
         reg_lambda = chosen.lam_rel
-    AHA = A.conj().T @ A
-    scale = float(np.trace(AHA).real / max(1, AHA.shape[0]))
-    lam = reg_lambda * scale
-    rhs = A.conj().T @ d
-    chi = np.linalg.solve(AHA + lam * np.eye(AHA.shape[0], dtype=np.complex128), rhs)
+    chi = tikhonov_solve(A, d, reg_lambda)
     config: dict[str, Any] = {"reg_lambda": reg_lambda, "freq_index": freq_index, "n_freqs": n_freqs, "lambda_rule": lambda_rule}
     if chosen is not None:
         config["lambda_selection"] = chosen.as_dict()

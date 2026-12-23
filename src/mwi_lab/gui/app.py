@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 import logging
 import sys
 import time
 
-from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtCore import QSize, Qt, QThreadPool
 from PySide6.QtWidgets import (
     QApplication,
     QToolBar,
@@ -28,11 +28,14 @@ from PySide6.QtWidgets import (
 )
 
 from mwi_lab import HAS_TORCH, HAS_XGBOOST, __version__
+from mwi_lab.gui.paths import remember_dir, start_dir, start_path
+from mwi_lab.preprocessing.reference import has_subtraction
 from mwi_lab.algorithms.registry import RegisteredAlgorithm, build_algorithm_registry
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.core.validation import validate_dataset
 from mwi_lab.experiments.manager import ExperimentManager
 from mwi_lab.gui.dialogs import CommandPaletteDialog, ShortcutsHelpDialog, WelcomeDialog
+from mwi_lab.gui.shell.next_step import NextStepBar, next_step
 from mwi_lab.gui.shell import (
     WORKSPACES,
     ActionRegistry,
@@ -51,7 +54,7 @@ from mwi_lab.gui.shell import (
     build_shell,
     workspace_goto_handlers,
 )
-from mwi_lab.gui.errors import install_global_excepthook, report_exception
+from mwi_lab.gui.errors import action_text, explain_error, install_global_excepthook, report_exception
 from mwi_lab.gui.panels import (
     AlgorithmsPanel,
     ComparisonPanel,
@@ -70,7 +73,9 @@ from mwi_lab.gui.panels import (
 from mwi_lab.gui.panels.tissue_panel import TissuePanel
 from mwi_lab.gui.plotting import MarkerPlotWidget, MarkerTableWidget
 from mwi_lab.gui.project import HistoryView, ProblemsView, ProjectExplorer, ProjectModel
-from mwi_lab.gui.session import save_session
+from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.gui.autosave import Autosave
+from mwi_lab.gui.session import save_session, session_payload
 from mwi_lab.gui.state import AppState
 from mwi_lab.gui.shell.plot_toolbar import PlotToolbar
 from mwi_lab.gui.theme import ThemeName, apply_plot_theme_everywhere, apply_theme
@@ -120,11 +125,15 @@ class MWILabMainWindow(
     last_metrics = _state_property("last_metrics")
     context_flags = _state_property("context_flags")
 
-    def __init__(self, initial_theme: ThemeName = "dark") -> None:
+    def __init__(
+        self, initial_theme: ThemeName = "dark", on_progress: Optional[Callable[[str, float], None]] = None
+    ) -> None:
         super().__init__()
+        step = on_progress or (lambda _message, _fraction: None)  # the loading screen, see startup.py
+        step("Applying theme", 0.0)
         self.setWindowTitle(f"mwi_lab v{__version__} — Microwave Imaging & Sensing Analysis Laboratory")
-        self.setMinimumSize(1280, 720)
-        self.resize(1420, 880)
+        self.setMinimumSize(960, 540)  # must fit a 1920x1080 display at 150 % scaling (1280x672 usable)
+        self._resize_to_default()
         self.setAcceptDrops(True)
 
         self.current_theme: ThemeName = initial_theme
@@ -135,6 +144,7 @@ class MWILabMainWindow(
         self.thread_pool = QThreadPool.globalInstance()
         self.state = AppState(self)
         self.tasks = TaskDispatcher(self.thread_pool, self)
+        step("Finding algorithms", 0.1)
         self.registry: dict[str, RegisteredAlgorithm] = build_algorithm_registry()
         self.experiment_mgr = ExperimentManager(self.registry)
         self._algo_cache: dict[tuple[str, str, str, str], Any] = {}
@@ -145,7 +155,9 @@ class MWILabMainWindow(
         self._dataset_dependent_buttons: list[QPushButton] = []
         self._result_dependent_buttons: list[QPushButton] = []
 
+        step(f"Building panels for {len(self.registry)} algorithms", 0.2)
         self._build_panels()
+        step("Arranging the workspace", 0.6)
         self._build_shell()
         self._bind_workspace_handlers()
         self._build_menu_bar()
@@ -156,6 +168,7 @@ class MWILabMainWindow(
         if self.dataset is None:
             self.shell.activity_bar.workspace_requested.emit("home")
 
+        step("Preparing algorithm settings", 0.8)
         self.algorithms_panel.populate_registry(self.registry)
         self.psf_panel.populate_registry(self.registry)
         self._on_algo_changed()
@@ -167,6 +180,7 @@ class MWILabMainWindow(
         self.state.dataset_changed.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
         self.state.result_changed.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
         self.state.status_message.connect(self.lbl_status_msg.setText)
+        self.state.result_changed.connect(self._on_result_changed)
         self.tasks.task_progress.connect(lambda _tid, pct, _msg: self.status_bar.set_progress(pct))
         self.state.dataset_changed.connect(lambda *_: self._update_window_title())
         for sig in (self.state.dataset_changed, self.state.result_changed):
@@ -178,6 +192,8 @@ class MWILabMainWindow(
         self.tasks.task_finished.connect(lambda *_: self._refresh_task_table())
         self.tasks.task_finished.connect(lambda *_: self.action_registry.refresh_enabled(self._capability_flags()))
 
+        for sig in (self.tasks.task_started, self.tasks.task_finished, self.state.result_changed):
+            sig.connect(lambda *_: self._refresh_run_bar())
         self.state.dataset_changed.connect(lambda *_: self._refresh_stepper())
         self.state.result_changed.connect(lambda *_: self._refresh_stepper())
         self.state.history_changed.connect(self._refresh_stepper)
@@ -186,9 +202,15 @@ class MWILabMainWindow(
         self.shell.activity_bar.workspace_requested.connect(
             lambda *_: self.home_page.refresh_recent(self.state.recent_files)
         )
+        self.state.recent_changed.connect(lambda: self.home_page.refresh_recent(self.state.recent_files))
+        self.state.recent_changed.connect(lambda: self.data_panel.set_recent_files(self.state.recent_files))
+        self.home_page.refresh_recent(self.state.recent_files)
+        self.data_panel.set_recent_files(self.state.recent_files)
         self._refresh_stepper()
 
+        step("Almost ready", 1.0)
         self._wire_cursor_status()
+        self._setup_autosave()
         _log.info("Main window initialised (%d panels)", self.tabs.count())
 
     # ---- Shell, Menu, Command Bar, Shortcuts, Docks & Status Bar ----
@@ -206,6 +228,8 @@ class MWILabMainWindow(
             on_demo_tissue=self._on_generate_tissue_phantom,
             on_open_recent=self._open_path,
             on_show_step=self._goto_page,
+            on_tutorial=self._on_open_tutorial,
+            on_quick_image=self._on_quick_image,
         )
         self.data_panel = DataPanel(
             on_gen_point=self._on_generate_point_scatterer,
@@ -243,6 +267,8 @@ class MWILabMainWindow(
             on_apply_array=self._on_apply_array,
             on_apply_antenna_subset=self._on_apply_antenna_subset,
             on_remap_file_pairs=self._on_remap_file_pairs,
+            on_expand_channels=self._on_expand_channels,
+            on_apply_preset=self._on_apply_setup_preset,
         )
         self.algorithms_panel = AlgorithmsPanel(
             on_algo_changed=self._on_algo_changed,
@@ -259,16 +285,27 @@ class MWILabMainWindow(
             get_last_result=lambda: self.last_result,
         )
         self.algorithms_panel.psf_requested.connect(self._on_open_psf)
+        self.algorithms_panel.fix_requested.connect(self._on_next_step)
+        self.algorithms_panel.set_next_step_provider(self._next_step_options, self._on_run_next_algorithm)
         self.algorithms_panel.btn_popout_result.clicked.connect(lambda: self._on_popout_result_window())
         self.pipelines_panel = PipelinesPanel(
             on_validate=self._on_validate_pipeline,
             on_run=self._on_run_pipeline,
             on_save=self._on_save_pipeline,
+            registry=self.registry,
+            on_check=self._check_pipeline,
+            on_chain_run=self._on_chain_run,
+            on_chain_undo=self._on_chain_undo,
+            on_chain_reset=self._on_chain_reset,
+            on_chain_to_editor=self._on_chain_to_editor,
         )
         self.comparison_panel = ComparisonPanel(
             on_compare=self._on_compare_runs,
             on_channel_reduction=self._on_run_channel_reduction,
             on_multi_compare=self._on_run_multi_compare,
+            on_open_run=self._on_open_run_window,
+            registry=self.registry,
+            on_multi_cancel=self._on_cancel_multi_compare,
         )
         self.optimization_panel = OptimizationPanel(
             on_run_opt=self._on_run_opt,
@@ -352,6 +389,7 @@ class MWILabMainWindow(
             on_redo=self._on_redo_step,
             on_reset_raw=self._on_reset_raw,
             on_unload_file=self._on_clear_uploaded_file,
+            on_tutorial=self._on_open_tutorial,
         )
         self.state.history_changed.connect(self._sync_history_buttons)
         self.state.dataset_changed.connect(lambda *_: self._sync_history_buttons())
@@ -371,6 +409,29 @@ class MWILabMainWindow(
         self.stepper_toolbar.addWidget(self.stepper)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.stepper_toolbar)
         self._view_menu.addAction(self.stepper_toolbar.toggleViewAction())
+
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.next_step_bar = NextStepBar(self._on_next_step)
+        self.next_step_toolbar = QToolBar("Next Step", self)
+        self.next_step_toolbar.setObjectName("NextStepToolbar")
+        self.next_step_toolbar.setMovable(False)
+        # A widget inside a toolbar is shown or hidden through the action that holds it.
+        self.next_step_bar.holder = self.next_step_toolbar.addWidget(self.next_step_bar)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.next_step_toolbar)
+        self._view_menu.addAction(self.next_step_toolbar.toggleViewAction())
+
+    def _on_next_step(self, target: str) -> None:
+        if "." in target:
+            self._goto_page(target)
+        elif target:
+            getattr(self, target)()
+
+    def _on_result_changed(self, result: Any) -> None:
+        """Drop the image of the previous data when the result is cleared."""
+        if result is not None:
+            return
+        self.algorithms_panel.clear_result()
+        self._update_result_buttons(False)
 
     def _goto_page(self, page_id: str) -> None:
         """Jump to a page by its `PageSpec.id` (stepper chips, Home guide)."""
@@ -395,6 +456,9 @@ class MWILabMainWindow(
             self.state, has_array, len(self.experiment_mgr.records), self._validation_worst()
         )
         self.stepper.set_steps(steps)
+        records = ((ds.metadata or {}).get("file_records") or []) if ds is not None else []
+        bad = [str(r.get("filename", "")) for r in records if str(r.get("cable_status") or "OK") != "OK"]
+        self.next_step_bar.set_content(next_step(self.state, has_array, self._validation_worst(), bad))
 
     def _build_status_bar(self) -> None:
         self.status_bar = SuiteStatusBar(self)
@@ -559,7 +623,7 @@ class MWILabMainWindow(
         self._view_menu.addAction(self.dock_properties.toggleViewAction())
         self._view_menu.addAction(self.dock_console.toggleViewAction())
         layout_menu = self._view_menu.addMenu("Layout Presets")
-        act_focus = layout_menu.addAction("Focus / Zen (Hide All Docks)", lambda: self.apply_layout_preset("focus"))
+        act_focus = layout_menu.addAction("Focus / Zen (Hide / Show Docks)", self._on_toggle_focus_layout)
         act_focus.setShortcut("Ctrl+Shift+F")
         self.addAction(act_focus)
         layout_menu.addAction("Standard (Properties Only)", lambda: self.apply_layout_preset("standard"))
@@ -633,7 +697,20 @@ class MWILabMainWindow(
         self.resizeDocks([self.dock_project], [220], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_properties], [340], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_console], [160], Qt.Orientation.Vertical)
-        self.resize(1420, 880)
+        self._resize_to_default()
+
+    def _resize_to_default(self) -> None:
+        """Default window size, limited to the usable screen so the title bar stays reachable."""
+        size = QSize(1420, 880)
+        screen = self.screen()
+        if screen is not None and not os_headless():
+            size = size.boundedTo(screen.availableSize() - QSize(16, 48))  # window frame
+        self.resize(size)
+
+    def _on_toggle_focus_layout(self) -> None:
+        """Hide all docks, or bring the standard layout back when they are already hidden."""
+        docks = (self.dock_project, self.dock_properties, self.dock_console)
+        self.apply_layout_preset("standard" if all(d.isHidden() for d in docks) else "focus")
 
     def _restore_layout(self) -> None:
         self.layout_store = LayoutStore()
@@ -739,9 +816,26 @@ class MWILabMainWindow(
             self._tutorial_dlg = InteractiveTutorialDialog(
                 on_jump_to_tab=self._jump_to_panel_name,
                 parent=self,
+                on_load_demo=self._on_load_demo_scan,
+                progress=self._tutorial_progress,
             )
+            self.state.dataset_changed.connect(lambda *_: self._tutorial_dlg.refresh_marks())
         self._tutorial_dlg.show()
         self._tutorial_dlg.raise_()
+
+    def _tutorial_progress(self) -> dict[str, bool]:
+        """Which tutorial steps are really done, keyed by the step's tab."""
+        ds = self.dataset
+        return {
+            "data": ds is not None,
+            "geometry": ds is not None and ds.antenna_positions is not None,
+            "preprocessing": ds is not None
+            and (has_subtraction(ds) or any("calibrat" in h or "apply_" in h for h in ds.processing_history)),
+            "dsp": ds is not None and ds.time_signals is not None,
+            "algorithms": self.last_result is not None,
+            "pipelines": getattr(self, "_pipeline_done", False),
+            "comparison": getattr(self, "_comparison_done", False),
+        }
 
     def _on_show_shortcuts(self) -> None:
         ShortcutsHelpDialog(self.action_registry, self).exec()
@@ -804,21 +898,104 @@ class MWILabMainWindow(
 
     # ---- Session Save / Load ----
     def _on_save_session(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save Session", "session.mwisession", "MWI Session (*.mwisession)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save Session", start_path("save", "session.mwisession"), "MWI Session (*.mwisession)")
+        remember_dir("save", path)
         if not path:
             return
         try:
-            out = save_session(path, self.state, self._all_marker_plots())
+            out = save_session(path, self.state, self._all_marker_plots(), extra=self._session_extra())
             self.setWindowModified(False)
-            self.state.status_message.emit(f"Saved session to {out.name}")
+            self.state.status_message.emit(f"Saved session to {out.name}. The undo history is not saved.")
         except Exception as exc:  # noqa: BLE001
             report_exception("Save Session Error", exc)
 
     def _on_load_session(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Load Session", "", "MWI Session (*.mwisession)")
+        path, _ = QFileDialog.getOpenFileName(self, "Load Session", start_dir("open"), "MWI Session (*.mwisession)")
+        remember_dir("open", path)
         if not path:
             return
         self._open_path(path)
+
+    def _session_extra(self) -> dict[str, Any]:
+        """The grid and algorithm choice, which live in widgets rather than in AppState."""
+        d = self.geometry_panel.current_domain()
+        return {
+            "domain": {
+                "x_range": list(d.x_range),
+                "y_range": list(d.y_range),
+                "z_range": list(d.z_range) if d.z_range is not None else None,
+                "nx": d.nx,
+                "ny": d.ny,
+                "nz": d.nz,
+                "phantom_radius_m": d.phantom_radius_m,
+                "phantom_center": list(d.phantom_center),
+            },
+            "algorithm": self._selected_algo_id(),
+            "params": self.algorithms_panel.txt_params.toPlainText(),
+        }
+
+    def _apply_session_extra(self, extra: dict[str, Any]) -> None:
+        domain = extra.get("domain")
+        if not domain:
+            self.geometry_panel.auto_fit(self.dataset)
+        else:
+            z_range = domain.pop("z_range", None)
+            nz = domain.pop("nz", 1)
+            for key in ("x_range", "y_range", "phantom_center"):
+                domain[key] = tuple(domain[key])
+            g = self.geometry_panel
+            g.apply_domain(ImagingDomain(**domain))
+            g.sp_nz.setValue(nz)
+            if z_range:
+                g.sp_zmin.setValue(z_range[0])
+                g.sp_zmax.setValue(z_range[1])
+            g.domain_user_edited = True
+        aid = extra.get("algorithm")
+        if aid:
+            idx = self.algorithms_panel.cb_algo.findData(aid)
+            if idx >= 0:
+                self.algorithms_panel.cb_algo.setCurrentIndex(idx)
+                self._on_algo_changed()
+                if extra.get("params"):
+                    self.algorithms_panel.txt_params.setPlainText(extra["params"])
+
+    def _autosave_payload(self) -> Any:
+        if self.state.dataset is None:
+            return None
+        return session_payload(self.state, self._all_marker_plots(), self._session_extra())
+
+    def _setup_autosave(self) -> None:
+        self.autosave = Autosave(self._autosave_payload, enabled=not os_headless(), parent=self)
+        self.state.history_changed.connect(self.autosave.touch)
+        self.state.result_changed.connect(lambda *_: self.autosave.touch())
+        if self.autosave.has_recovery():
+            self.home_page.show_restore(self._on_restore_autosave)
+
+    def _on_restore_autosave(self) -> None:
+        try:
+            self._open_session_file(self.autosave.recovered)
+        except Exception as exc:  # noqa: BLE001
+            self._show_error("Restore Error", f"Could not read the autosaved work: {exc}")
+            return
+        self.autosave.recovered.unlink(missing_ok=True)
+        self.home_page.hide_restore()
+        self.setWindowModified(True)
+
+    def _confirm_close(self) -> bool:
+        """False when the user wants to stay. Only asks when there are unsaved steps or results."""
+        unsaved = self.isWindowModified() and (bool(self.state.undo_stack) or self.state.last_result is not None)
+        if os_headless() or not unsaved:
+            return True
+        box = QMessageBox(QMessageBox.Icon.Question, "Unsaved work", "Save this session before closing?", parent=self)
+        box.setInformativeText("The undo history is not saved.")
+        save = box.addButton("Save session", QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton("Don't save", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is save:
+            self._on_save_session()
+            return not self.isWindowModified()
+        return box.clickedButton() is discard
 
     # ---- Background Worker Runner ----
     def _run_async(
@@ -877,13 +1054,27 @@ class MWILabMainWindow(
         _log.error("%s: %s", title, msg)
         if os_headless():
             return
-        QMessageBox.critical(self, title, msg)
+        heading, plain, action = explain_error(msg)
+        box = QMessageBox(QMessageBox.Icon.Critical, title, heading, parent=self)
+        box.setInformativeText(plain)
+        if msg.strip() != plain:
+            box.setDetailedText(msg)  # Qt puts this behind "Show Details..."
+        go = box.addButton(action_text(action), QMessageBox.ButtonRole.ActionRole) if action else None
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if go is not None and box.clickedButton() is go:
+            self._on_next_step(action)
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
         from mwi_lab.gui.plotting import FloatingPlotWindow
 
+        if not self._confirm_close():
+            event.ignore()
+            return
+        self.autosave.discard()
         for fwin in self.findChildren(FloatingPlotWindow):
             fwin.close()
+        self._close_result_windows()
         self.layout_store.save(self, self.current_theme, "comfortable", self.shell.current_workspace)
         logging.getLogger("mwi_lab").removeHandler(self._qt_log_handler)
         self.tasks.cancel_all()
@@ -910,9 +1101,14 @@ class MWILabMainWindow(
             btn.setEnabled(enabled)
 
     def _set_dataset(self, ds: MWIDataset, forward_available: bool = False, is_new_raw: bool = True) -> None:
+        had_positions = self.dataset is not None and self.dataset.antenna_positions is not None
+        if is_new_raw or not had_positions:
+            self.geometry_panel.auto_fit(ds)
         self.state.set_dataset(ds, forward_available=forward_available, is_new_raw=is_new_raw)
 
     def _push_dataset_step(self, next_ds: MWIDataset) -> None:
+        if self.dataset is None or self.dataset.antenna_positions is None:
+            self.geometry_panel.auto_fit(next_ds)
         self.state.push_step(next_ds)
 
     def _refresh_all_views(self) -> None:
@@ -948,13 +1144,16 @@ class MWILabMainWindow(
         self.comparison_panel.refresh_dataset_comparison(self.raw_dataset, ds)
         self.algorithms_panel.update_compatibility(ds, self.context_flags)
         self._refresh_compatibility_badge()
+        self.pipelines_panel.refresh(ds)
+        self.comparison_panel.refresh_compatibility(ds, self.context_flags)
+        self._refresh_chain()
+        current = self.state.dataset_hash()
+        for win in getattr(self, "_result_windows", []):
+            win.set_current_hash(current)
+
 
 def launch_gui(argv: Optional[list[str]] = None) -> int:
-    log_path = configure_logging()
-    install_global_excepthook()
-    _log.info("Launching mwi_lab GUI v%s (log: %s)", __version__, log_path)
-    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    app = QApplication(argv or sys.argv)
-    win = MWILabMainWindow(initial_theme="dark")
-    win.show()
-    return app.exec()
+    """Start the app with its loading screen (kept here for existing callers)."""
+    from mwi_lab.gui import startup
+
+    return startup.launch_gui(argv)

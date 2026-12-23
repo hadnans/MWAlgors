@@ -8,7 +8,7 @@
 
 **Project:** `mwi_lab` (Microwave Imaging & Sensing Analysis Laboratory, `v0.1.0`)  
 **Workspace Root:** `D:\R & D\Master Code for Algorithms`  
-**Primary Specification:** [`Qwen algorithms Explanation.md`](../Qwen%20algorithms%20Explanation.md) (39 original algorithms) + [`antigravity_master_prompt.md`](../antigravity_master_prompt.md) (architecture & extensions)  
+**Primary Specification:** [`Qwen algorithms Explanation.md`](../md%20files/Qwen%20algorithms%20Explanation.md) (39 original algorithms) + [`antigravity_master_prompt.md`](../md%20files/antigravity_master_prompt.md) (architecture & extensions)  
 **Audit Log:** [`docs/REFERENCE_AUDIT.md`](REFERENCE_AUDIT.md)
 
 ### Non-Negotiable Engineering & Physics Rules

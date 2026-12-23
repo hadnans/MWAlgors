@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
+from mwi_lab.metrics.fidelity import compute_fidelity_pair
 from mwi_lab.algorithms.signal.features import (
     compute_cwt_scalogram,
     compute_stft_spectrogram,
@@ -866,7 +868,8 @@ class DSPToolboxPanel(QWidget):
     def _on_export_dsp_csv(self) -> None:
         if not self._last_dsp or "time_s" not in self._last_dsp:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export DSP Time & Freq Traces", "dsp_ifft_output.csv", "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export DSP Time & Freq Traces", start_path("save", "dsp_ifft_output.csv"), "CSV (*.csv)")
+        remember_dir("save", path)
         if not path:
             return
         t = self._last_dsp["time_s"]
@@ -883,34 +886,8 @@ class DSPToolboxPanel(QWidget):
         df.to_csv(path, index=False)
         QMessageBox.information(self, "Exported", f"Saved DSP time-domain trace to:\n{path}")
 
-    @staticmethod
-    def _compute_fidelity_pair(s_ref: np.ndarray, s_test: np.ndarray, dt_s: float) -> tuple[float, float, np.ndarray, np.ndarray, np.ndarray]:
-        """Compute UWB pulse fidelity factor F = max_tau |corr(s_ref, s_test)| / (||s_ref|| ||s_test||)."""
-        a = np.asarray(s_ref, dtype=np.float64).ravel()
-        b = np.asarray(s_test, dtype=np.float64).ravel()
-        n = min(a.size, b.size)
-        if n < 2:
-            return 0.0, 0.0, np.zeros(1), np.zeros(1), np.zeros(1)
-        a = a[:n] - np.mean(a[:n])
-        b = b[:n] - np.mean(b[:n])
-        na = float(np.linalg.norm(a))
-        nb = float(np.linalg.norm(b))
-        if na <= 1e-15 or nb <= 1e-15:
-            return 0.0, 0.0, np.zeros(n), np.zeros(n), np.zeros(n)
-        a_n = a / na
-        b_n = b / nb
-        n_fft = 1 << int(np.ceil(np.log2(2 * n - 1)))
-        xc = np.fft.irfft(np.fft.rfft(b_n, n=n_fft) * np.conj(np.fft.rfft(a_n, n=n_fft)), n=n_fft)
-        xc_shift = np.fft.fftshift(xc)
-        lags = (np.arange(n_fft) - n_fft // 2) * dt_s
-        idx_max = int(np.argmax(np.abs(xc_shift)))
-        f_val = float(np.clip(np.abs(xc_shift[idx_max]), 0.0, 1.0))
-        tau_s = float(lags[idx_max])
-        shift_samples = int(round(tau_s / max(dt_s, 1e-15)))
-        b_aligned = np.roll(b_n, -shift_samples)
-        if xc_shift[idx_max] < 0:
-            b_aligned = -b_aligned
-        return f_val, tau_s, lags, xc_shift, b_aligned
+    #: Shared with the lab report so the two always agree.
+    _compute_fidelity_pair = staticmethod(compute_fidelity_pair)
 
     def _recompute_fidelity(self) -> None:
         if self.dataset is None or not self._last_dsp or "time_s" not in self._last_dsp:
@@ -1026,7 +1003,8 @@ class DSPToolboxPanel(QWidget):
             self._recompute_fidelity()
         if not self._last_fidelity_rows:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Fidelity Factor CSV", "fidelity_factor.csv", "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Fidelity Factor CSV", start_path("save", "fidelity_factor.csv"), "CSV (*.csv)")
+        remember_dir("save", path)
         if not path:
             return
         pd.DataFrame(self._last_fidelity_rows).to_csv(path, index=False)

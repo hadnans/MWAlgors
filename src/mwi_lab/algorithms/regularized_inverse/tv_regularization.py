@@ -18,12 +18,19 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from scipy import sparse
 
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import build_linear_system
+from mwi_lab.algorithms._core.operators import (
+    build_linear_system,
+    difference_operators,
+    solve_data_plus_sparse,
+    tikhonov_solve,
+    weighted_smoothing,
+)
 
 KIND = "image"
 
@@ -77,28 +84,15 @@ def run_tv_regularization(
     ny, nx = domain.grid_shape[:2]
     n_cells = ny * nx
 
-    # Build 2D finite difference operators Dx, Dy
-    Dx = np.zeros((n_cells, n_cells), dtype=np.complex128)
-    Dy = np.zeros((n_cells, n_cells), dtype=np.complex128)
-    for y in range(ny):
-        for x in range(nx):
-            idx = y * nx + x
-            if x + 1 < nx:
-                Dx[idx, idx] = -1.0
-                Dx[idx, idx + 1] = 1.0
-            if y + 1 < ny:
-                Dy[idx, idx] = -1.0
-                Dy[idx, idx + nx] = 1.0
-
-    AHA = A.conj().T @ A
+    Dx, Dy = difference_operators(ny, nx)
     ATd = A.conj().T @ d
-    scale = float(np.trace(AHA).real / max(1, n_cells))
+    scale = float(np.sum(np.abs(A) ** 2)) / max(1, n_cells)
     lam = reg_lambda * scale
-    chi = np.linalg.solve(AHA + lam * np.eye(n_cells, dtype=np.complex128), ATd)
+    chi = tikhonov_solve(A, d, reg_lambda)
     eps = 1e-3
     hist: list[float] = []
 
-    eye_n = np.eye(n_cells, dtype=np.complex128)
+    eye_n = sparse.eye(n_cells)
     for _ in range(n_iter):
         gx = Dx @ chi
         gy = Dy @ chi
@@ -106,8 +100,7 @@ def run_tv_regularization(
         g_ref = max(float(np.max(g_mag)), 1e-12)
         eps_eff = max(eps * g_ref, 1e-12)
         w = g_ref / np.sqrt(g_mag ** 2 + eps_eff ** 2)
-        L_tv = Dx.conj().T @ (w[:, None] * Dx) + Dy.conj().T @ (w[:, None] * Dy)
-        chi = np.linalg.solve(AHA + lam * L_tv + 1e-4 * scale * eye_n, ATd)
+        chi = solve_data_plus_sparse(A, lam * weighted_smoothing(Dx, Dy, w) + 1e-4 * scale * eye_n, ATd)
         hist.append(float(np.linalg.norm(A @ chi - d)))
 
     return finalize_chi_result(

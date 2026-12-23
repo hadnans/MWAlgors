@@ -6,6 +6,7 @@ the page itself holds no application logic.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
@@ -18,9 +19,13 @@ from mwi_lab.gui.widgets import make_card, make_page_header, make_primary_button
 
 
 def format_recent(path: str) -> str:
-    """`path` plus the file's modification date (or 'missing')."""
+    """`path` plus the file's modification date (or 'missing').
+
+    A key like "D:\\scans\\target (28 files)" names a scan made of several files.
+    """
+    real = re.sub(r" \(\d+ files\)$", "", path)
     try:
-        stamp = datetime.fromtimestamp(Path(path).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        stamp = datetime.fromtimestamp(Path(real).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     except OSError:
         stamp = "missing"
     return f"{path}   ({stamp})"
@@ -40,6 +45,8 @@ class HomePage(QWidget):
         on_open_recent: Callable[[str], None],
         on_show_step: Callable[[str], None],
         parent: QWidget | None = None,
+        on_tutorial: Callable[[], None] | None = None,
+        on_quick_image: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("HomePage")
@@ -55,6 +62,12 @@ class HomePage(QWidget):
 
         # ---- Start ----
         start, sl = make_card("Start")
+        self.btn_quick_image = None
+        if on_quick_image is not None:
+            self.btn_quick_image = make_primary_button(
+                "Quick Image", "Files to picture in one click (F6).", on_quick_image
+            )
+            sl.addWidget(self.btn_quick_image)
         self.btn_open_file = make_primary_button("Open file...", "Touchstone, CSV, NPZ, MAT or HDF5.", on_open_file)
         self.btn_open_folder = make_secondary_button(
             "Open folder of Touchstone...", "Assemble a multi-S2P folder.", on_open_folder
@@ -62,12 +75,22 @@ class HomePage(QWidget):
         self.btn_open_session = make_secondary_button("Open session...", "Restore a .mwisession file.", on_open_session)
         for b in (self.btn_open_file, self.btn_open_folder, self.btn_open_session):
             sl.addWidget(b)
+        self.btn_restore = make_primary_button(
+            "Restore unsaved work", "The app did not close normally last time.", lambda *_: self._on_restore()
+        )
+        self.btn_restore.setVisible(False)
+        self._on_restore: Callable[[], None] = lambda: None
+        sl.addWidget(self.btn_restore)
         sl.addWidget(QLabel("Demo datasets"))
         self.btn_demo_point = make_secondary_button("Point scatterer", "Synthetic point scatterer.", on_demo_point)
         self.btn_demo_2d = make_secondary_button("2-D MoM phantom", "Synthetic 2-D MoM phantom.", on_demo_2d)
         self.btn_demo_tissue = make_secondary_button("Tissue phantom", "Dispersive tissue phantom.", on_demo_tissue)
         for b in (self.btn_demo_point, self.btn_demo_2d, self.btn_demo_tissue):
             sl.addWidget(b)
+        self.btn_tutorial = None
+        if on_tutorial is not None:
+            self.btn_tutorial = make_secondary_button("Step-by-step tutorial", "7-step walkthrough.", on_tutorial)
+            sl.addWidget(self.btn_tutorial)
         sl.addStretch(1)
         grid.addWidget(start, 1, 0)
 
@@ -118,6 +141,13 @@ class HomePage(QWidget):
             grid.setColumnStretch(col, 1)
         grid.setRowStretch(1, 1)
         self.refresh_recent([])
+
+    def show_restore(self, on_restore: Callable[[], None]) -> None:
+        self._on_restore = on_restore
+        self.btn_restore.setVisible(True)
+
+    def hide_restore(self) -> None:
+        self.btn_restore.setVisible(False)
 
     def refresh_recent(self, recent_files: Sequence[str]) -> None:
         self.lst_recent.clear()

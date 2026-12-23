@@ -10,6 +10,7 @@ from scipy.signal import fftconvolve
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.postprocessing.slicing import apply_slicewise
 
 KIND = "postprocess"
 SPEC = AlgorithmManifest(
@@ -45,24 +46,26 @@ def _gauss(shape, fwhm_px: float, center=None) -> np.ndarray:
 
 def process(result: ReconstructionResult, domain: ImagingDomain, method: str = "richardson_lucy", n_iter: int = 20, damping: float = 0.1, psf_fwhm_mm: float | None = None) -> ReconstructionResult:
     """Deconvolve the last image with a Gaussian PSF (RL / cyclic RL / Hogbom-style sparse CLEAN)."""
-    shape = tuple(int(s) for s in (result.image_shape or domain.grid_shape))
-    y = np.clip(np.nan_to_num(np.asarray(result.intensity, dtype=np.float64)), 0, None).reshape(shape)
-    pts = np.asarray(domain.points)
-    dx = float(np.mean([np.ptp(pts[:, a]) / max(shape[1 - a] - 1, 1) for a in (0, 1)])) * (1000.0 if np.ptp(pts[:, :2]) < 5 else 1.0)  # m -> mm
+    grid = tuple(int(s) for s in domain.grid_shape)
+    y = np.clip(np.nan_to_num(np.asarray(result.intensity, dtype=np.float64)), 0, None).reshape(grid)
+    shape = grid[:2]
+    dx = float(np.mean([domain.dx, domain.dy]) * 1000.0) or 1.0  # m -> mm per pixel
     fwhm = (psf_fwhm_mm / dx) if psf_fwhm_mm else 4.0  # px
-    scale = float(y.max()) or 1.0
-    yn = y / scale
+    scale = float(y.max()) or 1.0  # one normalization for the whole volume
+    if method not in ("richardson_lucy", "cyclic_rl", "clean_sparse"):
+        raise ValueError(f"unknown method '{method}': use richardson_lucy | cyclic_rl | clean_sparse")
     k = max(3, int(2 * np.ceil(fwhm * 1.5) + 1))
     kern = lambda f: (lambda g: g / g.sum())(_gauss((k, k), f))  # noqa: E731
-    if method in ("richardson_lucy", "cyclic_rl"):
-        x, eps = np.full(shape, max(yn.mean(), 1e-6)), 1e-6
-        widths = [1.0] if method == "richardson_lucy" else [1.0, 0.8, 0.6]
-        for i in range(n_iter):
-            h = kern(fwhm * widths[i % len(widths)])
-            ratio = yn / (fftconvolve(x, h, mode="same") + eps)
-            x = x * fftconvolve(ratio, h[::-1, ::-1], mode="same")
-        out_img = x
-    elif method == "clean_sparse":
+
+    def _slice(yn: np.ndarray) -> np.ndarray:
+        if method in ("richardson_lucy", "cyclic_rl"):
+            x, eps = np.full(shape, max(yn.mean(), 1e-6)), 1e-6
+            widths = [1.0] if method == "richardson_lucy" else [1.0, 0.8, 0.6]
+            for i in range(n_iter):
+                h = kern(fwhm * widths[i % len(widths)])
+                ratio = yn / (fftconvolve(x, h, mode="same") + eps)
+                x = x * fftconvolve(ratio, h[::-1, ::-1], mode="same")
+            return x
         res, comp = yn.copy(), np.zeros(shape)
         for _ in range(max(n_iter * 5, 1)):
             py, px = np.unravel_index(np.argmax(res), shape)
@@ -71,15 +74,17 @@ def process(result: ReconstructionResult, domain: ImagingDomain, method: str = "
                 break
             comp[py, px] += pk
             res = res - pk * _gauss(shape, fwhm, (py, px))
-        out_img = fftconvolve(comp, _gauss((k, k), fwhm * 0.5), mode="same") + np.clip(res, 0, None) * 0.0
-    else:
-        raise ValueError(f"unknown method '{method}': use richardson_lucy | cyclic_rl | clean_sparse")
+        return fftconvolve(comp, _gauss((k, k), fwhm * 0.5), mode="same")
+
+    out_img = apply_slicewise(y / scale, grid, _slice)
     out_img = np.clip(out_img, 0, None)
     out_img *= scale / (out_img.max() or 1.0)
     out = copy.copy(result)
     out.algorithm_id, out.algorithm_name = "richardson_lucy_clean", f"{method} of {result.algorithm_name}"
     out.complex_image, out.magnitude = None, None
-    out.intensity = out_img.ravel()
+    out.intensity = out_img
+    out.image_shape = grid
+    out.normalized_image = out.log_image_db = None
     out.config = {"method": method, "n_iter": n_iter, "damping": damping, "psf_fwhm_px": float(fwhm)}
     out.processing_history = list(result.processing_history) + [f"richardson_lucy_clean({method})"]
     out.finalize_representations()

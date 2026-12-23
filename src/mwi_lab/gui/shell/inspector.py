@@ -6,7 +6,9 @@ from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+
+from mwi_lab.gui.widgets import make_scroll_column
 
 
 @runtime_checkable
@@ -26,7 +28,7 @@ class PropertyInspector(QWidget):
         super().__init__(parent)
         self._summary_provider = summary_provider
         self._page: Any = None
-        self._hosted: dict[int, QWidget] = {}
+        self._hosts: dict[QWidget, QWidget] = {}  # form -> what the stack shows for it
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -49,7 +51,8 @@ class PropertyInspector(QWidget):
 
     # ------------------------------------------------------------------ public
     def current_widget(self) -> QWidget:
-        return self._stack.currentWidget()
+        shown = self._stack.currentWidget()
+        return next((form for form, host in self._hosts.items() if host is shown), shown)
 
     def refresh_summary(self) -> None:
         self._lbl_summary.setText(self._summary_provider())
@@ -79,6 +82,9 @@ class PropertyInspector(QWidget):
             self.refresh_summary()
             self._stack.setCurrentWidget(self._summary_page)
             return
-        if self._stack.indexOf(w) < 0:
-            self._stack.addWidget(w)  # re-parents the panel's own widget; objects are unchanged
-        self._stack.setCurrentWidget(w)
+        if w not in self._hosts:
+            # Re-parents the panel's own widget; objects are unchanged. A long form scrolls
+            # instead of widening the dock, unless it already is a scroll area.
+            self._hosts[w] = w if isinstance(w, QScrollArea) else make_scroll_column(w, 240)
+            self._stack.addWidget(self._hosts[w])
+        self._stack.setCurrentWidget(self._hosts[w])

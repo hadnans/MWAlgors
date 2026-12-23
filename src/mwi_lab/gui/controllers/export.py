@@ -13,6 +13,7 @@ import sys
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from mwi_lab.gui.paths import remember_dir, start_dir, start_path
 from mwi_lab.export.writers import export_dataset, export_reconstruction_bundle, export_reconstruction_output
 from mwi_lab.io.loader import is_touchstone_path, load_dataset
 from mwi_lab.preprocessing.time_conversion import sparam_to_time
@@ -32,9 +33,10 @@ class ExportController:
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export Dataset",
-            f"{self.dataset.name}.csv",
+            start_path("save", f"{self.dataset.name}.csv"),
             "CSV Signals (*.csv);;NumPy Archive (*.npz);;MATLAB (*.mat);;HDF5 (*.h5 *.hdf5)",
         )
+        remember_dir("save", path)
         if not path:
             return
         try:
@@ -52,9 +54,10 @@ class ExportController:
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export Reconstruction Image / Plot",
-            f"{self.last_result.algorithm_id}_image.png",
+            start_path("save", f"{self.last_result.algorithm_id}_image.png"),
             "PNG Image (*.png);;SVG Vector (*.svg);;PDF Document (*.pdf);;Interactive Plotly HTML (*.html);;Image Grid CSV (*.csv);;NumPy (*.npz);;MATLAB (*.mat);;HDF5 (*.h5)",
         )
+        remember_dir("save", path)
         if not path:
             return
         try:
@@ -71,7 +74,8 @@ class ExportController:
             if not os_headless():
                 QMessageBox.information(self, "Nothing to Export", "Run an algorithm first.")
             return
-        folder = QFileDialog.getExistingDirectory(self, "Select Export Directory")
+        folder = QFileDialog.getExistingDirectory(self, "Select Export Directory", start_dir("save"))
+        remember_dir("save", folder)
         if not folder:
             return
         out = export_reconstruction_bundle(self.last_result, self.last_metrics, self.dataset, folder)
@@ -86,37 +90,47 @@ class ExportController:
             if not os_headless():
                 QMessageBox.information(self, "Nothing to Report", "Load a dataset or run an algorithm first.")
             return
-        folder = QFileDialog.getExistingDirectory(self, "Select Lab Report Output Directory")
+        folder = QFileDialog.getExistingDirectory(self, "Select Lab Report Output Directory", start_dir("save"))
+        remember_dir("save", folder)
         if not folder:
             return
         from mwi_lab.export.lab_report import generate_lab_report
         recs = list(getattr(self.experiment_mgr, "records", []))
+        current = self.state.dataset_hash()
+        matching = [r for r in recs if r.result.metadata.get("dataset_hash") == current]
+        recs = (matching or recs)[-6:]  # other states are labelled as such in the report
         if recs:
-            results = [r.result for r in recs[-6:]]
-            metrics_list = [r.metrics for r in recs[-6:]]
+            results = [r.result for r in recs]
+            metrics_list = [r.metrics for r in recs]
         elif self.last_result is not None:
             results = [self.last_result]
             metrics_list = [self.last_metrics or {}]
         else:
             results, metrics_list = [], []
-        html_p, pdf_p = generate_lab_report(
-            self.dataset,
-            results=results,
-            metrics_list=metrics_list,
-            output_dir=folder,
-            db_floor=self.algorithms_panel.sp_db_floor.value(),
-        )
-        self.export_panel.record_export_path(
-            str(html_p),
-            f"1-Click Lab Report generated:\n  HTML: {html_p}\n  PDF:  {pdf_p}",
-        )
+        dataset = self.dataset
+        db_floor = self.algorithms_panel.sp_db_floor.value()
+
+        def _task() -> Any:
+            return generate_lab_report(
+                dataset, results=results, metrics_list=metrics_list, output_dir=folder, db_floor=db_floor
+            )
+
+        def _done(paths: Any) -> None:
+            html_p, pdf_p = paths
+            self.export_panel.record_export_path(
+                str(html_p),
+                f"1-Click Lab Report generated:\n  HTML: {html_p}\n  PDF:  {pdf_p}",
+            )
+
+        self._run_async(_task, _done, "Building lab report...", guard_dataset=False)
 
     def _on_build_report(self) -> None:
         if self.last_result is None or self.dataset is None:
             if not os_headless():
                 QMessageBox.information(self, "Nothing to Report", "Run an algorithm first.")
             return
-        folder = QFileDialog.getExistingDirectory(self, "Select Report Output Directory")
+        folder = QFileDialog.getExistingDirectory(self, "Select Report Output Directory", start_dir("save"))
+        remember_dir("save", folder)
         if not folder:
             return
         out = export_reconstruction_bundle(self.last_result, self.last_metrics, self.dataset, folder)
@@ -145,7 +159,8 @@ class ExportController:
         self.export_panel.record_export_path(out, f"Built REPORT.md + REPORT.pdf + bundle in:\n{out}")
 
     def _on_batch_run_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select Folder of Measurement Files for Batch Run")
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder of Measurement Files for Batch Run", start_dir("open"))
+        remember_dir("open", folder)
         if not folder:
             return
         in_dir = Path(folder)
@@ -191,6 +206,12 @@ class ExportController:
         )
 
     def _on_run_pytest(self) -> None:
+        if getattr(sys, "frozen", False):  # there sys.executable is the app itself, not Python
+            self.export_panel.txt_export_log.setPlainText(
+                "The test suite is not part of the packaged app. Run it from the source folder."
+            )
+            return
+
         def _task() -> str:
             proc = subprocess.run(
                 [sys.executable, "-m", "pytest", "-v"],

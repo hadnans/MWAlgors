@@ -29,8 +29,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.core.dataset import ReconstructionResult
 from mwi_lab.gui.plotting import ImageMarkerWidget, format_si
+from mwi_lab.gui.volume_viewer import open_result_3d, peak_indices
 from mwi_lab.gui.widgets import constrain_input, safe_text
 
 
@@ -169,9 +171,24 @@ class MultiSliceMontageDialog(QDialog):
     def _export_png(self) -> None:
         if self._last_pixmap is None:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Montage PNG", "multi_slice_montage.png", "PNG (*.png)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Montage PNG", start_path("save", "multi_slice_montage.png"), "PNG (*.png)")
+        remember_dir("save", path)
         if path:
             self._last_pixmap.save(str(Path(path)), "PNG")
+
+
+def window_title(result: ReconstructionResult) -> str:
+    """Name, key parameters and time, so two runs of one algorithm can be told apart."""
+    params = [
+        f"{k}={v:.3g}" if isinstance(v, float) else f"{k}={v}"
+        for k, v in (result.config or {}).items()
+        if isinstance(v, (bool, int, float, str))
+    ][:3]
+    created = (result.metadata or {}).get("created", "")
+    title = f"Result — {result.algorithm_name}"
+    if params:
+        title += f" [{', '.join(params)}]"
+    return f"{title} {created}".rstrip()
 
 
 class AlgorithmResultWindow(QWidget):
@@ -185,16 +202,17 @@ class AlgorithmResultWindow(QWidget):
         scale_text: str = "dB",
         db_floor: float = -35.0,
         cmap_name: str = "inferno",
-        on_refresh_provider: Callable[[], tuple[ReconstructionResult | None, list[tuple[float, float]]]] | None = None,
+        on_refresh_provider: Callable[[], dict[str, Any]] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._result = result
         self._metrics = dict(metrics or {})
         self._gt = list(ground_truth_xy or [])
         self._on_refresh_provider = on_refresh_provider
 
-        self.setWindowTitle(f"Result — {safe_text(result.algorithm_name)}")
+        self.setWindowTitle(safe_text(window_title(result)))
         self.resize(740, 620)
 
         root = QVBoxLayout(self)
@@ -239,6 +257,12 @@ class AlgorithmResultWindow(QWidget):
         top.addWidget(self.btn_refresh)
         top.addStretch(1)
         root.addLayout(top)
+
+        self.lbl_stale = QLabel("Image is from an earlier dataset state")
+        self.lbl_stale.setProperty("role", "status_pill")
+        self.lbl_stale.setProperty("severity", "Warning")
+        self.lbl_stale.setVisible(False)
+        root.addWidget(self.lbl_stale)
 
         # 3D Slice bar
         self.slice_bar = QWidget()
@@ -302,13 +326,29 @@ class AlgorithmResultWindow(QWidget):
                 parts.append(f"{label}: {format_si(float(v), unit)}")
         self.lbl_metrics.setText("   |   ".join(parts))
 
+    def set_current_hash(self, dataset_hash: str) -> None:
+        """Flag the image when the active data is no longer the data it was computed from."""
+        own = (self._result.metadata or {}).get("dataset_hash")
+        self.lbl_stale.setVisible(own is not None and own != dataset_hash)
+
     def _on_refresh(self) -> None:
+        """Re-read display settings and overlays only; the image never changes."""
         if self._on_refresh_provider is not None:
-            new_res, new_gt = self._on_refresh_provider()
-            if new_res is not None and new_res.algorithm_id == self._result.algorithm_id:
-                self._result = new_res
-            if new_gt is not None:
-                self._gt = list(new_gt)
+            info = self._on_refresh_provider()
+            self._gt = list(info.get("ground_truth_xy", self._gt))
+            widgets = (self.cb_scale, self.sp_db_floor, self.cb_cmap)
+            for w in widgets:
+                w.blockSignals(True)
+            if info.get("scale_text"):
+                self.cb_scale.setCurrentText(info["scale_text"])
+            if info.get("db_floor") is not None:
+                self.sp_db_floor.setValue(info["db_floor"])
+            if info.get("cmap_name"):
+                self.cb_cmap.setCurrentText(info["cmap_name"])
+            for w in widgets:
+                w.blockSignals(False)
+            if info.get("dataset_hash"):
+                self.set_current_hash(info["dataset_hash"])
         self._update_metrics_summary()
         self.redraw()
 
@@ -320,7 +360,8 @@ class AlgorithmResultWindow(QWidget):
             max_i = (nz - 1) if ax == 0 else ((ny - 1) if ax == 1 else (nx - 1))
             self.sl_slice.blockSignals(True)
             self.sl_slice.setMaximum(max_i)
-            self.sl_slice.setValue(max_i // 2)
+            iy, ix, iz = peak_indices(img)
+            self.sl_slice.setValue((iz, iy, ix)[ax])
             self.sl_slice.blockSignals(False)
         self.redraw()
 
@@ -332,8 +373,9 @@ class AlgorithmResultWindow(QWidget):
         floor = self.sp_db_floor.value()
         cmap = self.cb_cmap.currentText()
         pk_xy: tuple[float, float] | None = None
-        if isinstance(res.target_localization, dict) and "x" in res.target_localization and "y" in res.target_localization:
-            pk_xy = (float(res.target_localization["x"]), float(res.target_localization["y"]))
+        loc = (res.target_localization or {}).get("primary_location")
+        if loc:
+            pk_xy = (float(loc["x"]), float(loc["y"]))
 
         is_3d = img_data.ndim == 3 and img_data.shape[2] > 1 and res.grid_z is not None
         self.slice_bar.setVisible(is_3d)
@@ -342,9 +384,10 @@ class AlgorithmResultWindow(QWidget):
             ax = self.cb_slice_axis.currentIndex()
             max_i = (nz - 1) if ax == 0 else ((ny - 1) if ax == 1 else (nx - 1))
             if self.sl_slice.maximum() != max_i:
+                iy, ix, iz = peak_indices(img_data)
                 self.sl_slice.blockSignals(True)
                 self.sl_slice.setMaximum(max_i)
-                self.sl_slice.setValue(max_i // 2)
+                self.sl_slice.setValue((iz, iy, ix)[ax])
                 self.sl_slice.blockSignals(False)
             idx = int(np.clip(self.sl_slice.value(), 0, max_i))
             if ax == 0:
@@ -386,18 +429,4 @@ class AlgorithmResultWindow(QWidget):
         dlg.exec()
 
     def _on_open_3d(self) -> None:
-        res = self._result
-        if res.normalized_image is None or res.normalized_image.ndim != 3 or res.grid_z is None:
-            return
-        from mwi_lab.gui.volume_viewer import open_volume_3d_html
-        r_m = res.metadata.get("phantom_radius_m") if isinstance(res.metadata, dict) else None
-        open_volume_3d_html(
-            res.normalized_image,
-            res.grid_x,
-            res.grid_y,
-            res.grid_z,
-            title=f"3D Volume — {res.algorithm_name}",
-            db_floor=max(self.sp_db_floor.value(), -30.0),
-            sphere_radius_m=float(r_m) if r_m is not None else None,
-            colormap=self.cb_cmap.currentText().capitalize(),
-        )
+        open_result_3d(self._result, self.sp_db_floor.value(), self.cb_cmap.currentText())

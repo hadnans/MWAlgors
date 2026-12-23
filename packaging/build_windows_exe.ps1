@@ -17,9 +17,9 @@ try {
         Write-Host "Installing PyInstaller..."
         & $Python -m pip install pyinstaller
     }
-    Write-Host "Building mwi_lab.exe via packaging/mwi_lab.spec..."
+    Write-Host "Building MWI_Lab.exe via packaging/mwi_lab.spec..."
     & $Python -m PyInstaller --noconfirm --clean packaging\mwi_lab.spec
-    Write-Host "Done! Executable folder located at: $RootDir\dist\mwi_lab\mwi_lab.exe"
+    Write-Host "Done! Executable located at: $RootDir\dist\MWI_Lab.exe"
 }
 finally {
     Pop-Location

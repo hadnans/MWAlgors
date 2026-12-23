@@ -24,7 +24,7 @@ from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import extract_data_and_operator
+from mwi_lab.algorithms._core.operators import extract_data_and_operator, measured_mask, tikhonov_solve
 
 KIND = "image"
 
@@ -86,10 +86,8 @@ def run_rytov(
     F_rytov = np.where(diag_mask, F_scat, F_rytov)
     d_rytov = F_rytov.T.ravel()
 
-    A = op.born_linear_matrix()
-    AHA = A.conj().T @ A
-    scale = float(np.trace(AHA).real / max(1, AHA.shape[0]))
-    chi = np.linalg.solve(AHA + reg_lambda * scale * np.eye(AHA.shape[0], dtype=np.complex128), A.conj().T @ d_rytov)
+    rows = measured_mask(ds).T.ravel()
+    chi = tikhonov_solve(op.born_linear_matrix()[rows], d_rytov[rows], reg_lambda)
     return finalize_chi_result(
         "rytov",
         "Rytov Approximation",

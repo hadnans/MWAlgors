@@ -11,14 +11,20 @@ Level-Set reconstructions.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Literal, Optional, Sequence
 import numpy as np
-from scipy.special import hankel2
+from scipy.special import hankel2, j0, y0
 
 from mwi_lab import C0
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.geometry.arrays import make_circular_array
 from mwi_lab.geometry.grid import ImagingDomain
+
+
+def hankel2_0(x: np.ndarray) -> np.ndarray:
+    """H0^(2)(x). For real x this is J0 - j Y0, which is many times faster than the complex routine."""
+    return hankel2(0, x) if np.iscomplexobj(x) else j0(x) - 1j * y0(x)
 
 
 @dataclass
@@ -44,16 +50,28 @@ class Forward2DTMOperator:
             # Lossy background: principal sqrt gives Im(k_b) < 0 -> H0^(2)(k_b rho) decays.
             self.k_b = complex(2.0 * np.pi * self.frequency_hz * np.sqrt(eps_bg) / C0)
 
-        self.G_D = self._build_gd()
         self.G_S = self._build_gs()
         self.E_inc = self._build_einc()
 
+    @cached_property
+    def G_D(self) -> np.ndarray:
+        """Domain-to-domain Green's matrix, built on first use: only the nonlinear solvers need it."""
+        return self._build_gd()
+
     def _build_gd(self) -> np.ndarray:
-        """Build domain-to-domain Green's matrix G_D [N_cells, N_cells] with Richmond self-term."""
-        diff = self.pts_d[:, None, :] - self.pts_d[None, :, :]
-        dist = np.linalg.norm(diff, axis=-1)
-        np.fill_diagonal(dist, 1.0)  # temporary non-zero for Hankel
-        G = (-1j / 4.0) * (self.k_b ** 2) * self.cell_area * hankel2(0, self.k_b * dist)
+        """Build domain-to-domain Green's matrix G_D [N_cells, N_cells] with Richmond self-term.
+
+        On a regular grid the value depends only on the row and column offsets, so the Hankel
+        function is evaluated once per offset instead of once per pair of cells.
+        """
+        ix = np.unique(self.pts_d[:, 0], return_inverse=True)[1]
+        iy = np.unique(self.pts_d[:, 1], return_inverse=True)[1]
+        dx = self.domain.dx * np.arange(ix.max() + 1)
+        dy = self.domain.dy * np.arange(iy.max() + 1)
+        dist = np.hypot(dy[:, None], dx[None, :])
+        dist[0, 0] = 1.0  # temporary non-zero for Hankel; replaced by the self term below
+        table = (-1j / 4.0) * (self.k_b ** 2) * self.cell_area * hankel2_0(self.k_b * dist)
+        G = table[np.abs(iy[:, None] - iy[None, :]), np.abs(ix[:, None] - ix[None, :])]
         # Richmond self-cell analytic integral for circular cell of radius a_eq
         self_val = (-1j / 2.0) * (np.pi * self.k_b * self.a_eq * hankel2(1, self.k_b * self.a_eq) - 2j)
         np.fill_diagonal(G, self_val)
@@ -63,7 +81,7 @@ class Forward2DTMOperator:
         """Build domain-to-sensor Green's matrix G_S [M, N_cells]."""
         diff = self.pts_s[:, None, :] - self.pts_d[None, :, :]
         dist = np.maximum(np.linalg.norm(diff, axis=-1), 1e-5)
-        return ((-1j / 4.0) * (self.k_b ** 2) * self.cell_area * hankel2(0, self.k_b * dist)).astype(
+        return ((-1j / 4.0) * (self.k_b ** 2) * self.cell_area * hankel2_0(self.k_b * dist)).astype(
             np.complex128
         )
 
@@ -71,7 +89,7 @@ class Forward2DTMOperator:
         """Incident electric field E_inc [N_cells, M] from unit line sources at each sensor."""
         diff = self.pts_d[:, None, :] - self.pts_s[None, :, :]
         dist = np.maximum(np.linalg.norm(diff, axis=-1), 1e-5)
-        return ((-1j / 4.0) * hankel2(0, self.k_b * dist)).astype(np.complex128)
+        return ((-1j / 4.0) * hankel2_0(self.k_b * dist)).astype(np.complex128)
 
     def forward_born(self, chi: np.ndarray) -> np.ndarray:
         """Linearized Born scattered field matrix F [M_rx, M_tx]."""

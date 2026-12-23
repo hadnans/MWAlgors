@@ -14,6 +14,7 @@ from types import TracebackType
 from typing import Callable, Optional, TextIO
 import faulthandler
 import os
+import re
 import sys
 import threading
 import traceback
@@ -40,6 +41,57 @@ def get_captured_errors() -> list[str]:
 def clear_captured_errors() -> None:
     """Reset the in-memory captured-error list (for test isolation)."""
     _captured_errors.clear()
+
+
+#: (pattern, title, plain text, action id). First match wins. An action id is a page id or a window handler.
+_EXPLANATIONS: tuple[tuple[str, str, str, Optional[str]], ...] = (
+    (r"antenna_positions|antenna positions", "Antenna positions are missing",
+     "The app does not know where the antennas are. Open Geometry and add their positions.", "imaging.geometry"),
+    (r"empty scan is missing", "The empty scan does not match",
+     "The empty scan lacks some antenna pairs of the target scan. Load an empty scan with the same pairs.",
+     "signal.preprocessing"),
+    (r"empty scan covers", "The empty scan has another band",
+     "The empty scan does not cover the frequencies of the target scan. Measure or load one over the same band.",
+     "signal.preprocessing"),
+    (r"rotation subtraction|maps every channel|rotation-subtracted|equal spacing", "Rotation needs equal spacings",
+     "Rotation subtraction needs several pairs with the same antenna spacing around a ring. "
+     "Use an empty scan instead.", "signal.preprocessing"),
+    (r"multistatic", "More antenna pairs are needed",
+     "This algorithm needs signals between different antennas. Load such a scan or pick another algorithm.", None),
+    (r"time_signals|time signals", "Time signals are needed",
+     "The data must be converted to time signals first. Convert it, then run again.",
+     "_on_auto_prepare_time_domain"),
+    (r"memoryerror|out of memory|unable to allocate|grid too large", "Not enough memory",
+     "The imaging grid is too large for this computer. Open Geometry and use fewer pixels.", "imaging.geometry"),
+    (r"no such file|permission denied|unsupported .*(format|file)|could not (read|parse)|unicodedecodeerror|"
+     r"no touchstone|error tokenizing", "The file could not be read",
+     "The app could not read this file. Check that it exists, is not open elsewhere and is a supported format.",
+     "_on_load_single_file"),
+)
+
+_ACTION_TEXT = {
+    "imaging.geometry": "Open Geometry",
+    "signal.preprocessing": "Open Preprocessing",
+    "_on_auto_prepare_time_domain": "Convert to time signals",
+    "_on_load_single_file": "Open another file",
+}
+
+
+def action_text(action_id: str) -> str:
+    return _ACTION_TEXT.get(action_id, "Open")
+
+
+def explain_error(msg: str) -> tuple[str, str, Optional[str]]:
+    """(title, plain words, action id or None) for an error message, without any traceback."""
+    head, sep, tail = str(msg).partition("Traceback (most recent call last)")
+    lines = [ln.strip() for ln in head.splitlines() if ln.strip()]
+    if sep:
+        lines += [ln.strip() for ln in tail.splitlines() if ln.strip()][-1:]
+    text = " ".join(lines)
+    for pattern, title, plain, action in _EXPLANATIONS:
+        if re.search(pattern, text, re.IGNORECASE):
+            return title, plain, action
+    return "Something went wrong", (lines[-1] if lines else "An unknown error occurred."), None
 
 
 def enable_faulthandler(log_dir: Optional[Path] = None) -> Path:

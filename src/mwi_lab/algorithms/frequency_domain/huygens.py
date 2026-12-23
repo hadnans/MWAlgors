@@ -18,9 +18,9 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from scipy.special import hankel2
 
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
+from mwi_lab.synthetic.forward_2d import hankel2_0
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import make_result
@@ -85,10 +85,10 @@ def run_huygens_principle(
         k_b = 2.0 * np.pi * float(ds.frequencies[fi]) / float(ds.propagation_velocity)
         if is_mono:
             # Monostatic reflection carries round-trip phase 2 * k_b * R_m
-            G_conj = np.conj((-1j / 4.0) * hankel2(0, 2.0 * k_b * d_rx))
+            G_conj = np.conj((-1j / 4.0) * hankel2_0(2.0 * k_b * d_rx))
         else:
             # Bistatic/multistatic field equivalence backpropagates Tx-Rx Green's product
-            G_conj = np.conj(((-1j / 4.0) * hankel2(0, k_b * d_tx)) * ((-1j / 4.0) * hankel2(0, k_b * d_rx)))
+            G_conj = np.conj(((-1j / 4.0) * hankel2_0(k_b * d_tx)) * ((-1j / 4.0) * hankel2_0(k_b * d_rx)))
         img_c += G_conj @ ch_S[:, fi]
 
     return make_result(

@@ -7,6 +7,7 @@ from typing import Any, Literal
 import numpy as np
 
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.core.reciprocity import format_error, matrix_errors
 
 Severity = Literal["Valid", "Warning", "Critical"]
 
@@ -172,17 +173,29 @@ def validate_dataset(ds: MWIDataset) -> ValidationReport:
                     )
                 )
 
-        # Reciprocity error check for multiport matrices
+        # Reciprocity error check for multiport matrices: only pairs measured in both directions
         if ds.S.shape[0] == ds.S.shape[1] and ds.S.shape[0] >= 2:
-            diff = ds.S - np.transpose(ds.S, (1, 0, 2))
-            denom = np.linalg.norm(ds.S) + 1e-15
-            rec_err = float(np.linalg.norm(diff) / denom)
-            sev_r: Severity = "Warning" if rec_err > 0.05 else "Valid"
+            pair_errors = matrix_errors(ds.S)
+            file_err = (ds.metadata or {}).get("reciprocity_max_rel_error")
+            rec_err: float | None
+            if pair_errors:
+                (tx, rx), rec_err = max(pair_errors.items(), key=lambda kv: kv[1])
+                msg = (
+                    f"Worst reciprocity error = {format_error(rec_err)} (antennas {tx + 1} and {rx + 1}; "
+                    f"{len(pair_errors)} pairs measured both ways)."
+                )
+            elif file_err is not None:
+                rec_err = float(file_err)
+                msg = f"Worst S21 vs S12 error within the imported files = {format_error(rec_err)}."
+            else:
+                rec_err = None
+                msg = "Not checked: no antenna pair was measured in both directions."
+            sev_r: Severity = "Warning" if rec_err is not None and rec_err > 0.05 else "Valid"
             report.checks.append(
                 ValidationCheck(
                     "Reciprocity (Sij vs Sji)",
                     sev_r,
-                    f"Relative reciprocity discrepancy = {rec_err*100:.2f}%.",
+                    msg,
                     {"relative_reciprocity_error": rec_err},
                 )
             )

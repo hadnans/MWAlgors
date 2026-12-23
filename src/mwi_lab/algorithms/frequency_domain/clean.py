@@ -86,22 +86,35 @@ def run_clean(
             acc += np.exp(1j * r_tot[:, m_i : m_i + 1] * k[None, :]) @ s_mat[m_i, :]
         return acc
 
-    res_S = ch_S.copy()
     clean_map = np.zeros(pts.shape[0], dtype=np.float64)
-    dirty_0 = bp(res_S)
-    init_peak = float(np.max(np.abs(dirty_0))) + 1e-18
+    n_f = k.size
+    dk = (k[-1] - k[0]) / max(1, n_f - 1)
+    uniform = bool(np.max(np.abs(k - (k[0] + dk * np.arange(n_f)))) * np.max(r_tot) < 1e-6)
+
+    def atom_image(peak: int) -> np.ndarray:
+        """Backprojection of a unit scatterer at pixel ``peak``: sum_m sum_n exp(j k_n (R_m(r) - R_m(peak)))."""
+        delta = r_tot - r_tot[peak]
+        if not uniform:
+            return bp(np.exp(-1j * r_tot[peak, :, None] * k[None, :]))
+        # Geometric series over evenly spaced k_n (Dirichlet kernel).
+        half = 0.5 * dk * delta
+        den = np.sin(half)
+        near = np.abs(den) < 1e-9
+        ratio = np.where(near, n_f * np.cos(n_f * half) / np.cos(half), np.sin(n_f * half) / np.where(near, 1.0, den))
+        return np.sum(np.exp(1j * delta * (k[0] + 0.5 * (n_f - 1) * dk)) * ratio, axis=1)
+
+    dirty = bp(ch_S)
+    init_peak = float(np.max(np.abs(dirty))) + 1e-18
+    atom_peak = float(ch_S.size)  # an atom focused at its own pixel adds one per channel and frequency
 
     for _ in range(max_components):
-        dirty = bp(res_S)
         peak_idx = int(np.argmax(np.abs(dirty)))
         peak_val = dirty[peak_idx]
         if abs(peak_val) < stop_ratio * init_peak:
             break
-        # Subtract predicted unit scatterer response at peak_idx
-        atom = np.exp(-1j * r_tot[peak_idx, :, None] * k[None, :])
-        atom_bp = bp(atom)[peak_idx]
-        alpha = loop_gain * peak_val / (atom_bp + 1e-18)
-        res_S -= alpha * atom
+        # Subtract the image of a unit scatterer at peak_idx (backprojection is linear)
+        alpha = loop_gain * peak_val / atom_peak
+        dirty = dirty - alpha * atom_image(peak_idx)
         clean_map[peak_idx] += abs(alpha)
 
     # Smooth delta peaks lightly with Gaussian PSF core for visualization

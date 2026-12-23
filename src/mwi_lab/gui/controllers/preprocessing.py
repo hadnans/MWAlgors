@@ -11,7 +11,11 @@ from typing import Any
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from mwi_lab.gui.dialogs import CalibrationDialog
+from mwi_lab.gui.paths import remember_dir, start_dir
+from mwi_lab.core.setup_ops import remap_pairs, set_positions, subset_antennas
+from mwi_lab.core.channels import expand_channels
+from mwi_lab.gui.dialogs import CalibrationDialog, MultiFilePairDialog
+from mwi_lab.preprocessing.reference import attach_reference, subtract_background
 from mwi_lab.gui.state import BackgroundMedium
 from mwi_lab.preprocessing.calibration import apply_reference_plane_extension
 from mwi_lab.preprocessing.frequency import (
@@ -21,7 +25,6 @@ from mwi_lab.preprocessing.frequency import (
     normalize_channel_amplitudes,
     remove_frequency_outliers,
     resample_uniform_frequency,
-    subtract_frequency_reference,
 )
 from mwi_lab.preprocessing.propagation import (
     compensate_dispersion,
@@ -37,7 +40,6 @@ from mwi_lab.preprocessing.time_conversion import (
 from mwi_lab.preprocessing.time_domain import (
     apply_time_gate,
     pulse_compression_matched_filter,
-    subtract_time_background,
 )
 
 from mwi_lab.gui.controllers._common import os_headless, _log
@@ -50,94 +52,46 @@ class PreprocessingController:
     def _on_apply_array(self, pos: Any) -> None:
         if self.dataset is None:
             return
-        out = self.dataset.copy()
-        out.antenna_positions = pos
-        if out.tx_rx_pairs is not None and pos.shape[0] <= int(out.tx_rx_pairs.max()):
-            QMessageBox.warning(
-                self,
-                "Array Size Mismatch",
-                f"Built array has {pos.shape[0]} antennas, but dataset tx_rx_pairs references index {int(out.tx_rx_pairs.max())}.",
-            )
+        try:
+            out = set_positions(self.dataset, pos)
+        except ValueError as exc:
+            self._show_error("Array Size Mismatch", str(exc))
             return
-        out.processing_history.append(f"attach_antenna_array(n={pos.shape[0]})")
         self._push_dataset_step(out)
 
     def _on_apply_antenna_subset(self, indices: list[int]) -> None:
         """Filter the active dataset to a user-chosen subset of antennas (undoable via Ctrl+Z)."""
         if self.dataset is None or not indices:
             return
-        idx = sorted(set(int(i) for i in indices))
-        out = self.dataset.copy()
-        idx_arr = np.asarray(idx, dtype=np.int64)
-        idx_map = {old_i: new_i for new_i, old_i in enumerate(idx)}
-
-        if out.antenna_positions is not None:
-            out.antenna_positions = out.antenna_positions[idx_arr].copy()
-        if out.S is not None:
-            if out.S.ndim == 3:
-                out.S = out.S[np.ix_(idx_arr, idx_arr, np.arange(out.S.shape[2]))].copy()
-            elif out.S.ndim == 2:
-                out.S = out.S[idx_arr, :].copy()
-        if out.reference_S is not None:
-            if out.reference_S.ndim == 3:
-                out.reference_S = out.reference_S[np.ix_(idx_arr, idx_arr, np.arange(out.reference_S.shape[2]))].copy()
-            elif out.reference_S.ndim == 2:
-                out.reference_S = out.reference_S[idx_arr, :].copy()
-        if out.time_signals is not None:
-            if out.time_signals.ndim == 3:
-                out.time_signals = out.time_signals[np.ix_(idx_arr, idx_arr, np.arange(out.time_signals.shape[2]))].copy()
-            elif out.time_signals.ndim == 2:
-                out.time_signals = out.time_signals[idx_arr, :].copy()
-        if out.tx_rx_pairs is not None:
-            kept_pairs = [
-                (idx_map[int(tx)], idx_map[int(rx)])
-                for tx, rx in out.tx_rx_pairs
-                if int(tx) in idx_map and int(rx) in idx_map
-            ]
-            out.tx_rx_pairs = np.asarray(kept_pairs, dtype=np.int64).reshape(-1, 2) if kept_pairs else np.zeros((0, 2), dtype=np.int64)
-        if out.metadata and "file_records" in out.metadata:
-            new_recs = []
-            for r in out.metadata["file_records"]:
-                tx, rx = int(r["tx_idx"]), int(r["rx_idx"])
-                if tx in idx_map and rx in idx_map:
-                    rc = dict(r)
-                    rc["tx_idx"] = idx_map[tx]
-                    rc["rx_idx"] = idx_map[rx]
-                    new_recs.append(rc)
-            out.metadata["file_records"] = new_recs
-        out.processing_history.append(f"select_antennas({[i + 1 for i in idx]})")
+        try:
+            out = subset_antennas(self.dataset, indices)
+        except ValueError as exc:
+            self._show_error("Antenna Selection", str(exc))
+            return
         self._push_dataset_step(out)
-        self.state.status_message.emit(f"Active antennas filtered to {[i + 1 for i in idx]} (press Ctrl+Z to undo).")
+        self.state.status_message.emit(
+            f"Active antennas filtered to {out.metadata['antenna_labels']} (press Ctrl+Z to undo)."
+        )
 
     def _on_remap_file_pairs(self, updated_records: list[dict[str, Any]]) -> None:
         """Re-map S-matrix entries according to user-edited (Tx, Rx) indices for loaded .sXp files."""
-        if self.dataset is None or self.dataset.S is None or self.dataset.S.ndim != 3:
+        if self.dataset is None or self.dataset.S is None:
             return
-        out = self.dataset.copy()
-        n_f = out.S.shape[2]
-        n_ant_new = max(
-            out.S.shape[0],
-            max(max(int(r["tx_idx"]), int(r["rx_idx"])) for r in updated_records) + 1,
-        )
-        S_new = np.zeros((n_ant_new, n_ant_new, n_f), dtype=np.complex128)
-        new_pairs: list[tuple[int, int]] = []
-        for r in updated_records:
-            otx, orx = int(r["old_tx_idx"]), int(r["old_rx_idx"])
-            ntx, nrx = int(r["tx_idx"]), int(r["rx_idx"])
-            if otx < out.S.shape[0] and orx < out.S.shape[1]:
-                S_new[ntx, nrx, :] = out.S[otx, orx, :]
-            if (ntx, nrx) not in new_pairs:
-                new_pairs.append((ntx, nrx))
-        out.S = S_new
-        out.tx_rx_pairs = np.asarray(new_pairs, dtype=np.int64)
-        out.time_signals = None  # invalidate stale time signals so auto-IFFT recomputes cleanly
-        out.metadata["file_records"] = [
-            {k: v for k, v in r.items() if k not in ("old_tx_idx", "old_rx_idx")}
-            for r in updated_records
-        ]
-        out.processing_history.append(f"remap_file_pairs(n_files={len(updated_records)})")
+        try:
+            out = remap_pairs(self.dataset, updated_records)
+        except ValueError as exc:
+            self._show_error("Tx/Rx Mapping", str(exc))
+            return
         self._push_dataset_step(out)
         self.state.status_message.emit("Updated file Tx/Rx mapping (press Ctrl+Z to undo).")
+
+    def _on_apply_setup_preset(self, out: Any, notes: list[str]) -> None:
+        """One undo step for a whole setup preset (mapping, positions, subset)."""
+        if self.dataset is None:
+            return
+        if out is not self.dataset:
+            self._push_dataset_step(out)
+        self.state.status_message.emit(" ".join(["Setup preset applied.", *notes]))
 
     def _on_set_medium(self) -> None:
         if self.dataset is None:
@@ -189,69 +143,90 @@ class PreprocessingController:
             if not os_headless():
                 QMessageBox.warning(self, "Preprocessing Guard", str(exc))
 
-    def _on_load_empty_reference_s2p(self, paths: list[str] | None = None) -> None:
-        """Load an empty-phantom .s2p scan as reference_S for differential subtraction."""
+    def _on_load_empty_reference_s2p(self, paths: list[str] | str | None = None) -> None:
+        """Load an empty-phantom scan (files, folder or .zip) and attach it as reference_S."""
         if self.dataset is None:
             return
         if paths is None:
             paths, _ = QFileDialog.getOpenFileNames(
-                self, "Select Empty / Background Reference .s2p Files", "", "Touchstone (*.s1p *.s2p *.s*p);;All (*)"
+                self, "Select Empty / Background Reference .s2p Files", start_dir("empty"), "Touchstone (*.s1p *.s2p *.s*p);;All (*)"
             )
+            remember_dir("empty", paths[0] if paths else "")
         if not paths:
             return
         try:
-            from mwi_lab.io.multi_s2p import assemble_multi_s2p
-            ref_ds, _rep = assemble_multi_s2p(paths, allow_frequency_interpolation=True, name="empty_reference")
-            out = self.dataset.copy()
-            if ref_ds.S is not None and out.S is not None:
-                if ref_ds.S.shape == out.S.shape:
-                    out.reference_S = ref_ds.S.copy()
-                else:
-                    S_ref = np.zeros_like(out.S)
-                    n0 = min(out.S.shape[0], ref_ds.S.shape[0])
-                    if out.S.ndim == 3 and ref_ds.S.ndim == 3:
-                        n1 = min(out.S.shape[1], ref_ds.S.shape[1])
-                        for i in range(n0):
-                            for j in range(n1):
-                                S_ref[i, j, :] = np.interp(out.frequencies, ref_ds.frequencies, np.real(ref_ds.S[i, j, :])) + 1j * np.interp(out.frequencies, ref_ds.frequencies, np.imag(ref_ds.S[i, j, :]))
-                    elif out.S.ndim == 2 and ref_ds.S.ndim == 2:
-                        for i in range(n0):
-                            S_ref[i, :] = np.interp(out.frequencies, ref_ds.frequencies, np.real(ref_ds.S[i, :])) + 1j * np.interp(out.frequencies, ref_ds.frequencies, np.imag(ref_ds.S[i, :]))
-                    out.reference_S = S_ref
-            out.processing_history.append(f"load_empty_reference(files={len(paths)})")
-            self._push_dataset_step(out)
-            self.preprocessing_panel.cb_bg_mode.setCurrentText("empty_reference")
-            self.state.status_message.emit(f"Loaded empty reference scan ({len(paths)} files). Click Apply to subtract.")
+            ref_ds = self._assemble_reference(paths)
+            if ref_ds is None:
+                return
+            out = attach_reference(self.dataset, ref_ds)
         except Exception as exc:  # noqa: BLE001
             self._show_error("Empty Reference Load Error", str(exc))
+            return
+        self._push_dataset_step(out)
+        self.preprocessing_panel.set_bg_mode("empty_reference")
+        info = out.metadata["reference_info"]
+        msg = f"Loaded empty reference scan ({info['files']} files). Click Subtract Empty."
+        if info["warnings"]:
+            msg += " Warning: " + " ".join(info["warnings"])
+        self.state.status_message.emit(msg)
+
+    def _assemble_reference(self, paths: list[str] | str) -> Any:
+        """Assemble the empty scan; ask for the Tx/Rx pairs when the filenames do not say."""
+        from pathlib import Path
+
+        from mwi_lab.io.loader import is_touchstone_path
+        from mwi_lab.io.multi_s2p import assemble_multi_s2p
+
+        if isinstance(paths, list) and len(paths) == 1 and Path(paths[0]).is_dir():
+            paths = paths[0]
+        try:
+            return assemble_multi_s2p(paths, allow_frequency_interpolation=True, name="empty_reference")[0]
+        except ValueError as exc:
+            if "pair_overrides" not in str(exc) or os_headless():
+                raise
+        if isinstance(paths, str):
+            paths = sorted(str(p) for p in Path(paths).rglob("*") if p.is_file() and is_touchstone_path(p))
+        dlg = MultiFilePairDialog(list(paths), self)
+        if not dlg.exec():
+            return None
+        return assemble_multi_s2p(
+            paths, pair_overrides=dlg.pair_overrides(), allow_frequency_interpolation=True, name="empty_reference"
+        )[0]
+
+    def _on_subtract_empty(self) -> None:
+        self.preprocessing_panel.set_bg_mode("empty_reference")
+        self._on_bg_sub()
 
     def _on_bg_sub(self) -> None:
         if self.dataset is None:
             return
+        mode = self.preprocessing_panel.bg_mode()
+        shift = int(self.preprocessing_panel.sp_rot_shift.value())
         try:
-            mode = self.preprocessing_panel.cb_bg_mode.currentText()
-            rot_shift = int(self.preprocessing_panel.sp_rot_shift.value()) if hasattr(self.preprocessing_panel, "sp_rot_shift") else 1
-            if mode == "rotational_differential" and rot_shift > 1:
-                ds = self.dataset.copy()
-                if ds.time_signals is not None:
-                    if ds.time_signals.ndim == 3:
-                        ds.time_signals = ds.time_signals - np.roll(np.roll(ds.time_signals, -rot_shift, axis=0), -rot_shift, axis=1)
-                    else:
-                        ds.time_signals = ds.time_signals - np.roll(ds.time_signals, -rot_shift, axis=0)
-                elif ds.S is not None:
-                    if ds.S.ndim == 3:
-                        ds.S = ds.S - np.roll(np.roll(ds.S, -rot_shift, axis=0), -rot_shift, axis=1)
-                    else:
-                        ds.S = ds.S - np.roll(ds.S, -rot_shift, axis=0)
-                ds.processing_history.append(f"rotational_differential(shift={rot_shift})")
-            elif self.dataset.time_signals is not None:
-                ds = subtract_time_background(self.dataset, mode=mode)  # type: ignore[arg-type]
-            else:
-                ds = subtract_frequency_reference(self.dataset, mode=mode)  # type: ignore[arg-type]
-            self._push_dataset_step(ds)
+            ds = subtract_background(self.dataset, mode, shift)
         except Exception as exc:  # noqa: BLE001
-            if not os_headless():
-                QMessageBox.warning(self, "Background Subtraction", str(exc))
+            self._show_error("Background Subtraction", str(exc))
+            return
+        self._push_dataset_step(ds)
+        report = ds.metadata.get("subtraction_report", {})
+        parts = [f"Subtracted background ({mode})."]
+        if report.get("dropped"):
+            parts.append(f"{report['dropped']} channel(s) had no partner and were dropped.")
+        parts.extend(report.get("warnings", []))
+        if report.get("note"):
+            parts.append(report["note"])
+        self.state.status_message.emit(" ".join(parts))
+
+    def _on_expand_channels(self) -> None:
+        if self.dataset is None:
+            return
+        try:
+            out = expand_channels(self.dataset)
+        except ValueError as exc:
+            self._show_error("Extra Channels", str(exc))
+            return
+        self._push_dataset_step(out)
+        self.state.status_message.emit(f"{out.processing_history[-1]} (press Ctrl+Z to undo).")
 
     def _on_freq_to_time(self) -> None:
         if self.dataset is None:

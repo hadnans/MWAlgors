@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Usability: from `.s2p` files to an image
+- One import path and one dialog (Tx/Rx, antenna layout in mm, empty scan, εr); `target/` + `empty/` folders are sorted automatically; recent scans reopen as they were and survive restarts.
+- **Quick Image** (F6), a next-step bar, a grid that fits the array, and εr that follows the data.
+- Plain-language errors; a blocked run no longer changes the data. New data clears the old image.
+- Sessions keep the raw data, matrices, grid, algorithm and result; close prompt and autosave.
+- Simpler Preprocessing and Algorithms pages; `Start MWI Lab.bat`. Tests: `tests/test_usability.py`.
+
+### VNA workflow: fixes and completion
+- Fixed: 3D runs crashed; stale cached images after geometry or reference changes; antenna subset with time data; 1-port SOL; CLEAN/CFAR image shapes; setup presets ignoring the file mapping.
+- Subtraction: one implementation. Rotation pairs only equal Tx–Rx spacings (new `mean_rotation`); the empty scan is matched by antenna pair and band, with a "Subtract Empty" button.
+- Cable check flags dead, noisy, open and non-physical traces. S11/S22/S12 can be used as extra channels. SOLT/TRL/2x-Thru work per file pair.
+- Result windows keep their own image; guided chaining; `ml_contrast_enhancer` renamed `contrast_enhance` (display only).
+- Comparison survives a failed algorithm. The lab report is escaped, has pulses, 3D views and PDF tables. Tutorial is reachable and has a demo VNA scan.
+- Tests: `tests/test_vna_workflow.py`; `tools/run_tests.py` runs the files in parallel.
+
 ### Algorithm plugins, PSF Explorer and GUI overhaul
 **Structure**
 - Every algorithm is now one file in a folder named for the data it reads: `algorithms/time_domain/`, `frequency_domain/`, `multistatic/`, `regularized_inverse/`, `nonlinear_inverse/`, `calibration/`, `preprocessing/`, `features/`, `postprocessing/`, `learned/`. Each file defines `SPEC`, `PARAMS` (typed `ParamSpec`), `KIND` and its entry function.

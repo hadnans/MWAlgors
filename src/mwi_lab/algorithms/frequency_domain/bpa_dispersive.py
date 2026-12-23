@@ -78,9 +78,15 @@ def run_bpa_dispersive(
         raise ValueError("Dispersive BPA requires complex frequency-domain S and frequencies.")
     model = get_tissue(medium) if medium else background_model_of(ds)
     warnings: list[str] = []
-    if model is None:
-        raise ValueError("No background tissue: pass `medium` or set one in Tissue & Physics.")
-    k = complex_wavenumber(ds.frequencies, model.complex_permittivity(ds.frequencies))
+    if model is not None:
+        eps = model.complex_permittivity(ds.frequencies)
+    else:
+        eps = np.full(ds.frequencies.size, complex(ds.permittivity_bg))
+        warnings.append(
+            f"No background tissue is set, so a constant εr = {ds.permittivity_bg:.3g} was used (same as plain BPA). "
+            "Choose a tissue in Tissue & Physics to correct for dispersion."
+        )
+    k = complex_wavenumber(ds.frequencies, eps)
     beta, alpha = k.real, -k.imag
     max_np = max_gain_db / (20.0 * np.log10(np.e))
     ch_S = ds.get_channel_S()
@@ -110,7 +116,7 @@ def run_bpa_dispersive(
         domain,
         ds,
         np.abs(img) ** 2,
-        {"medium": model.name, "compensate_loss": compensate_loss, "max_gain_db": max_gain_db, "chunk_size": chunk_size},
+        {"medium": model.name if model is not None else None, "compensate_loss": compensate_loss, "max_gain_db": max_gain_db, "chunk_size": chunk_size},
         complex_image=img,
         warnings=warnings,
     )

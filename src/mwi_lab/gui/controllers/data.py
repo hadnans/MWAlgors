@@ -6,12 +6,15 @@ Mixin for ``MWILabMainWindow``: ``self`` is the main window, so handlers use its
 
 from __future__ import annotations
 
+import os
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -30,15 +33,26 @@ from PySide6.QtWidgets import (
 )
 
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.geometry.lengths import array_positions, parse_length_mm
 from mwi_lab.gui.dialogs import MultiFilePairDialog
-from mwi_lab.gui.errors import report_exception
+from mwi_lab.gui.import_dialog import ImportScanDialog
 from mwi_lab.gui.session import load_session
-from mwi_lab.io.loader import CSVColumnMapping, is_touchstone_path, load_dataset
-from mwi_lab.io.multi_s2p import assemble_multi_s2p, suggest_pair_from_filename
+from mwi_lab.io.loader import CSVColumnMapping, is_touchstone_path, load_coordinates, load_dataset
+from mwi_lab.core.reciprocity import format_error
+from mwi_lab.io.multi_s2p import assemble_multi_s2p
+from mwi_lab.io.scan_folder import (
+    find_coords_file,
+    needs_pairs,
+    split_files,
+    suggested_antennas,
+    touchstone_files,
+)
+from mwi_lab.preprocessing.reference import attach_reference
+from mwi_lab.synthetic.demo_vna import write_demo_scan
 from mwi_lab.synthetic.forward_2d import simulate_2d_dielectric_phantom, simulate_tissue_phantom
 from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
 
-from mwi_lab.gui.controllers._common import os_headless, _log
+from mwi_lab.gui.controllers._common import _log, os_headless, remember_dir, start_dir
 
 
 class AntennaCoordinatesDialog(QDialog):
@@ -53,7 +67,7 @@ class AntennaCoordinatesDialog(QDialog):
         lay = QVBoxLayout(self)
         lbl = QLabel(
             f"Detected {self._n_ant} antenna index(es) (T1/R1 … T{self._n_ant}/R{self._n_ant}).\n"
-            "Generate a preset ring/line around your phantom or edit X, Y, Z (in meters) directly."
+            "Fill a ring or line preset, or type X, Y, Z in millimetres."
         )
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
@@ -81,7 +95,7 @@ class AntennaCoordinatesDialog(QDialog):
         lay.addLayout(preset_row)
 
         self.tbl = QTableWidget(self._n_ant, 4)
-        self.tbl.setHorizontalHeaderLabels(["Antenna", "X (m)", "Y (m)", "Z (m)"])
+        self.tbl.setHorizontalHeaderLabels(["Antenna", "X (mm)", "Y (mm)", "Z (mm)"])
         self.tbl.verticalHeader().setVisible(False)
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         for c in (1, 2, 3):
@@ -104,60 +118,74 @@ class AntennaCoordinatesDialog(QDialog):
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
+        self._btn_apply = btns.button(QDialogButtonBox.StandardButton.Ok)
 
+        self.tbl.itemChanged.connect(lambda *_: self._check_cells())
         self._fill_preset()
 
     def _set_positions(self, pos: np.ndarray) -> None:
         arr = np.asarray(pos, dtype=np.float64)
         self.tbl.setRowCount(arr.shape[0])
         for i in range(arr.shape[0]):
-            it_lbl = QTableWidgetItem(f"Ant {i + 1} (T{i + 1}/R{i + 1})")
+            it_lbl = QTableWidgetItem(f"Ant {i + 1} (T{i + 1}/R{i + 1})")  # full array at import time
             it_lbl.setFlags(it_lbl.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.tbl.setItem(i, 0, it_lbl)
             for j in range(3):
-                val = float(arr[i, j]) if j < arr.shape[1] else 0.0
-                self.tbl.setItem(i, j + 1, QTableWidgetItem(f"{val:.6f}"))
+                val = float(arr[i, j]) * 1e3 if j < arr.shape[1] else 0.0
+                self.tbl.setItem(i, j + 1, QTableWidgetItem(f"{val:.3f}"))
+        self._check_cells()
+
+    def _check_cells(self) -> None:
+        """Mark unreadable cells red and only allow Apply when every cell is a number."""
+        all_ok = True
+        self.tbl.blockSignals(True)
+        for i in range(self.tbl.rowCount()):
+            for j in range(1, 4):
+                it = self.tbl.item(i, j)
+                if it is None:
+                    continue
+                try:
+                    parse_length_mm(it.text())
+                    it.setBackground(QBrush())
+                    it.setToolTip("")
+                except ValueError:
+                    all_ok = False
+                    it.setBackground(QColor(217, 83, 79, 110))
+                    it.setToolTip("Type a number in millimetres, for example 80 or 80,5.")
+        self.tbl.blockSignals(False)
+        self._btn_apply.setEnabled(all_ok)
 
     def _fill_preset(self) -> None:
         r_m = self.sp_radius.value() * 1e-3
         z_m = self.sp_z.value() * 1e-3
-        if self.cb_preset.currentIndex() == 0:
-            ang = np.linspace(0.0, 2.0 * np.pi, self._n_ant, endpoint=False)
-            pos = np.column_stack([r_m * np.cos(ang), r_m * np.sin(ang), np.full(self._n_ant, z_m)])
-        else:
-            xs = np.linspace(-r_m, r_m, self._n_ant) if self._n_ant > 1 else np.array([0.0])
-            pos = np.column_stack([xs, np.zeros(self._n_ant), np.full(self._n_ant, z_m)])
+        ring = self.cb_preset.currentIndex() == 0
+        pos = array_positions("ring" if ring else "line", self._n_ant, r_m if ring else 2 * r_m, z_m=z_m)
         self._set_positions(pos)
 
     def _on_import_csv(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Import Antenna Coordinates", "", "Coords (*.csv *.json *.npy)")
+        path, _ = QFileDialog.getOpenFileName(self, "Import Antenna Coordinates", start_dir("coordinates"), "Coords (*.csv *.json *.npy)")
         if not path:
             return
         try:
-            from mwi_lab.io.loader import load_coordinates
             pos = load_coordinates(path)
+            remember_dir("coordinates", path)
             self._set_positions(pos)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Import Failed", str(exc))
 
     def _on_export_csv(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save Antenna Coordinates CSV", "antenna_coords.csv", "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save Antenna Coordinates CSV", os.path.join(start_dir("coordinates"), "antenna_coords.csv"), "CSV (*.csv)")
         if not path:
             return
         pos = self.coordinates()
         np.savetxt(path, pos, delimiter=",", header="x,y,z", comments="")
 
     def coordinates(self) -> np.ndarray:
+        """Positions in metres. Raises ValueError if a cell is not a number."""
         rows: list[list[float]] = []
         for i in range(self.tbl.rowCount()):
-            vals = []
-            for j in range(3):
-                it = self.tbl.item(i, j + 1)
-                try:
-                    vals.append(float(it.text().strip()) if it is not None else 0.0)
-                except ValueError:
-                    vals.append(0.0)
-            rows.append(vals)
+            items = [self.tbl.item(i, j) for j in (1, 2, 3)]
+            rows.append([parse_length_mm(it.text()) * 1e-3 if it is not None else 0.0 for it in items])
         return np.asarray(rows, dtype=np.float64)
 
 
@@ -174,46 +202,231 @@ class DataController:
         if not urls:
             return
         local_paths = [u.toLocalFile() for u in urls if u.toLocalFile()]
-        if len(local_paths) > 1:
-            self._load_multiple_touchstone_files(local_paths)
-        elif local_paths:
-            self._open_path(local_paths[0])
+        if local_paths:
+            self._import_paths(local_paths)
 
     def _open_path(self, path_str: str) -> None:
-        p = Path(path_str)
-        if not p.exists():
-            QMessageBox.warning(self, "File Not Found", f"Path does not exist:\n{path_str}")
-            return
-        try:
-            if p.suffix.lower() == ".mwisession":
-                load_session(p, self.state, self._all_marker_plots())
-                self.data_panel.set_recent_files(self.state.recent_files)
-                self.state.status_message.emit(f"Restored session {p.name}")
+        """Open a recent entry or a path. A stored scan reopens with the same answers as before."""
+        entry = self.state.recent_sets.get(path_str)
+        if entry is not None:
+            gone = [p for p in entry["paths"] if not Path(p).exists()]
+            if not gone:
+                self._import_paths(entry["paths"], dict(entry["preset"]))
                 return
-            if p.is_dir() or p.suffix.lower() == ".zip":
-                ds, rep = assemble_multi_s2p(p, allow_frequency_interpolation=True)
-                self._set_dataset(ds, is_new_raw=True)
-                self.state.add_recent_file(str(p))
-                self.data_panel.set_recent_files(self.state.recent_files)
-                self.data_panel.txt_data_info.setPlainText(
-                    f"Assembled {len(rep.records)} Touchstone files from {p}\nAntennas: {rep.n_antennas}\nWarnings: {rep.warnings}"
+            path_str = gone[0]
+        if not Path(path_str).exists():
+            _log.warning("Recent path no longer exists: %s", path_str)
+            if not os_headless():
+                QMessageBox.warning(
+                    self, "File Not Found", f"This file or folder is gone:\n{path_str}\nOpen it from its new place."
                 )
-                return
-            mapping = None
-            if p.suffix.lower() in (".csv", ".txt"):
-                mapping = self._prompt_csv_mapping(str(p))
-                if mapping is None:
-                    return
-            ds = load_dataset(p, csv_mapping=mapping)
-            self._set_dataset(ds, is_new_raw=True)
-            self.state.add_recent_file(str(p))
-            self.data_panel.set_recent_files(self.state.recent_files)
-            self.data_panel.txt_data_info.setPlainText(
-                f"Loaded {p}\nMode: {ds.measurement_mode} | Channels: {ds.n_channels} | Freqs: {ds.n_freq}"
-            )
-        except Exception as exc:  # noqa: BLE001
-            report_exception("Open File Error", exc)
+            return
+        self._import_paths([path_str])
 
+    # ---- One import path ----
+    def _import_paths(
+        self,
+        paths: list[str],
+        preset: Optional[dict] = None,
+        *,
+        coord_path: Optional[str] = None,
+        pair_overrides: Optional[dict[str, tuple[int, int]]] = None,
+    ) -> None:
+        """Every import route ends here: one file is loaded as it is, a Touchstone set is assembled."""
+        paths = [str(p) for p in paths if str(p)]
+        if not paths:
+            return
+        remember_dir("open", paths[0])
+        try:
+            if len(paths) == 1 and not Path(paths[0]).is_dir() and Path(paths[0]).suffix.lower() != ".zip":
+                self._import_single(paths[0], preset, coord_path)
+            else:
+                self._import_set(paths, preset, coord_path, pair_overrides)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("Load failed for %s: %s", paths[0], exc)
+            self._show_error("Load Error", str(exc))
+
+    def _import_single(self, path: str, preset: Optional[dict], coord_path: Optional[str]) -> None:
+        p = Path(path)
+        if p.suffix.lower() == ".mwisession":
+            self._open_session_file(p)
+            return
+        mapping = None
+        if p.suffix.lower() in (".csv", ".txt"):
+            mapping = self._prompt_csv_mapping(path)
+            if mapping is None:
+                return
+        ds = load_dataset(path, csv_mapping=mapping, coord_path=coord_path)
+        if preset and preset.get("positions") is not None and ds.antenna_positions is None:
+            ds.antenna_positions = np.asarray(preset["positions"], dtype=np.float64)
+        self._set_dataset(ds, is_new_raw=True)
+        self.state.add_recent_file(path)
+        self.data_panel.set_recent_files(self.state.recent_files)
+        self.data_panel.txt_data_info.setPlainText(
+            f"Loaded {path}\nMode: {ds.measurement_mode} | Channels: {ds.n_channels} | Freqs: {ds.n_freq}\n"
+            f"Antenna Positions: {'Attached' if ds.antenna_positions is not None else 'None'}\n"
+            f"History: {ds.processing_history}"
+        )
+
+    def _open_session_file(self, p: Path) -> None:
+        meta = load_session(p, self.state, self._all_marker_plots())
+        self._apply_session_extra(meta.get("extra") or {})
+        if self.state.last_result is not None:
+            self._update_result_buttons(True)
+            self._redraw_image()
+            self.algorithms_panel.show_metrics(self.state.last_metrics)
+        self.setWindowModified(False)
+        self.data_panel.set_recent_files(self.state.recent_files)
+        self.state.status_message.emit(f"Restored session {p.name}")
+
+    def _import_set(
+        self,
+        paths: list[str],
+        preset: Optional[dict],
+        coord_path: Optional[str],
+        pair_overrides: Optional[dict[str, tuple[int, int]]],
+    ) -> None:
+        tmp = None
+        explicit_files = False
+        first = Path(paths[0])
+        if len(paths) == 1 and first.suffix.lower() == ".zip" and first.is_file():
+            tmp = tempfile.TemporaryDirectory()
+            with zipfile.ZipFile(first, "r") as zf:
+                zf.extractall(tmp.name)
+            root, label = Path(tmp.name), str(first)
+            files = touchstone_files(root)
+            outside = first.parent
+        elif len(paths) == 1:
+            root, label = first, str(first)
+            files = touchstone_files(root)
+            outside = root.parent
+        else:
+            explicit_files = True
+            files = []
+            for p in paths:
+                if Path(p).is_dir():
+                    files.extend(touchstone_files(p))
+                elif is_touchstone_path(p):
+                    files.append(p)
+            if not files:
+                if not os_headless():
+                    QMessageBox.warning(
+                        self,
+                        "Unsupported Multi-File Selection",
+                        "Multi-file selection expects Touchstone (.s1p / .s2p / .sNp / .sxp) files.",
+                    )
+                return
+            try:
+                root = Path(os.path.commonpath([str(Path(f).parent) for f in files]))
+            except ValueError:  # different drives
+                root = Path(files[0]).parent
+            label, outside = str(root), root.parent
+        if not files:
+            raise ValueError(f"No Touchstone (.sNp) files found in {label}. Choose the folder that holds them.")
+
+        split = split_files(files, root)
+        coords = coord_path or find_coords_file(root, *([] if tmp is None else [Path(files[0]).parent.parent]), outside)
+        several = "This folder holds several scans ({}). Open one of them.".format(", ".join(split["groups"]))
+
+        if preset is None:
+            if not os_headless():
+                last = self.state.last_layout or {}
+                current = self.dataset.antenna_positions if self.dataset is not None else None
+                dlg = ImportScanDialog(
+                    split["groups"],
+                    self,
+                    group=split["group"],
+                    target=split["target"],
+                    empty_group=split["empty_group"],
+                    coords_path=coords,
+                    last_positions=current if current is not None else last.get("positions"),
+                    eps_r=last.get("eps_r") or 1.0,
+                )
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    return
+                preset = dlg.values()
+            else:
+                preset = {}
+                target = split["target"]
+                if pair_overrides is None and explicit_files and needs_pairs(target) and not suggested_antennas(target)[1]:
+                    dlg_m = MultiFilePairDialog(target, self)
+                    if dlg_m.exec() != QDialog.DialogCode.Accepted:
+                        return
+                    pair_overrides = dlg_m.pair_overrides()
+
+        group = preset.get("group")
+        target = split["groups"].get(group, split["target"]) if group else split["target"]
+        if not target:
+            raise ValueError(several)
+        empty = preset.get("empty")
+        if empty is None and not preset.get("no_empty"):
+            name = preset.get("empty_group") or split["empty_group"]
+            empty = split["groups"].get(name) if name else None
+        overrides = pair_overrides
+        if overrides is None and preset.get("pairs"):
+            overrides = {k: (int(v[0]), int(v[1])) for k, v in preset["pairs"].items()}
+
+        positions = None
+        if preset.get("positions") is not None:
+            positions = np.asarray(preset["positions"], dtype=np.float64)
+        elif "layout" not in preset and coords:
+            found = load_coordinates(coords)
+            if overrides:
+                count = max(max(v) for v in overrides.values()) + 1
+            else:
+                count = max(max(v) for v in suggested_antennas(target)[0])
+            if len(found) == count or coord_path:
+                positions = found
+        eps_r = preset.get("eps_r")
+        stored = dict(preset)
+        stored["positions"] = None if positions is None else positions.tolist()
+        stored.setdefault("layout", "none" if positions is None else "csv")
+        if overrides:
+            stored["pairs"] = {k: list(v) for k, v in overrides.items()}
+        key = f"{label} ({len(target)} files)"
+
+        def _task() -> Any:
+            keep_extracted = tmp  # the unzipped files must live until assembly ends
+            ds, rep = assemble_multi_s2p(
+                target, pair_overrides=overrides, antenna_positions=positions, allow_frequency_interpolation=True
+            )
+            if eps_r:
+                ds.permittivity_bg = float(eps_r)
+            notes: list[str] = []
+            if empty:
+                try:
+                    ref, _ = assemble_multi_s2p(
+                        empty,
+                        pair_overrides=overrides,
+                        antenna_positions=positions,
+                        allow_frequency_interpolation=True,
+                        name="empty_reference",
+                    )
+                    ds = attach_reference(ds, ref)
+                    notes.append(f"Empty scan attached ({len(empty)} files). Subtract it before imaging.")
+                except Exception as exc:  # noqa: BLE001
+                    notes.append(f"The empty scan was not attached: {exc} Load another one in Preprocessing.")
+            del keep_extracted
+            return ds, rep, notes
+
+        def _done(res: Any) -> None:
+            ds, rep, notes = res
+            self.state.recent_sets[key] = {"paths": paths, "preset": stored}
+            self.state.last_layout = stored
+            self._report_assembly(ds, rep, label, recent_key=key, notes=notes)
+
+        self._run_async(
+            _task,
+            _done,
+            f"Assembling {len(target)} Touchstone files...",
+            trigger_widgets=[
+                self.data_panel.btn_load_file,
+                self.data_panel.btn_load_multi_s2p,
+                self.data_panel.btn_load_s2p_dir,
+                self.data_panel.btn_load_s2p_zip,
+            ],
+            guard_dataset=False,
+        )
 
     # ---- Data Actions ----
     def _on_generate_point_scatterer(self) -> None:
@@ -378,67 +591,20 @@ class DataController:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Open Simulation or Measurement File(s)",
-            "",
+            start_dir("open"),
             "Touchstone Simulation & VNA (*.s*p *.sxp *.s1p *.s2p *.s3p *.s4p *.s6p *.s8p *.s12p *.s16p *.s24p *.s36p);;"
             "CSV / Text (*.csv *.txt);;Scientific Arrays (*.npz *.npy *.mat *.h5 *.hdf5);;All Files (*)",
         )
-        if not paths:
-            return
-        if len(paths) > 1:
-            self._load_multiple_touchstone_files(paths)
-            return
-        path = paths[0]
-        try:
-            p = Path(path)
-            mapping = None
-            if p.suffix.lower() in (".csv", ".txt"):
-                mapping = self._prompt_csv_mapping(path)
-                if mapping is None:
-                    return
-            coord, _ = QFileDialog.getOpenFileName(
-                self, "Optional Antenna Coordinates (Cancel to Skip)", "", "Coords (*.csv *.json *.npy)"
-            )
-            ds = load_dataset(path, csv_mapping=mapping, coord_path=coord or None)
-            self._set_dataset(ds, is_new_raw=True)
-            self.state.add_recent_file(path)
-            self.data_panel.set_recent_files(self.state.recent_files)
-            self.data_panel.txt_data_info.setPlainText(
-                f"Loaded {path}\nMode: {ds.measurement_mode} | Channels: {ds.n_channels} | Freqs: {ds.n_freq}\n"
-                f"Antenna Positions: {'Attached' if ds.antenna_positions is not None else 'None'}\n"
-                f"History: {ds.processing_history}"
-            )
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("Load failed for %s: %s", path, exc)
-            if not os_headless():
-                QMessageBox.critical(self, "Load Error", str(exc))
+        self._import_paths(paths)
 
     def _on_select_multi_touchstone(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Select Multiple Touchstone Files (.s1p / .s2p / .sNp / .sxp)",
-            "",
+            start_dir("open"),
             "Touchstone (*.s1p *.s2p *.s*p *.sxp);;All Files (*)",
         )
-        if not paths:
-            return
-        if len(paths) == 1:
-            try:
-                coord, _ = QFileDialog.getOpenFileName(
-                    self, "Optional Antenna Coordinates (Cancel to Skip)", "", "Coords (*.csv *.json *.npy)"
-                )
-                ds = load_dataset(paths[0], coord_path=coord or None)
-                self._set_dataset(ds, is_new_raw=True)
-                self.state.add_recent_file(paths[0])
-                self.data_panel.set_recent_files(self.state.recent_files)
-                self.data_panel.txt_data_info.setPlainText(
-                    f"Loaded {paths[0]}\nMode: {ds.measurement_mode} | Channels: {ds.n_channels} | Freqs: {ds.n_freq}"
-                )
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("Load failed for %s: %s", paths[0], exc)
-                if not os_headless():
-                    QMessageBox.critical(self, "Load Error", str(exc))
-            return
-        self._load_multiple_touchstone_files(paths)
+        self._import_paths(paths)
 
     def _load_multiple_touchstone_files(
         self,
@@ -446,164 +612,53 @@ class DataController:
         coord_path: Optional[str] = None,
         pair_overrides: Optional[dict[str, tuple[int, int]]] = None,
     ) -> None:
-        touch_paths = [p for p in paths if is_touchstone_path(p)]
-        if not touch_paths:
-            if not os_headless():
-                QMessageBox.warning(
-                    self,
-                    "Unsupported Multi-File Selection",
-                    "Multi-file selection expects Touchstone (.s1p / .s2p / .sNp / .sxp) files.",
-                )
-            return
+        self._import_paths(paths, coord_path=coord_path, pair_overrides=pair_overrides)
 
-        overrides = pair_overrides
-        if overrides is None:
-            needs_mapping = any(
-                tx is None or rx is None
-                for p in touch_paths
-                for tx, rx, _ in [suggest_pair_from_filename(Path(p).name)]
-            )
-            if needs_mapping:
-                dlg = MultiFilePairDialog(touch_paths, self)
-                if dlg.exec() != QDialog.DialogCode.Accepted:
-                    return
-                overrides = dlg.pair_overrides()
+    def _report_assembly(
+        self, ds: MWIDataset, rep: Any, source: str, recent_key: Optional[str] = None, notes: Optional[list[str]] = None
+    ) -> None:
+        """Adopt an assembled scan and put the files that need attention at the top of the summary."""
+        self._set_dataset(ds, is_new_raw=True)
+        self.state.add_recent_file(recent_key or source)
+        self.data_panel.set_recent_files(self.state.recent_files)
+        bad = [r for r in rep.records if r.cable_status != "OK"]
+        lines = []
+        if bad:
+            lines.append(f"{len(bad)} of {len(rep.records)} files need attention:")
+            lines.extend(f"  {r.filename}: {r.cable_status}" for r in bad)
+        lines += [
+            f"Assembled {len(rep.records)} Touchstone files from {source}",
+            f"Antennas: {rep.n_antennas}",
+            f"Antenna Positions: {'Attached' if ds.antenna_positions is not None else 'None'}",
+            *(notes or []),
+            f"Missing pairs (0-based): {rep.missing_pairs}",
+            f"Duplicate pairs: {rep.duplicate_pairs}",
+            f"Max reciprocity error: {format_error(rep.reciprocity_max_rel_error)}",
+            f"Warnings: {rep.warnings}",
+        ]
+        self.data_panel.txt_data_info.setPlainText("\n".join(lines))
 
-        antenna_positions_arr = None
-        if coord_path is None and not os_headless():
-            idx_vals: list[int] = []
-            for p in touch_paths:
-                bn = Path(p).name
-                if overrides and (p in overrides or bn in overrides):
-                    tx, rx = overrides.get(p, overrides.get(bn, (0, 0)))
-                    idx_vals.extend([int(tx) + 1, int(rx) + 1])
-                else:
-                    tx, rx, _ = suggest_pair_from_filename(bn)
-                    if tx is not None and rx is not None:
-                        idx_vals.extend([int(tx), int(rx)])
-            n_est = max(idx_vals) if idx_vals else len(touch_paths)
-            dlg_c = AntennaCoordinatesDialog(n_est, self)
-            if dlg_c.exec() == QDialog.DialogCode.Accepted:
-                antenna_positions_arr = dlg_c.coordinates()
+    def _on_load_demo_scan(self) -> None:
+        """Write the demo VNA scan to a temporary folder and load it with its empty scan attached."""
 
         def _task() -> Any:
-            return assemble_multi_s2p(
-                touch_paths,
-                pair_overrides=overrides,
-                coord_path=coord_path,
-                antenna_positions=antenna_positions_arr,
-                allow_frequency_interpolation=True,
-                name=f"multi_select_{len(touch_paths)}_files",
-            )
+            folder = write_demo_scan(tempfile.mkdtemp(prefix="mwi_demo_scan_"))
+            coords = folder / "coords.csv"
+            ds, rep = assemble_multi_s2p(folder / "target", coord_path=coords)
+            empty, _ = assemble_multi_s2p(folder / "empty", coord_path=coords)
+            return attach_reference(ds, empty), rep, str(folder)
 
         def _done(res: Any) -> None:
-            ds, rep = res
-            self._set_dataset(ds, is_new_raw=True)
-            self.state.add_recent_file(touch_paths[0])
-            self.data_panel.set_recent_files(self.state.recent_files)
-            self.data_panel.txt_data_info.setPlainText(
-                f"Assembled {len(rep.records)} multi-selected Touchstone files\n"
-                f"Antennas: {rep.n_antennas}\n"
-                f"Missing pairs: {rep.missing_pairs}\n"
-                f"Duplicate pairs: {rep.duplicate_pairs}\n"
-                f"Max reciprocity error: {rep.reciprocity_max_rel_error*100:.2f}%\n"
-                f"Warnings: {rep.warnings}"
-            )
+            self._report_assembly(*res)
 
-        self._run_async(
-            _task,
-            _done,
-            f"Assembling {len(touch_paths)} selected Touchstone files...",
-            trigger_widgets=[self.data_panel.btn_load_file, self.data_panel.btn_load_multi_s2p],
-            guard_dataset=False,
-        )
+        self._run_async(_task, _done, "Creating the demo scan...", guard_dataset=False)
 
     def _on_assemble_s2p_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select Multi-S2P Folder")
-        if not folder:
-            return
-        folder_files = sorted(str(p) for p in Path(folder).rglob("*") if p.is_file() and is_touchstone_path(p))
-        overrides = None
-        if folder_files and not os_headless():
-            needs_map = any(
-                tx is None or rx is None
-                for fp in folder_files
-                for tx, rx, _ in [suggest_pair_from_filename(Path(fp).name)]
-            )
-            if needs_map:
-                dlg_m = MultiFilePairDialog(folder_files, self)
-                if dlg_m.exec() != QDialog.DialogCode.Accepted:
-                    return
-                overrides = dlg_m.pair_overrides()
-        antenna_positions_arr = None
-        if folder_files and not os_headless():
-            idx_vals: list[int] = []
-            for fp in folder_files:
-                bn = Path(fp).name
-                if overrides and (fp in overrides or bn in overrides):
-                    tx, rx = overrides.get(fp, overrides.get(bn, (0, 0)))
-                    idx_vals.extend([int(tx) + 1, int(rx) + 1])
-                else:
-                    tx, rx, _ = suggest_pair_from_filename(bn)
-                    if tx is not None and rx is not None:
-                        idx_vals.extend([int(tx), int(rx)])
-            n_est = max(idx_vals) if idx_vals else len(folder_files)
-            dlg_c = AntennaCoordinatesDialog(n_est, self)
-            if dlg_c.exec() == QDialog.DialogCode.Accepted:
-                antenna_positions_arr = dlg_c.coordinates()
-
-        def _task() -> Any:
-            return assemble_multi_s2p(
-                folder,
-                pair_overrides=overrides,
-                antenna_positions=antenna_positions_arr,
-                allow_frequency_interpolation=True,
-            )
-
-        def _done(res: Any) -> None:
-            ds, rep = res
-            self._set_dataset(ds, is_new_raw=True)
-            self.state.add_recent_file(folder)
-            self.data_panel.set_recent_files(self.state.recent_files)
-            self.data_panel.txt_data_info.setPlainText(
-                f"Assembled {len(rep.records)} Touchstone files from {folder}\n"
-                f"Antennas: {rep.n_antennas}\n"
-                f"Missing pairs: {rep.missing_pairs}\n"
-                f"Duplicate pairs: {rep.duplicate_pairs}\n"
-                f"Max reciprocity error: {rep.reciprocity_max_rel_error*100:.2f}%\n"
-                f"Warnings: {rep.warnings}"
-            )
-
-        self._run_async(
-            _task,
-            _done,
-            "Assembling Multi-S2P session...",
-            trigger_widgets=[self.data_panel.btn_load_s2p_dir],
-            guard_dataset=False,
-        )
+        folder = QFileDialog.getExistingDirectory(self, "Select Multi-S2P Folder", start_dir("open"))
+        if folder:
+            self._import_paths([folder])
 
     def _on_assemble_s2p_zip(self) -> None:
-        zpath, _ = QFileDialog.getOpenFileName(self, "Select Multi-S2P ZIP", "", "ZIP (*.zip)")
-        if not zpath:
-            return
-
-        def _task() -> Any:
-            return assemble_multi_s2p(zpath, allow_frequency_interpolation=True)
-
-        def _done(res: Any) -> None:
-            ds, rep = res
-            self._set_dataset(ds, is_new_raw=True)
-            self.state.add_recent_file(zpath)
-            self.data_panel.set_recent_files(self.state.recent_files)
-            self.data_panel.txt_data_info.setPlainText(
-                f"Assembled {len(rep.records)} Touchstone files from {zpath}\n"
-                f"Missing pairs: {rep.missing_pairs}"
-            )
-
-        self._run_async(
-            _task,
-            _done,
-            "Assembling Multi-S2P ZIP...",
-            trigger_widgets=[self.data_panel.btn_load_s2p_zip],
-            guard_dataset=False,
-        )
+        zpath, _ = QFileDialog.getOpenFileName(self, "Select Multi-S2P ZIP", start_dir("open"), "ZIP (*.zip)")
+        if zpath:
+            self._import_paths([zpath])

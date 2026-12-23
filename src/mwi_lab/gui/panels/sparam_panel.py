@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import CURVE_COLORS, MarkerPlotWidget, make_plot_detachable
 from mwi_lab.gui.widgets import (
@@ -411,7 +412,8 @@ class SParamCurvesPanel(QWidget):
     def _on_export_curves_csv(self) -> None:
         if self.dataset is None or self.dataset.frequencies is None or not self.entries:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Selected S11/S21 Curves", "s11_s21_curves.csv", "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Selected S11/S21 Curves", start_path("save", "s11_s21_curves.csv"), "CSV (*.csv)")
+        remember_dir("save", path)
         if not path:
             return
         freqs = self.dataset.frequencies
@@ -432,7 +434,8 @@ class SParamCurvesPanel(QWidget):
         QMessageBox.information(self, "Exported", f"Saved S11/S21 curves to:\n{path}")
 
     def _on_export_png(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Export Plot PNG", "sparam_curves.png", "PNG (*.png)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Plot PNG", start_path("save", "sparam_curves.png"), "PNG (*.png)")
+        remember_dir("save", path)
         if not path:
             return
         target = self.plot_s11 if self.plot_tabs.currentIndex() == 0 else self.plot_smith

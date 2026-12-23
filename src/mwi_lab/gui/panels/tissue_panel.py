@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import MarkerPlotWidget, MarkerTableWidget
 from mwi_lab.gui.state import AppState, BackgroundMedium
@@ -431,7 +432,8 @@ class TissuePanel(QWidget):
 
     def _import_csv(self, path: Optional[str] = None) -> None:
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Import Dielectric CSV", "", "CSV / Text (*.csv *.txt)")
+            path, _ = QFileDialog.getOpenFileName(self, "Import Dielectric CSV", start_dir("open"), "CSV / Text (*.csv *.txt)")
+            remember_dir("open", path)
         if not path:
             return
         try:

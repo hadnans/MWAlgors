@@ -10,8 +10,8 @@ This guide maps every directory and module in `mwi_lab` so you can trace data fr
 |---|---|
 | [`pyproject.toml`](../pyproject.toml) | Package metadata, core dependencies, optional `[dl]`, `[dev]`, `[packaging]` extras, CLI entry point (`mwi-lab`), and `pytest` configuration. |
 | [`requirements.txt`](../requirements.txt) | Pinned minimum CPU dependencies. |
-| [`run_app.py`](../run_app.py) | Desktop entry point launching the PySide6 GUI (`mwi_lab.gui.app.launch_gui`). |
-| [`Qwen algorithms Explanation.md`](../Qwen%20algorithms%20Explanation.md) | Primary 39-algorithm reference specification. |
+| [`run_app.py`](../run_app.py) | Desktop entry point launching the PySide6 GUI (`mwi_lab.gui.startup.launch_gui`, which shows the loading screen). |
+| [`Qwen algorithms Explanation.md`](../md%20files/Qwen%20algorithms%20Explanation.md) | Primary 39-algorithm reference specification. |
 | [`README.md`](../README.md) | Installation and quickstart commands. |
 
 ---
@@ -42,7 +42,7 @@ This guide maps every directory and module in `mwi_lab` so you can trace data fr
 - [`base.py`](../src/mwi_lab/algorithms/base.py): `profile_execution`, `compute_bistatic_delays`, `interpolate_traces_at_delays` (chunked, zero-masked out-of-range).
 - [`registry.py`](../src/mwi_lab/algorithms/registry.py): `build_algorithm_registry()` and `execute_algorithm()` registering all 39 Qwen algorithms + additions with full educational metadata.
 - One file per algorithm, grouped by the data it reads: [`time_domain/`](../src/mwi_lab/algorithms/time_domain/README.md) (DAS, DMAS, CF, MVDR, itDAS), [`frequency_domain/`](../src/mwi_lab/algorithms/frequency_domain/README.md) (BPA, RMA, Huygens, CLEAN), [`multistatic/`](../src/mwi_lab/algorithms/multistatic/README.md) (TR-MUSIC, adjoint), [`regularized_inverse/`](../src/mwi_lab/algorithms/regularized_inverse/README.md) (Tikhonov, TSVD, L1, TV, Wiener), [`nonlinear_inverse/`](../src/mwi_lab/algorithms/nonlinear_inverse/README.md) (CSI, MR-GNI, level set), plus `calibration/`, `preprocessing/`, `features/`, `postprocessing/`, `learned/`.
-- Full table: [`docs/ALGORITHM_CATALOG.md`](ALGORITHM_CATALOG.md). How to edit or add one: [`CONTRIBUTING_ALGORITHMS.md`](../CONTRIBUTING_ALGORITHMS.md).
+- Full table: [`docs/ALGORITHM_CATALOG.md`](ALGORITHM_CATALOG.md). How to edit or add one: [`CONTRIBUTING_ALGORITHMS.md`](../md%20files/CONTRIBUTING_ALGORITHMS.md).
 - The legacy modules `beamforming/*.py`, `inverse/solvers.py` and `clutter/subspace.py` only re-export from the new files; `signal/features.py` and `ml/lab.py` remain shared libraries.
 - [`ml/lab.py`](../src/mwi_lab/algorithms/ml/lab.py): `run_supervised_classifier` (leakage-free `GroupShuffleSplit`), `run_unsupervised_learning`, PyTorch builders (`build_ann_direct_inversion`, `build_cnn_classifier`, `build_lstm_classifier`), and `select_diffusion_candidate_by_forward_model`.
 

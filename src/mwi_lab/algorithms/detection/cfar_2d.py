@@ -13,6 +13,7 @@ from scipy.special import gammaln
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.postprocessing.slicing import apply_slicewise
 
 KIND = "postprocess"
 SPEC = AlgorithmManifest(
@@ -75,13 +76,14 @@ def cfar_mask(img2d: np.ndarray, variant: str = "os_cfar", p_fa: float = 1e-3, g
 
 def process(result: ReconstructionResult, domain: ImagingDomain, variant: str = "os_cfar", p_fa: float = 1e-3, guard_cells: int = 2, ref_cells: int = 5, os_rank_frac: float = 0.75) -> ReconstructionResult:
     """CFAR-detect on the last image's intensity; output is a 0/1 mask."""
-    shape = tuple(int(s) for s in (result.image_shape or domain.grid_shape))
-    I = np.asarray(result.intensity, dtype=np.float64).reshape(shape)
-    m = cfar_mask(I, variant, p_fa, guard_cells, ref_cells, os_rank_frac)
+    grid = tuple(int(s) for s in domain.grid_shape)
+    I = np.asarray(result.intensity, dtype=np.float64).reshape(grid)
+    m = apply_slicewise(I, grid, lambda img: cfar_mask(img, variant, p_fa, guard_cells, ref_cells, os_rank_frac))
     out = copy.copy(result)
     out.algorithm_id, out.algorithm_name = "cfar_2d_ca_os", f"{variant} mask of {result.algorithm_name}"
     out.complex_image, out.magnitude = None, None
-    out.intensity = m.astype(np.float64).ravel()
+    out.intensity = m.astype(np.float64)
+    out.image_shape = grid
     out.config = {"variant": variant, "p_fa": p_fa, "guard_cells": guard_cells, "ref_cells": ref_cells, "os_rank_frac": os_rank_frac, "n_detections_px": int(m.sum())}
     out.processing_history = list(result.processing_history) + [f"cfar_2d_ca_os({variant})"]
     out.finalize_representations()

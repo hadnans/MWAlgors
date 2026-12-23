@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QTableWidget,
+    QTableWidgetItem,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -199,6 +204,16 @@ class DataPanel(QWidget):
         )
         r_lay.addWidget(self.txt_data_info, 1)
 
+        self.tbl_files = QTableWidget(0, 4)
+        self.tbl_files.setHorizontalHeaderLabels(["File", "Reflection", "Transmission", "Cable Check"])
+        self.tbl_files.verticalHeader().setVisible(False)
+        self.tbl_files.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_files.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for _c in (1, 2, 3):
+            self.tbl_files.horizontalHeader().setSectionResizeMode(_c, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_files.setVisible(False)
+        r_lay.addWidget(self.tbl_files, 1)
+
         splitter.addWidget(make_scroll_column(left_inner))
         splitter.addWidget(right_card)
         splitter.setStretchFactor(0, 0)
@@ -215,7 +230,22 @@ class DataPanel(QWidget):
         for p in paths:
             self.lst_recent.addItem(p)
 
+    def _refresh_file_table(self, ds: Optional[MWIDataset]) -> None:
+        recs = ((ds.metadata or {}).get("file_records") or []) if ds is not None else []
+        self.tbl_files.setRowCount(len(recs))
+        for i, rec in enumerate(recs):
+            status = str(rec.get("cable_status") or "OK")
+            values = (rec.get("filename", ""), rec.get("reflection_channels", ""), rec.get("transmission_channels", ""), status)
+            for j, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if j == 3:
+                    item.setForeground(QColor("#F59E0B" if status.startswith("WARN") else "#22C55E"))
+                    item.setToolTip(status)
+                self.tbl_files.setItem(i, j, item)
+        self.tbl_files.setVisible(bool(recs))
+
     def refresh_summary(self, ds: Optional[MWIDataset]) -> None:
+        self._refresh_file_table(ds)
         if ds is None:
             self.lbl_summary_badge.setText("No dataset loaded")
             return

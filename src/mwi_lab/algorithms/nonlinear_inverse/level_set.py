@@ -19,13 +19,14 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from scipy.linalg import lu_factor, lu_solve
 from scipy.ndimage import distance_transform_edt
 
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
-from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import extract_data_and_operator
+from mwi_lab.algorithms._core.results import finalize_chi_result, run_on_solver_grid
+from mwi_lab.algorithms._core.operators import extract_data_and_operator, measured_mask
 
 KIND = "image"
 
@@ -88,6 +89,8 @@ def run_level_set(
 
     for stage_idx, fi in enumerate(hop_indices):
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        mask = measured_mask(ds)
+        F_mat = F_mat * mask
         if stage_idx == 0 or phi is None:
             A0 = op.born_linear_matrix()
             chi_init = np.abs(A0.conj().T @ F_mat.T.ravel()).reshape(ny, nx)
@@ -101,12 +104,14 @@ def run_level_set(
         for it in range(max(1, n_iter)):
             H = (phi >= 0.0).astype(np.float64)
             chi = chi_in * H + chi_out * (1.0 - H)
-            E_tot, F_sim = op.forward_exact(chi.ravel())
-            resid = F_sim - F_mat
+            # G_D is symmetric, so the adjoint system is the conjugate of the forward one: factor once.
+            lu = lu_factor(I_mat - op.G_D * chi.ravel()[None, :], check_finite=False)
+            E_tot = lu_solve(lu, op.E_inc, check_finite=False)
+            F_sim = op.G_S @ (chi.ravel()[:, None] * E_tot)
+            resid = mask * F_sim - F_mat
             hist.append(float(np.linalg.norm(resid)))
 
-            adj_sys = I_mat - op.G_D.conj().T * np.conj(chi.ravel())[None, :]
-            E_adj = np.linalg.solve(adj_sys, op.G_S.conj().T @ resid)
+            E_adj = lu_solve(lu, op.G_S.T @ np.conj(resid), check_finite=False).conj()
 
             vn = -np.real((chi_in - chi_out) * np.sum(E_tot * np.conj(E_adj), axis=1)).reshape(ny, nx)
             vn_norm = vn / (float(np.max(np.abs(vn))) + 1e-18)
@@ -134,4 +139,4 @@ def run_level_set(
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
     """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
-    return run_level_set(ds, domain, **params)
+    return run_on_solver_grid(run_level_set, ds, domain, params)

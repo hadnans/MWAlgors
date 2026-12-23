@@ -6,20 +6,25 @@ from typing import Callable, Optional
 import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QFileDialog,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QPushButton,
     QSpinBox,
     QSplitter,
+    QToolButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from mwi_lab.pipelines.history_names import friendly_step
+from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import MarkerPlotWidget
 from mwi_lab.gui.widgets import (
@@ -33,6 +38,14 @@ from mwi_lab.gui.widgets import (
     make_secondary_button,
     right_aligned_row,
     safe_text,
+)
+
+
+BG_MODES = (
+    ("spatial_average", "Average of all channels"),
+    ("empty_reference", "Empty scan (target − empty)"),
+    ("rotational_differential", "Rotation: one step"),
+    ("mean_rotation", "Rotation: mean"),
 )
 
 
@@ -91,7 +104,7 @@ class PreprocessingPanel(QWidget):
         left_lay.setSpacing(8)
 
         # 1. Background card
-        c_bg, l_bg = make_card("1. Background Medium")
+        c_bg, l_bg = make_card("Background Medium")
         f_bg = QFormLayout()
         f_bg.setSpacing(8)
         f_bg.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -108,10 +121,9 @@ class PreprocessingPanel(QWidget):
             "Apply", "Update dataset background permittivity and phase velocity.", on_set_medium
         )
         l_bg.addLayout(right_aligned_row(self.btn_set_med))
-        left_lay.addWidget(c_bg)
 
         # 2. Windowing card
-        c_win, l_win = make_card("2. Spectral Windowing")
+        c_win, l_win = make_card("Spectral Windowing")
         f_win = QFormLayout()
         f_win.setSpacing(8)
         f_win.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -125,21 +137,21 @@ class PreprocessingPanel(QWidget):
             "Apply", "Apply the chosen spectral window (guarded against double windowing).", on_apply_window
         )
         l_win.addLayout(right_aligned_row(self.btn_win))
-        left_lay.addWidget(c_win)
 
         # 3. Reference Subtraction card
-        c_ref, l_ref = make_card("3. Reference Subtraction")
+        c_ref, l_ref = make_card("Reference Subtraction")
         f_ref = QFormLayout()
         f_ref.setSpacing(8)
         f_ref.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.cb_bg_mode = QComboBox()
-        self.cb_bg_mode.addItems(["spatial_average", "empty_reference", "rotational_differential"])
+        for name, text in BG_MODES:
+            self.cb_bg_mode.addItem(text, name)
         self.cb_bg_mode.setToolTip(
             "Remove static antenna/skin clutter via spatial mean, empty-chamber reference, or rotational difference."
         )
         constrain_input(self.cb_bg_mode)
         self.sp_rot_shift = QSpinBox()
-        self.sp_rot_shift.setRange(1, 64)
+        self.sp_rot_shift.setRange(-64, 64)
         self.sp_rot_shift.setValue(1)
         self.sp_rot_shift.setSuffix(" ant")
         self.sp_rot_shift.setToolTip("Antenna index shift Δ for rotational_differential subtraction (S_k - S_{k+Δ}).")
@@ -147,6 +159,14 @@ class PreprocessingPanel(QWidget):
         add_form_row(f_ref, "Method", self.cb_bg_mode)
         add_form_row(f_ref, "Rotation Shift", self.sp_rot_shift)
         l_ref.addLayout(f_ref)
+        self.sp_rot_shift.setEnabled(False)
+        self.cb_bg_mode.currentIndexChanged.connect(
+            lambda *_: self.sp_rot_shift.setEnabled(self.bg_mode() == "rotational_differential")
+        )
+        self.lbl_reference = QLabel("Empty scan: none attached")
+        self.lbl_reference.setProperty("role", "muted")
+        self.lbl_reference.setWordWrap(True)
+        l_ref.addWidget(self.lbl_reference)
         self.btn_load_empty = make_secondary_button(
             "Load Empty Scan (.s2p)...",
             "Load an empty-phantom / background .s2p scan as reference_S for Target − Empty subtraction.",
@@ -156,11 +176,25 @@ class PreprocessingPanel(QWidget):
         self.btn_bg_sub = make_secondary_button(
             "Apply", "Subtract background clutter in the active signal domain.", on_bg_sub
         )
-        l_ref.addLayout(right_aligned_row(self.btn_load_empty, self.btn_bg_sub))
-        left_lay.addWidget(c_ref)
+        self.btn_load_empty_folder = make_secondary_button(
+            "Empty Folder...", "Load the empty scan from a folder of Touchstone files.",
+            (lambda: self._load_empty_folder(on_load_empty_ref)) if on_load_empty_ref else None,
+        )
+        self.btn_load_empty_folder.setEnabled(on_load_empty_ref is not None)
+
+        def _subtract_empty() -> None:
+            self.set_bg_mode("empty_reference")
+            on_bg_sub()
+
+        self.btn_sub_empty = make_secondary_button(
+            "Subtract Empty", "Target − Empty, using the attached empty scan.", _subtract_empty
+        )
+        self.btn_sub_empty.setEnabled(False)
+        l_ref.addLayout(right_aligned_row(self.btn_load_empty, self.btn_load_empty_folder))
+        l_ref.addLayout(right_aligned_row(self.btn_sub_empty, self.btn_bg_sub))
 
         # 4. Frequency -> Time card
-        c_ft, l_ft = make_card("4. Frequency -> Time Conversion")
+        c_ft, l_ft = make_card("Frequency -> Time Conversion")
         f_ft = QFormLayout()
         f_ft.setSpacing(8)
         f_ft.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -189,10 +223,9 @@ class PreprocessingPanel(QWidget):
             "Convert -> Time", "Transform S(f) into time-domain traces s(t).", on_freq_to_time
         )
         l_ft.addLayout(right_aligned_row(self.btn_ifft))
-        left_lay.addWidget(c_ft)
 
         # 5. Time Gating card
-        c_gate, l_gate = make_card("5. Time Gating")
+        c_gate, l_gate = make_card("Time Gating")
         f_gate = QFormLayout()
         f_gate.setSpacing(8)
         f_gate.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -221,7 +254,6 @@ class PreprocessingPanel(QWidget):
             "Apply Gate", "Apply smooth Tukey window across [Start, Stop] ns.", on_time_gate
         )
         l_gate.addLayout(right_aligned_row(self.btn_gate))
-        left_lay.addWidget(c_gate)
 
         # 6. Additional Conditioning & VNA Calibration
         c_ext, l_ext = make_card("Conditioning & VNA Calibration")
@@ -254,11 +286,25 @@ class PreprocessingPanel(QWidget):
         )
         self.btn_calibration.setEnabled(on_open_calibration is not None)
         l_ext.addLayout(right_aligned_row(self.btn_calibration, self.btn_extra_op))
-        left_lay.addWidget(c_ext)
+        for card in (c_ref, c_bg, c_ft):
+            left_lay.addWidget(card)
+        self.btn_advanced = QToolButton()
+        self.btn_advanced.setText("▸ Advanced: windowing, gating, conditioning, calibration")
+        self.btn_advanced.setCheckable(True)
+        self.box_advanced = QWidget()
+        advanced_lay = QVBoxLayout(self.box_advanced)
+        advanced_lay.setContentsMargins(0, 0, 0, 0)
+        advanced_lay.setSpacing(8)
+        for card in (c_win, c_gate, c_ext):
+            advanced_lay.addWidget(card)
+        self.box_advanced.setVisible(False)
+        self.btn_advanced.toggled.connect(self._toggle_advanced)
+        left_lay.addWidget(self.btn_advanced)
+        left_lay.addWidget(self.box_advanced)
         left_lay.addStretch(1)
 
         self.dataset_buttons.extend(
-            [self.btn_set_med, self.btn_win, self.btn_load_empty, self.btn_bg_sub, self.btn_ifft, self.btn_gate, self.btn_extra_op, self.btn_calibration]
+            [self.btn_set_med, self.btn_win, self.btn_load_empty, self.btn_load_empty_folder, self.btn_bg_sub, self.btn_ifft, self.btn_gate, self.btn_extra_op, self.btn_calibration]
         )
 
         # Right side: Live Preview Plot + Applied Pipeline History with Undo/Redo/Reset
@@ -299,6 +345,25 @@ class PreprocessingPanel(QWidget):
         """Step parameter cards for the properties dock."""
         return self._props
 
+    def _load_empty_folder(self, load: Callable[..., None]) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select Empty-Scan Folder", start_dir("empty"))
+        remember_dir("empty", folder)
+        if folder:
+            load(folder)
+
+    def _toggle_advanced(self, shown: bool) -> None:
+        self.box_advanced.setVisible(shown)
+        self.btn_advanced.setText(("▾" if shown else "▸") + self.btn_advanced.text()[1:])
+
+    def bg_mode(self) -> str:
+        """Internal name of the chosen subtraction method."""
+        return str(self.cb_bg_mode.currentData())
+
+    def set_bg_mode(self, name: str) -> None:
+        index = self.cb_bg_mode.findData(name)
+        if index >= 0:
+            self.cb_bg_mode.setCurrentIndex(index)
+
     def refresh(
         self,
         ds: MWIDataset | None,
@@ -306,6 +371,18 @@ class PreprocessingPanel(QWidget):
         can_undo: bool = False,
         can_redo: bool = False,
     ) -> None:
+        info = (ds.metadata or {}).get("reference_info") if ds is not None and ds.reference_S is not None else None
+        if info:
+            note = " ".join(info.get("warnings", []))
+            self.lbl_reference.setText(f"Empty scan: {info['name']} ({info['files']} files). {note}".strip())
+        else:
+            attached = ds is not None and ds.reference_S is not None
+            self.lbl_reference.setText("Empty scan: attached" if attached else "Empty scan: none attached")
+        self.btn_sub_empty.setEnabled(ds is not None and ds.reference_S is not None)
+        if ds is not None:
+            self.sp_er_bg.blockSignals(True)
+            self.sp_er_bg.setValue(float(ds.permittivity_bg))
+            self.sp_er_bg.blockSignals(False)
         self.lst_history.clear()
         self.plot_preview.clear_curves()
         self.btn_undo.setEnabled(can_undo)
@@ -322,7 +399,8 @@ class PreprocessingPanel(QWidget):
         self._body_stack.setCurrentIndex(1)
         self.plot_preview.set_velocity(ds.propagation_velocity)
         for step in ds.processing_history:
-            self.lst_history.addItem(step)
+            self.lst_history.addItem(friendly_step(step))
+            self.lst_history.item(self.lst_history.count() - 1).setToolTip(step)
 
         if ds.time_signals is not None and ds.time is not None and ds.time_signals.shape[0] > 0:
             self.plot_preview.x_unit = "ns"

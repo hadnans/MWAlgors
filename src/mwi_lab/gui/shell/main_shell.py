@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QTabWidget, QWidget
 
 from mwi_lab.gui.shell.activity_bar import ActivityBar
 from mwi_lab.gui.shell.workspace import WorkspaceSpec
-from mwi_lab.gui.widgets import EmptyStateWidget
+from mwi_lab.gui.widgets import EmptyStateWidget, make_page_scrollable
 
 
 class LegacyStackView:
@@ -107,6 +107,7 @@ def build_shell(win: QWidget, workspaces: tuple[WorkspaceSpec, ...]) -> Shell:
         if ws.pages:
             for page in ws.pages:
                 panel = getattr(win, page.attr)
+                make_page_scrollable(panel)
                 tab_index = tabs.addTab(panel, page.title)
                 if page.legacy_index >= 0:
                     pages_by_legacy_index[page.legacy_index] = panel

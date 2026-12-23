@@ -40,15 +40,19 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QStyledItemDelegate,
     QSplitter,
     QStackedWidget,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
+    QMenu,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from mwi_lab.gui.errors import explain_error
 from mwi_lab.algorithms._core.spec import (
     KINDS,
     LANES,
@@ -60,6 +64,7 @@ from mwi_lab.algorithms._core.spec import (
     role_label,
 )
 from mwi_lab.algorithms.registry import RegisteredAlgorithm
+from mwi_lab.gui.volume_viewer import peak_indices
 from mwi_lab.core.compatibility import check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.gui.plotting import ImageMarkerWidget, MarkerPlotWidget, format_si
@@ -70,6 +75,7 @@ from mwi_lab.gui.widgets import (
     FormRow,
     make_page_header,
     make_primary_button,
+    make_scroll_column,
     right_aligned_row,
     safe_text,
 )
@@ -84,6 +90,20 @@ WORKFLOW_FILTERS: list[tuple[str, tuple[str, ...]]] = [
     ("Post-process", ("postprocessing",)),
     ("Features & ML", ("feature_extraction", "learned")),
 ]
+
+#: Short codes for the narrow "Input" column; the full text is the tooltip.
+LANE_CODES = {"time_traces": "s(t)", "freq_complex": "S(f)", "multistatic_K": "K(f)", "image": "Image", "features": "Feat", "any": "Any"}
+
+
+class _LaneDelegate(QStyledItemDelegate):
+    """Draw the Input column as a short code; the item keeps the full text (and tooltip)."""
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802 - Qt API
+        super().initStyleOption(option, index)
+        code = index.data(Qt.ItemDataRole.UserRole)
+        if code:
+            option.text = code
+
 
 STATUS_COLORS = {"ok": "#22C55E", "auto": "#0EA5E9", "warn": "#F59E0B", "blocked": "#475569", "unknown": "#94A3B8", "unavailable": "#EF4444"}
 
@@ -114,6 +134,15 @@ def _badge(text: str, color: str, tooltip: str = "") -> str:
     """Coloured-dot label that reads well on dark and light themes (Qt rich text has no rgba borders)."""
     del tooltip  # QLabel rich text ignores per-span tooltips; the widget tooltip carries the detail
     return f'<span style="color:{color}; font-weight:600;">●</span>&nbsp;{text}'
+
+
+#: Shown in the "Recommended" group at the top of the tree, with when to use each.
+RECOMMENDED = {
+    "das": "first look, most robust",
+    "dmas": "less clutter than DAS",
+    "cf_das": "sharper, suppresses side lobes",
+    "born_tikhonov": "estimates contrast, weak targets",
+}
 
 
 class MetricCard(QFrame):
@@ -158,6 +187,7 @@ class AlgorithmsPanel(QWidget):
     """Task-oriented algorithm browser, typed parameter form, inspector and result view."""
 
     psf_requested = Signal(str)
+    fix_requested = Signal(str)  # page id or window handler that removes what blocks the run
     properties_changed = Signal()  # ProvidesProperties: the inspector must re-fetch the form
 
     def __init__(
@@ -211,6 +241,39 @@ class AlgorithmsPanel(QWidget):
         wf.addStretch(1)
         root.addLayout(wf)
 
+        # ---- run bar: always on the page, whichever docks are open ----
+        run_bar = QFrame()
+        run_bar.setObjectName("run_bar")
+        run_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        rb = QHBoxLayout(run_bar)
+        rb.setContentsMargins(8, 6, 8, 6)
+        rb.setSpacing(8)
+        self.btn_run_main = make_primary_button("▶  Run", "Run the selected algorithm (F5).", on_run_algorithm)
+        self.btn_run_main.setMinimumSize(130, 36)
+        self.btn_cancel_main = make_danger_button("Cancel", "Stop the running algorithm.", on_cancel_algorithm)
+        self.btn_cancel_main.setMinimumHeight(36)
+        self.btn_cancel_main.setVisible(False)
+        self.lbl_run_name = QLabel("")
+        font = self.lbl_run_name.font()
+        font.setBold(True)
+        self.lbl_run_name.setFont(font)
+        self.lbl_run_name.setMinimumWidth(1)
+        self.lbl_run_state = QLabel("")
+        self.lbl_run_state.setWordWrap(True)
+        self.btn_run_fix = QPushButton("")
+        self.btn_run_fix.setVisible(False)
+        self._run_fix_action = ""
+        self.btn_run_fix.clicked.connect(lambda: self.fix_requested.emit(self._run_fix_action))
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addWidget(self.lbl_run_name)
+        texts.addWidget(self.lbl_run_state)
+        rb.addWidget(self.btn_run_main)
+        rb.addWidget(self.btn_cancel_main)
+        rb.addLayout(texts, 1)
+        rb.addWidget(self.btn_run_fix)
+        root.addWidget(run_bar)
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         # ===== left column =====
@@ -259,6 +322,7 @@ class AlgorithmsPanel(QWidget):
 
         self.tree_algos = QTreeWidget()
         self.tree_algos.setColumnCount(3)
+        self.tree_algos.setItemDelegateForColumn(1, _LaneDelegate(self.tree_algos))
         self.tree_algos.setHeaderLabels(["Algorithm", "Input", "Algorithm #"])
         self.tree_algos.setRootIsDecorated(True)
         self.tree_algos.setUniformRowHeights(True)
@@ -269,9 +333,8 @@ class AlgorithmsPanel(QWidget):
         self.tree_algos.header().setStretchLastSection(False)
         self.tree_algos.header().setMinimumSectionSize(44)
         self.tree_algos.header().setSectionResizeMode(0, self.tree_algos.header().ResizeMode.Stretch)
-        self.tree_algos.header().setSectionResizeMode(1, self.tree_algos.header().ResizeMode.Interactive)
+        self.tree_algos.header().setSectionResizeMode(1, self.tree_algos.header().ResizeMode.ResizeToContents)
         self.tree_algos.header().setSectionResizeMode(2, self.tree_algos.header().ResizeMode.ResizeToContents)
-        self.tree_algos.setColumnWidth(1, 108)
         self.tree_algos.currentItemChanged.connect(self._on_tree_selected)
         self.tree_algos.itemDoubleClicked.connect(lambda item, _col: self._on_run_algorithm() if item and item.data(0, Qt.ItemDataRole.UserRole) else None)
         l_br.setSpacing(6)
@@ -284,13 +347,11 @@ class AlgorithmsPanel(QWidget):
                        [("runs", STATUS_COLORS["ok"]), ("warnings", STATUS_COLORS["warn"]),
                         ("blocked", STATUS_COLORS["blocked"]), ("needs data/model", STATUS_COLORS["unavailable"])])
         )
-        self.lbl_legend = QLabel("ⓘ Hover for input-lane & status color legend")
-        self.lbl_legend.setProperty("role", "muted")
-        self.lbl_legend.setWordWrap(True)
-        self.lbl_legend.setMinimumHeight(20)
-        self.lbl_legend.setContentsMargins(2, 4, 2, 2)
+        self.lbl_legend = QToolButton()
+        self.lbl_legend.setText("?")
+        self.lbl_legend.setAccessibleName("Input-lane and status color legend")
         self.lbl_legend.setToolTip(legend_html)
-        l_br.addWidget(self.lbl_legend, 0)
+        prep_row.insertWidget(1, self.lbl_legend)
 
         f_sel = QFormLayout()
         f_sel.setSpacing(6)
@@ -372,6 +433,7 @@ class AlgorithmsPanel(QWidget):
 
         self.lbl_kind = QLabel("")
         self.lbl_kind.setProperty("role", "muted")
+        self.lbl_kind.setWordWrap(True)
         self.btn_run = make_primary_button(
             "Run Selected Algorithm",
             "Run the selected algorithm in the background (F5). Transforms update the dataset, "
@@ -423,6 +485,10 @@ class AlgorithmsPanel(QWidget):
         constrain_input(self.cb_cmap, 100, 130)
         self.cb_cmap.currentIndexChanged.connect(lambda *_: self.redraw_image(self._last_result, self._last_gt))
         top_img.addWidget(self.cb_cmap)
+        top_img.addStretch(1)
+        l_img.addLayout(top_img)
+        # Second row: one row needs about 1000 px and does not fit beside the browser on a laptop screen.
+        top_img = QHBoxLayout()
         self.btn_refresh_result = QPushButton("↻ Refresh")
         self.btn_refresh_result.setToolTip("Re-read current display settings and dataset overlays without re-running the algorithm.")
         self.btn_refresh_result.clicked.connect(lambda: self.redraw_image(self._last_result, self._last_gt))
@@ -436,7 +502,13 @@ class AlgorithmsPanel(QWidget):
         top_img.addStretch(1)
         self.lbl_result_title = QLabel("")
         self.lbl_result_title.setProperty("role", "muted")
+        self.lbl_result_title.setMinimumWidth(1)  # a long name is cut, it does not widen the page
         top_img.addWidget(self.lbl_result_title)
+        self.btn_next_step = QToolButton()
+        self.btn_next_step.setText("Next step ▸")
+        self.btn_next_step.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_next_step.setMenu(QMenu(self.btn_next_step))
+        top_img.addWidget(self.btn_next_step)
         l_img.addLayout(top_img)
 
         # 3D Volume Slice Controls (auto-shown when result is 3D [ny, nx, nz])
@@ -477,6 +549,11 @@ class AlgorithmsPanel(QWidget):
         self.result_stack.addWidget(self.plot_analysis)
         self.result_stack.setMinimumHeight(260)
         l_img.addWidget(self.result_stack, 1)
+        self.lbl_run_notes = QLabel("")
+        self.lbl_run_notes.setWordWrap(True)
+        self.lbl_run_notes.setProperty("role", "muted")
+        self.lbl_run_notes.setVisible(False)
+        l_img.addWidget(self.lbl_run_notes)
 
         right_vsplit = QSplitter(Qt.Orientation.Vertical)
         right_vsplit.addWidget(c_img)
@@ -504,9 +581,11 @@ class AlgorithmsPanel(QWidget):
         right_vsplit.setSizes([520, 150])
         right.addWidget(right_vsplit, 1)
 
-        left_inner.setMinimumWidth(370)
-        splitter.addWidget(left_inner)
-        splitter.addWidget(right_w)
+        # Each column scrolls on its own when the page is small, and neither can be dragged out of view.
+        splitter.addWidget(make_scroll_column(left_inner, 300))
+        splitter.addWidget(make_scroll_column(right_w, 320))
+        splitter.setChildrenCollapsible(False)
+        right_vsplit.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 40)
         splitter.setStretchFactor(1, 60)
         splitter.setSizes([430, 620])
@@ -516,6 +595,26 @@ class AlgorithmsPanel(QWidget):
     def properties_widget(self) -> QWidget | None:
         """Parameter form, Advanced JSON toggle and Run/Cancel, for the properties dock."""
         return self._props_card
+
+    # ------------------------------------------------------------------ run bar
+    def set_run_state(self, name: str, text: str, can_run: bool, severity: str, fix: str = "", fix_text: str = "") -> None:
+        """Show what the Run button will do, or in plain words why it cannot run and how to fix that."""
+        self.lbl_run_name.setText(safe_text(name))
+        self.lbl_run_name.setToolTip(name)
+        self.lbl_run_state.setText(safe_text(text))
+        self.lbl_run_state.setProperty("severity", severity)
+        self.lbl_run_state.style().unpolish(self.lbl_run_state)
+        self.lbl_run_state.style().polish(self.lbl_run_state)
+        self.btn_run_main.setEnabled(can_run)
+        self._run_fix_action = fix
+        self.btn_run_fix.setText(safe_text(fix_text))
+        self.btn_run_fix.setVisible(bool(fix))
+
+    def set_running(self, running: bool) -> None:
+        """Swap Run for Cancel while an algorithm works."""
+        self.btn_run_main.setVisible(not running)
+        self.btn_cancel_main.setVisible(running)
+        self.btn_cancel_main.setEnabled(running)
 
     # ------------------------------------------------------------------ registry / browser
     def current_id(self) -> str:
@@ -548,6 +647,7 @@ class AlgorithmsPanel(QWidget):
         self.tree_algos.blockSignals(True)
         self.tree_algos.clear()
         groups: dict[str, QTreeWidgetItem] = {}
+        recommended: dict[str, QTreeWidgetItem] = {}
         role_order = sorted(ROLES, key=lambda r: (ROLES[r][1], list(ROLES).index(r)))
         sel_item: QTreeWidgetItem | None = None
         for aid, entry in self._registry.items():
@@ -572,7 +672,13 @@ class AlgorithmsPanel(QWidget):
                 g.setFont(0, f)
                 g.setToolTip(0, ROLES.get(m.role, ("", 0, ""))[2])
                 groups[m.role] = g
+            if status == "blocked":
+                reason = tip.split(": ", 1)[-1].split("; ")[0]
+                title, plain, _ = explain_error(reason)
+                tip = f"Why? {reason if title == 'Something went wrong' else plain}"
             it = QTreeWidgetItem([m.name, lane_label(m.input_lane), str(m.original_number or "—")])
+            it.setData(1, Qt.ItemDataRole.UserRole, LANE_CODES.get(m.input_lane, ""))
+            it.setToolTip(1, lane_label(m.input_lane))
             it.setData(0, Qt.ItemDataRole.UserRole, aid)
             it.setIcon(0, _dot_icon(STATUS_COLORS[status]))
             it.setToolTip(0, f"{m.name} ({aid})\n{tip}")
@@ -583,6 +689,21 @@ class AlgorithmsPanel(QWidget):
             groups[m.role].addChild(it)
             if aid == cur:
                 sel_item = it
+            if aid in RECOMMENDED:
+                copy = it.clone()
+                copy.setText(0, f"{m.name}: {RECOMMENDED[aid]}")
+                copy.setToolTip(0, f"{m.name} ({aid})\n{RECOMMENDED[aid]}\n{tip}")
+                recommended[aid] = copy
+        if recommended:
+            top = QTreeWidgetItem(["Recommended", "", ""])
+            top.setFlags(top.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            font = top.font(0)
+            font.setBold(True)
+            top.setFont(0, font)
+            for aid in RECOMMENDED:
+                if aid in recommended:
+                    top.addChild(recommended[aid])
+            self.tree_algos.addTopLevelItem(top)
         for r in role_order:
             if r in groups:
                 self.tree_algos.addTopLevelItem(groups[r])
@@ -600,7 +721,10 @@ class AlgorithmsPanel(QWidget):
             can_auto_ifft = dataset.time_signals is None and dataset.S is not None and dataset.frequencies is not None
             for aid, entry in self._registry.items():
                 comp = check_algorithm_compatibility(entry.manifest, dataset, context=context)
-                if comp.can_run:
+                if entry.manifest.requires_calibration_standards:
+                    runnable_n += 1
+                    self._compat[aid] = ("ok", "Opens calibration dialog")
+                elif comp.can_run:
                     runnable_n += 1
                     self._compat[aid] = ("warn", "; ".join(comp.warnings)) if comp.warnings else ("ok", "Compatible")
                 elif can_auto_ifft and len(comp.reasons) == 1 and "time_signals" in comp.reasons[0]:
@@ -848,6 +972,24 @@ class AlgorithmsPanel(QWidget):
             self._syncing_params = False
 
     # ------------------------------------------------------------------ results
+    def clear_result(self) -> None:
+        """Remove the image, its title, notes and metric tiles."""
+        self._last_result = None
+        self._slice_result = None
+        self._last_gt = []
+        self.slice_bar.setVisible(False)
+        self.img_view.clear_image()
+        self.result_stack.setCurrentWidget(self.img_view)
+        self.lbl_result_title.setText("")
+        self.show_metrics({})
+        self.txt_metrics.clear()
+        self.set_run_notes([])
+
+    def set_run_notes(self, notes: list[str]) -> None:
+        """What was done and assumed to make the image, shown under it."""
+        self.lbl_run_notes.setText(" ".join(notes))
+        self.lbl_run_notes.setVisible(bool(notes))
+
     def show_metrics(self, metrics: dict[str, Any]) -> None:
         self.txt_metrics.setPlainText(json.dumps(metrics, indent=2, default=str))
         flat: dict[str, Any] = {}
@@ -887,6 +1029,20 @@ class AlgorithmsPanel(QWidget):
         self.lbl_result_title.setText(", ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in list(summary.items())[:4]))
         self.txt_metrics.setPlainText(json.dumps(summary, indent=2, default=str))
 
+    def set_next_step_provider(self, options: Callable[[], list[Any]], run: Callable[[str], None]) -> None:
+        """Fill the "Next step" menu beside the result title each time it opens."""
+        def _fill() -> None:
+            menu = self.btn_next_step.menu()
+            menu.clear()
+            enabled = [o for o in options() if o.enabled]
+            for o in enabled:
+                action = menu.addAction(safe_text(f"[{o.kind}] {o.name}"))
+                action.triggered.connect(lambda _checked=False, aid=o.id: run(aid))
+            if not enabled:
+                menu.addAction("Load a dataset first").setEnabled(False)
+
+        self.btn_next_step.menu().aboutToShow.connect(_fill)
+
     def redraw_image(
         self,
         result: ReconstructionResult | None,
@@ -903,8 +1059,9 @@ class AlgorithmsPanel(QWidget):
         floor = self.sp_db_floor.value()
         cmap = self.cb_cmap.currentText()
         pk_xy: tuple[float, float] | None = None
-        if isinstance(result.target_localization, dict) and "x" in result.target_localization and "y" in result.target_localization:
-            pk_xy = (float(result.target_localization["x"]), float(result.target_localization["y"]))
+        loc = (result.target_localization or {}).get("primary_location")
+        if loc:
+            pk_xy = (float(loc["x"]), float(loc["y"]))
 
         img_data = result.normalized_image
         if img_data is None:
@@ -912,14 +1069,17 @@ class AlgorithmsPanel(QWidget):
 
         is_3d = img_data.ndim == 3 and img_data.shape[2] > 1 and result.grid_z is not None
         self.slice_bar.setVisible(is_3d)
+        new_volume = is_3d and result is not getattr(self, "_slice_result", None)
+        self._slice_result = result
         if is_3d:
             ny, nx, nz = img_data.shape
             axis_idx = self.cb_slice_axis.currentIndex()  # 0=Z(XY), 1=Y(XZ), 2=X(YZ)
             max_i = (nz - 1) if axis_idx == 0 else ((ny - 1) if axis_idx == 1 else (nx - 1))
-            if self.sl_slice.maximum() != max_i:
+            if new_volume or self.sl_slice.maximum() != max_i:
+                iy, ix, iz = peak_indices(img_data)
                 self.sl_slice.blockSignals(True)
                 self.sl_slice.setMaximum(max_i)
-                self.sl_slice.setValue(max_i // 2)
+                self.sl_slice.setValue((iz, iy, ix)[axis_idx])
                 self.sl_slice.blockSignals(False)
             idx = int(np.clip(self.sl_slice.value(), 0, max_i))
             if axis_idx == 0:
@@ -967,7 +1127,8 @@ class AlgorithmsPanel(QWidget):
             max_i = (nz - 1) if axis_idx == 0 else ((ny - 1) if axis_idx == 1 else (nx - 1))
             self.sl_slice.blockSignals(True)
             self.sl_slice.setMaximum(max_i)
-            self.sl_slice.setValue(max_i // 2)
+            iy, ix, iz = peak_indices(self._last_result.normalized_image)
+            self.sl_slice.setValue((iz, iy, ix)[axis_idx])
             self.sl_slice.blockSignals(False)
         self.redraw_image(self._last_result, self._last_gt)
 
@@ -988,17 +1149,7 @@ class AlgorithmsPanel(QWidget):
 
     def _on_open_3d_view(self) -> None:
         res = self._last_result
-        if res is None or res.normalized_image is None or res.normalized_image.ndim != 3 or res.grid_z is None:
+        if res is None:
             return
-        from mwi_lab.gui.volume_viewer import open_volume_3d_html
-        r_m = res.metadata.get("phantom_radius_m") if isinstance(res.metadata, dict) else None
-        open_volume_3d_html(
-            res.normalized_image,
-            res.grid_x,
-            res.grid_y,
-            res.grid_z,
-            title=f"3D Volume — {res.algorithm_name}",
-            db_floor=max(self.sp_db_floor.value(), -30.0),
-            sphere_radius_m=float(r_m) if r_m is not None else None,
-            colormap=self.cb_cmap.currentText().capitalize(),
-        )
+        from mwi_lab.gui.volume_viewer import open_result_3d
+        open_result_3d(res, self.sp_db_floor.value(), self.cb_cmap.currentText())

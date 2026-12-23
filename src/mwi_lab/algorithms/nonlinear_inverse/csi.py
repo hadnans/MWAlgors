@@ -23,8 +23,8 @@ import numpy as np
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
-from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import extract_data_and_operator
+from mwi_lab.algorithms._core.results import finalize_chi_result, run_on_solver_grid
+from mwi_lab.algorithms._core.operators import extract_data_and_operator, measured_mask
 
 KIND = "image"
 
@@ -81,11 +81,13 @@ def run_csi(
     for stage_idx, fi in enumerate(hop_indices):
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
         G_S, G_D, E_inc = op.G_S, op.G_D, op.E_inc
+        mask = measured_mask(ds)
+        F_mat = F_mat * mask
         norm_f = float(np.sum(np.abs(F_mat) ** 2)) + 1e-18
 
         if stage_idx == 0 or chi is None:
             g_0 = G_S.conj().T @ F_mat
-            denom_0 = float(np.sum(np.abs(G_S @ g_0) ** 2)) + 1e-18
+            denom_0 = float(np.sum(np.abs(mask * (G_S @ g_0)) ** 2)) + 1e-18
             alpha_0 = float(np.sum(np.abs(g_0) ** 2)) / denom_0
             w = alpha_0 * g_0
             E = E_inc + G_D @ w
@@ -99,7 +101,7 @@ def run_csi(
         g_prev = np.zeros_like(w)
 
         for it in range(max(1, n_iter)):
-            rho = F_mat - G_S @ w
+            rho = F_mat - mask * (G_S @ w)
             r = chi[:, None] * E - w
             norm_d = float(np.sum(np.abs(chi[:, None] * E_inc) ** 2)) + 1e-18
             cost = float(np.sum(np.abs(rho) ** 2)) / norm_f + float(np.sum(np.abs(r) ** 2)) / norm_d
@@ -115,7 +117,7 @@ def run_csi(
                 v_dir = -g + beta * v_dir
             g_prev = g
 
-            Gsv = G_S @ v_dir
+            Gsv = mask * (G_S @ v_dir)
             Gdv = v_dir - chi[:, None] * (G_D @ v_dir)
             num_a = float(np.real(np.sum(rho * np.conj(Gsv)))) / norm_f + float(np.real(np.sum(r * np.conj(Gdv)))) / norm_d
             den_a = float(np.sum(np.abs(Gsv) ** 2)) / norm_f + float(np.sum(np.abs(Gdv) ** 2)) / norm_d + 1e-18
@@ -140,4 +142,4 @@ def run_csi(
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
     """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
-    return run_csi(ds, domain, **params)
+    return run_on_solver_grid(run_csi, ds, domain, params)

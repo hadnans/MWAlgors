@@ -170,7 +170,35 @@ def open_volume_3d_html(
         fd.close()
     else:
         path = Path(output_path)
-    fig.write_html(str(path), include_plotlyjs="cdn")
+    fig.write_html(str(path), include_plotlyjs=True)  # lab PCs may be offline
     if open_browser:
         webbrowser.open(path.as_uri())
     return path
+
+
+def peak_indices(volume: np.ndarray) -> tuple[int, int, int]:
+    """(iy, ix, iz) of the strongest voxel of a (ny, nx, nz) volume."""
+    iy, ix, iz = np.unravel_index(int(np.nanargmax(volume)), np.asarray(volume).shape)
+    return int(iy), int(ix), int(iz)
+
+
+def open_result_3d(result, db_floor: float = -30.0, colormap: str = "inferno", open_browser: bool = True) -> Path | None:
+    """3D view of a ReconstructionResult on its peak slices, with phantom sphere and antennas."""
+    vol = result.normalized_image
+    if vol is None or vol.ndim != 3 or result.grid_z is None:
+        return None
+    meta = result.metadata or {}
+    radius = meta.get("phantom_radius_m")
+    return open_volume_3d_html(
+        vol,
+        result.grid_x,
+        result.grid_y,
+        result.grid_z,
+        open_browser=open_browser,
+        title=f"3D Volume — {result.algorithm_name}",
+        slice_indices=peak_indices(vol),
+        db_floor=max(db_floor, -30.0),
+        sphere_radius_m=None if radius is None else float(radius),
+        antenna_positions=meta.get("antenna_positions"),
+        colormap=colormap.capitalize(),
+    )

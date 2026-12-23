@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.algorithms._core.psf import WINDOW_BROADENING, PSFResult, compute_psf, psf_vs_depth
 from mwi_lab.algorithms._core.spec import lane_color, lane_label
 from mwi_lab.gui.plotting import ImageMarkerWidget, MarkerPlotWidget, format_si
@@ -386,7 +387,8 @@ class PSFPanel(QWidget):
     def export_psf_image(self, path: str | None = None) -> str | None:
         """Export the 2D PSF image (+ colorbar & profile cuts) reliably to PNG."""
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(self, "Export PSF Image", "psf_image.png", "PNG (*.png)")
+            path, _ = QFileDialog.getSaveFileName(self, "Export PSF Image", start_path("save", "psf_image.png"), "PNG (*.png)")
+            remember_dir("save", path)
         if not path:
             return None
         self.img.glw.grab().save(path, "PNG")
@@ -395,7 +397,8 @@ class PSFPanel(QWidget):
     def export_full_psf_view(self, path: str | None = None) -> str | None:
         """Export all 4 PSF plots (f, t, 2D PSF, cuts) to a single PNG."""
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(self, "Export Full PSF View", "psf_full_view.png", "PNG (*.png)")
+            path, _ = QFileDialog.getSaveFileName(self, "Export Full PSF View", start_path("save", "psf_full_view.png"), "PNG (*.png)")
+            remember_dir("save", path)
         if not path:
             return None
         self._plots_widget.grab().save(path, "PNG")

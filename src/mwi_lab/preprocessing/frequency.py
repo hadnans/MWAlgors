@@ -7,6 +7,7 @@ import numpy as np
 from scipy.signal import windows as sig_windows
 
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.preprocessing.reference import subtract_background
 
 WindowType = Literal["none", "hann", "hamming", "kaiser", "tukey", "blackman"]
 
@@ -128,52 +129,11 @@ def apply_frequency_window(
 
 def subtract_frequency_reference(
     ds: MWIDataset,
-    mode: Literal["empty_reference", "spatial_average", "rotational_differential"] = "empty_reference",
+    mode: Literal["empty_reference", "spatial_average", "rotational_differential", "mean_rotation"] = "empty_reference",
     step_shift: int = 1,
 ) -> MWIDataset:
-    """Remove static background/clutter in the frequency domain."""
-    if ds.S is None:
-        raise ValueError("Dataset requires S-parameters.")
-    out = ds.copy()
-    if mode == "empty_reference":
-        if ds.reference_S is None:
-            raise ValueError("reference_S is not attached to dataset for empty_reference subtraction.")
-        if ds.reference_S.shape != ds.S.shape:
-            raise ValueError(f"reference_S shape {ds.reference_S.shape} != S shape {ds.S.shape}.")
-        out.S = ds.S - ds.reference_S
-    elif mode == "spatial_average":
-        # Subtract mean across measurement channels while preserving S shape
-        if ds.measurement_mode == "monostatic" or ds.S.shape[0] == 1:
-            mean_s = np.mean(ds.S, axis=(0, 1), keepdims=True)
-            out.S = ds.S - mean_s
-        else:
-            # Subtract mean across Tx-Rx channels or per Tx-Rx offset
-            mean_s = np.mean(ds.S, axis=(0, 1), keepdims=True)
-            out.S = ds.S - mean_s
-    elif mode == "rotational_differential":
-        if ds.S.shape[0] == ds.S.shape[1] and np.allclose(
-            ds.S - np.diag(np.diagonal(ds.S, axis1=0, axis2=1)).transpose(0, 1, 2) if False else 0, 0
-        ):
-            pass
-        # For monostatic channels stored on diagonal or (N, 1, Nf), roll along channel axis
-        ch_S = ds.get_channel_S()
-        assert ch_S is not None
-        diff = ch_S - np.roll(ch_S, shift=step_shift, axis=0)
-        S_new = np.zeros_like(ds.S)
-        pairs = (
-            ds.tx_rx_pairs
-            if ds.tx_rx_pairs is not None
-            else np.array([(i, j) for i in range(ds.n_tx) for j in range(ds.n_rx)], dtype=np.int64)
-        )
-        for k, (tx, rx) in enumerate(pairs):
-            S_new[tx, rx, :] = diff[k]
-        out.S = S_new
-    else:
-        raise ValueError(f"Unknown reference subtraction mode: {mode}")
-
-    out.provenance = "derived"
-    out.processing_history.append(f"subtract_frequency_reference({mode})")
-    return out
+    """Remove static background/clutter in the frequency domain (see preprocessing/reference.py)."""
+    return subtract_background(ds, mode, step_shift, domain="frequency")
 
 
 def remove_frequency_outliers(ds: MWIDataset, z_thresh: float = 5.0) -> MWIDataset:

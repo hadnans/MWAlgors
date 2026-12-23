@@ -99,6 +99,8 @@ class TaskWorker(QRunnable):
                     ),
                 )
             res = self.fn(*self.args, **kwargs)
+            if self.cancel_event.is_set():  # most tasks cannot stop midway: drop the late result
+                raise TaskCancelled()
             self.signals.finished.emit(res)
             self.signals.routed_finished.emit(self.task_id, res)
         except TaskCancelled:

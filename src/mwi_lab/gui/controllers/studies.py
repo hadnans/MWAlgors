@@ -34,43 +34,43 @@ class StudiesController:
             return
         ds = self.dataset
         if ds.time_signals is None and ds.S is not None and ds.frequencies is not None:
+            # Same step a single run takes, so the recorded images match the active data.
             ds = sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+            self._push_dataset_step(ds)
         domain = self._current_domain()
         ctx = dict(self.context_flags)
-        if ds.antenna_positions is not None and ds.S is not None and ds.frequencies is not None:
-            ctx["has_forward_model"] = True
+        algos = [a for a in algos if a in self.registry]
 
-        def _task() -> Any:
-            from mwi_lab.core.compatibility import check_algorithm_compatibility
-            recs = []
-            skipped = []
-            for aid in algos:
-                if aid not in self.registry:
-                    continue
-                comp = check_algorithm_compatibility(self.registry[aid].manifest, ds, context=ctx)
-                if not comp.can_run:
-                    skipped.append(aid)
-                    continue
-                recs.append(self.experiment_mgr.run_and_record(ds, domain, aid, context=ctx))
-            return recs, skipped
+        def _task(task_context: Any = None) -> Any:
+            return self.experiment_mgr.run_many(ds, domain, algos, context=ctx, task_context=task_context)
 
         def _done(out: Any) -> None:
-            recs, skipped = out
+            self.comparison_panel.btn_multi_cancel.setEnabled(False)
+            recs = [rec for _, rec, _err in out if rec is not None]
+            failed = [(aid, err) for aid, rec, err in out if rec is None]
             self.comparison_panel.refresh_history(self.experiment_mgr.records)
-            if recs:
-                self.comparison_panel.show_multi_comparison(recs, db_floor=self.algorithms_panel.sp_db_floor.value())
+            self._comparison_done = True
+            self.comparison_panel.show_multi_comparison(
+                recs, db_floor=self.algorithms_panel.sp_db_floor.value(), failures=failed
+            )
             msg = f"1-Click Comparison complete ({len(recs)} algorithms)."
-            if skipped:
-                msg += f" Skipped incompatible: {', '.join(skipped)}"
+            if failed:
+                msg += f" Not run: {', '.join(a for a, _ in failed)}"
             self.state.status_message.emit(msg)
 
-        self._run_async(
+        self.comparison_panel.btn_multi_cancel.setEnabled(True)
+        self._compare_task_id = self._run_async(
             _task,
             _done,
             f"Comparing {len(algos)} algorithms ({', '.join(algos)})...",
             trigger_widgets=[self.comparison_panel.btn_multi_cmp],
             guard_dataset=True,
         )
+
+    def _on_cancel_multi_compare(self) -> None:
+        if getattr(self, "_compare_task_id", None) is not None:
+            self.tasks.cancel(self._compare_task_id)
+            self.comparison_panel.btn_multi_cancel.setEnabled(False)
 
     def _on_compare_runs(self) -> None:
         df, warns = self.experiment_mgr.compare_records(self.experiment_mgr.records)

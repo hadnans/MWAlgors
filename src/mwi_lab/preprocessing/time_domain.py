@@ -7,6 +7,7 @@ import numpy as np
 from scipy.signal import windows as sig_windows
 
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.preprocessing.reference import subtract_background
 
 
 def build_time_gate(
@@ -86,28 +87,14 @@ def apply_time_gate(
 
 def subtract_time_background(
     ds: MWIDataset,
-    mode: Literal["spatial_average", "empty_reference", "rotational_differential"] = "spatial_average",
+    mode: Literal["spatial_average", "empty_reference", "rotational_differential", "mean_rotation"] = "spatial_average",
     step_shift: int = 1,
 ) -> MWIDataset:
-    """Algorithm #37: Background / clutter subtraction in the time domain."""
-    if ds.time_signals is None:
-        raise ValueError("subtract_time_background requires time_signals.")
-    out = ds.copy()
-    sig = out.time_signals
-    if mode == "empty_reference":
-        if ds.reference_time_signals is None:
-            raise ValueError("Dataset has no reference_time_signals attached.")
-        out.time_signals = sig - ds.reference_time_signals
-    elif mode == "spatial_average":
-        out.time_signals = sig - np.mean(sig, axis=0, keepdims=True)
-    elif mode == "rotational_differential":
-        out.time_signals = sig - np.roll(sig, shift=step_shift, axis=0)
-    else:
-        raise ValueError(f"Unknown mode: {mode}")
+    """Algorithm #37: Background / clutter subtraction of the time traces (see preprocessing/reference.py).
 
-    out.provenance = "derived"
-    out.processing_history.append(f"subtract_time_background({mode})")
-    return out
+    An empty scan attached as reference_S is subtracted in frequency instead.
+    """
+    return subtract_background(ds, mode, step_shift, domain="time")
 
 
 def pulse_compression_matched_filter(

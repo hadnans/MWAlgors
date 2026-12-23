@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.shell.actions import ActionRegistry
 from mwi_lab.gui.widgets import (
@@ -58,7 +59,8 @@ def _file_picker_row(parent: QWidget, caption: str) -> tuple[QLineEdit, QWidget]
 
 
 def _pick(parent: QWidget, caption: str, ed: QLineEdit) -> None:
-    p, _ = QFileDialog.getOpenFileName(parent, caption, "", "Touchstone (*.s1p *.s2p *.s*p);;All (*)")
+    p, _ = QFileDialog.getOpenFileName(parent, caption, start_dir("open"), "Touchstone (*.s1p *.s2p *.s*p);;All (*)")
+    remember_dir("open", p)
     if p:
         ed.setText(p)
 
@@ -160,11 +162,18 @@ class CalibrationDialog(QDialog):
         tabs.addTab(t_sol1, "1-Port SOL")
 
         if initial_tab:
-            tab_map = {"ref_plane_ext": 0, "solt": 1, "trl": 2, "two_x_thru": 3, "afr": 3, "sol_1port": 4}
+            tab_map = {"solt": 1, "trl": 2, "2x_thru": 3, "afr": 3, "sol_1port": 4}
             if initial_tab in tab_map:
                 tabs.setCurrentIndex(tab_map[initial_tab])
 
         lay.addWidget(tabs, 1)
+        note = QLabel(
+            "One set of standards is valid only for the VNA ports and cables it was measured with. "
+            "On a multi-antenna scan, SOLT, TRL, 2x-Thru and AFR are applied to each Tx≠Rx file in turn."
+        )
+        note.setWordWrap(True)
+        note.setProperty("role", "muted")
+        lay.addWidget(note)
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
@@ -186,9 +195,9 @@ class CalibrationDialog(QDialog):
             n_l = rf.Network(self.ed_sol1_l.text())
             out = apply_sol_1port_calibration(
                 self.dataset,
-                measured_short=n_s.s[:, 0, 0],
-                measured_open=n_o.s[:, 0, 0],
-                measured_load=n_l.s[:, 0, 0],
+                measured_short=n_s,
+                measured_open=n_o,
+                measured_load=n_l,
             )
             self.on_calibrated(out)
             self.accept()

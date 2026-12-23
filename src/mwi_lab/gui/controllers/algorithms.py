@@ -6,17 +6,26 @@ Mixin for ``MWILabMainWindow``: ``self`` is the main window, so handlers use its
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 import json
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+import numpy as np
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.core.compatibility import check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.core.fingerprint import stamp_result
+from mwi_lab.core.setup_ops import n_antennas_of
+from mwi_lab.gui.import_dialog import ImportScanDialog
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.pipelines.builder import execute_pipeline, save_pipeline, validate_pipeline
+from mwi_lab.pipelines.chain import ChainSession
+from mwi_lab.pipelines.quick import quick_image
 
 from mwi_lab.gui.controllers._common import os_headless
+from mwi_lab.gui.errors import action_text, explain_error
 
 
 class AlgorithmsController:
@@ -48,7 +57,61 @@ class AlgorithmsController:
         if idx >= 0:
             self.tabs.setCurrentIndex(idx)
 
+    def _refresh_run_bar(self) -> None:
+        """Say on the page whether the selected algorithm can run now, and if not, why."""
+        panel = self.algorithms_panel
+        entry = self.registry.get(self._selected_algo_id())
+        running = any(r.status == "running" and r.task_id == self._active_algo_task_id for r in self.tasks.records.values())
+        panel.set_running(running)
+        if entry is None:
+            panel.set_run_state("", "Pick an algorithm in the list.", False, "")
+            return
+        name = entry.manifest.name
+        if running:
+            panel.set_run_state(name, "Running… the result appears below when it is done.", False, "")
+        elif self.dataset is None:
+            panel.set_run_state(name, "Load a dataset first.", False, "Warning", "data.import", "Load data")
+        elif entry.kind == "unavailable":
+            why = "Needs a trained model, which is not included." if entry.manifest.requires_training_data else "Not available here."
+            panel.set_run_state(name, f"Cannot run: {why} Pick another algorithm.", False, "Critical")
+        elif entry.manifest.requires_calibration_standards:
+            panel.set_run_state(name, "Ready. Run asks for your measured calibration standards.", True, "Valid")
+        elif entry.kind == "postprocess" and self.last_result is None:
+            panel.set_run_state(
+                name, "Cannot run yet: it improves an existing image. Run an imaging algorithm such as DAS first.",
+                False, "Warning",
+            )
+        else:
+            comp = self._run_compatibility(entry)
+            if not comp.can_run:
+                texts: list[str] = []
+                action = ""
+                for reason in comp.reasons:
+                    title, plain, fix = explain_error(reason)
+                    text = reason if title == "Something went wrong" else plain
+                    if text not in texts:
+                        texts.append(text)
+                    action = action or fix or ""
+                panel.set_run_state(
+                    name, "Cannot run: " + " ".join(texts), False, "Critical", action, action_text(action) if action else ""
+                )
+            elif comp.warnings:
+                panel.set_run_state(name, "Ready. Note: " + " ".join(comp.warnings), True, "Warning")
+            else:
+                panel.set_run_state(name, "Ready to run (F5).", True, "Valid")
+
+    def _run_compatibility(self, entry: Any) -> Any:
+        """Compatibility as Run sees it: S(f) is converted to s(t) automatically when needed."""
+        ds = self.dataset
+        assert ds is not None
+        if entry.manifest.requires_domain == "time" and ds.time_signals is None and ds.S is not None and ds.frequencies is not None:
+            # Check against a cheap stand-in; the real conversion happens on Run.
+            ds = replace(ds, time_signals=np.zeros((ds.n_channels, 2), dtype=complex), time=np.arange(2.0),
+                         time_signal_kind="complex_analytic")
+        return check_algorithm_compatibility(entry.manifest, ds, context=self.context_flags)
+
     def _refresh_compatibility_badge(self) -> None:
+        self._refresh_run_bar()
         aid = self._selected_algo_id()
         lbl = self.algorithms_panel.lbl_compat
         if self.dataset is None or aid not in self.registry:
@@ -56,6 +119,13 @@ class AlgorithmsController:
             lbl.setToolTip("Load or generate a dataset to inspect compatibility rules.")
             return
         comp = check_algorithm_compatibility(self.registry[aid].manifest, self.dataset, context=self.context_flags)
+        if self.registry[aid].manifest.requires_calibration_standards:
+            lbl.setText("Compatibility: opens calibration dialog")
+            lbl.setToolTip("Run opens the calibration dialog, where the measured standards are chosen.")
+            lbl.setProperty("severity", "Valid")
+            lbl.style().unpolish(lbl)
+            lbl.style().polish(lbl)
+            return
         txt = f"Compatibility: {comp.status}"
         if comp.reasons:
             txt += f" ({'; '.join(comp.reasons)})"
@@ -82,7 +152,8 @@ class AlgorithmsController:
         self._push_dataset_step(ds_t)
         self.state.status_message.emit("Auto-computed time-domain s(t) from S(f)/Δf (press Ctrl+Z to undo).")
 
-    def _ensure_time_domain_if_needed(self, entry: Any) -> MWIDataset:
+    def _time_domain_version(self, entry: Any) -> MWIDataset:
+        """The active dataset, converted to time signals when `entry` needs them. Nothing is committed."""
         assert self.dataset is not None
         ds = self.dataset
         if (
@@ -93,7 +164,12 @@ class AlgorithmsController:
             and ds.frequencies is not None
         ):
             from mwi_lab.preprocessing.time_conversion import sparam_to_time
-            ds = sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+            return sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+        return ds
+
+    def _ensure_time_domain_if_needed(self, entry: Any) -> MWIDataset:
+        ds = self._time_domain_version(entry)
+        if ds is not self.dataset:
             self._push_dataset_step(ds)
             self.state.status_message.emit(f"Auto-computed s(t) from S(f)/Δf for {entry.manifest.name}.")
         return ds
@@ -112,6 +188,13 @@ class AlgorithmsController:
             return
 
         entry = self.registry.get(aid)
+        if entry is not None and entry.kind != "unavailable" and not entry.manifest.requires_calibration_standards:
+            # Check the data as it would be after the automatic conversion, before changing anything.
+            candidate = self._time_domain_version(entry)
+            comp = check_algorithm_compatibility(entry.manifest, candidate, context=self.context_flags)
+            if not comp.can_run:
+                self._show_error("Cannot run this algorithm", f"{entry.manifest.name}: " + "; ".join(comp.reasons))
+                return
         ds = self._ensure_time_domain_if_needed(entry)
         if entry is not None and entry.kind != "image":
             self._run_non_image_algorithm(aid, params)
@@ -122,12 +205,13 @@ class AlgorithmsController:
             self.state.dataset_hash(),
             aid,
             json.dumps(params, sort_keys=True, default=str),
-            f"{domain.x_range}:{domain.y_range}:{domain.nx}:{domain.ny}:{domain.phantom_radius_m}",
+            f"{domain.x_range}:{domain.y_range}:{domain.z_range}:{domain.nx}:{domain.ny}:{domain.nz}:{domain.phantom_radius_m}",
         )
         if cache_key in self._algo_cache:
             rec = self._algo_cache[cache_key]
             self._apply_algo_record(rec, ds)
             self.state.status_message.emit(f"Loaded cached result for {aid}")
+            self._show_algorithms_page()
             return
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
@@ -139,6 +223,7 @@ class AlgorithmsController:
             self.algorithms_panel.btn_cancel.setEnabled(False)
             self._algo_cache[cache_key] = rec
             self._apply_algo_record(rec, ds)
+            self._show_algorithms_page()
 
         self._active_algo_task_id = self._run_async(
             _task,
@@ -147,13 +232,59 @@ class AlgorithmsController:
             trigger_widgets=[self.algorithms_panel.btn_run],
             guard_dataset=True,
         )
+        self._refresh_run_bar()
+
+    def _on_quick_image(self) -> None:
+        """One click from data to picture, as a single undo step."""
+        if self.dataset is None:
+            self._on_load_single_file()
+            return
+        original = ds = self.dataset
+        if ds.antenna_positions is None:
+            if os_headless():
+                self._show_error("Quick Image", "Quick Image needs antenna positions, and none are loaded.")
+                return
+            last = (self.state.last_layout or {}).get("positions")
+            dlg = ImportScanDialog(parent=self, layout_only=True, n_antennas=n_antennas_of(ds), last_positions=last)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            ds = ds.copy()
+            ds.antenna_positions = np.asarray(dlg.values()["positions"], dtype=np.float64)
+            ds.processing_history.append("set_antenna_positions(quick image)")
+            self.geometry_panel.auto_fit(ds)
+        domain = self._current_domain()
+        ctx = dict(self.context_flags)
+
+        def _task() -> Any:
+            return quick_image(ds, self.registry, self.experiment_mgr, domain, ctx)
+
+        def _done(out: Any) -> None:
+            self.algorithms_panel.btn_cancel.setEnabled(False)
+            prepared, rec, notes = out
+            if prepared is not original:
+                self._push_dataset_step(prepared)
+            self._apply_algo_record(rec, prepared)
+            self.algorithms_panel.set_run_notes(notes)
+            self._show_algorithms_page()
+            self.state.status_message.emit("Quick Image is ready.")
+
+        self.algorithms_panel.btn_cancel.setEnabled(True)
+        self._active_algo_task_id = self._run_async(
+            _task, _done, "Making the image...", trigger_widgets=[self.algorithms_panel.btn_run], guard_dataset=True
+        )
+        self._refresh_run_bar()
+
+    def _show_algorithms_page(self) -> None:
+        idx = self.stack.indexOf(self.algorithms_panel)
+        if idx >= 0:
+            self.tabs.setCurrentIndex(idx)
 
     def _run_non_image_algorithm(self, aid: str, params: dict[str, Any]) -> None:
         """transform -> new dataset step, analysis -> curves, postprocess -> applied to the last image."""
         from mwi_lab.algorithms.registry import run_entry
 
         entry = self.registry[aid]
-        if aid in ("solt", "trl", "two_x_thru", "afr", "ref_plane_ext") and self.dataset is not None:
+        if entry.manifest.requires_calibration_standards and self.dataset is not None:
             from mwi_lab.gui.dialogs import CalibrationDialog
             CalibrationDialog(self.dataset, self._push_dataset_step, self, initial_tab=aid).exec()
             return
@@ -186,6 +317,7 @@ class AlgorithmsController:
                 self.algorithms_panel.show_analysis(out)
                 self.state.status_message.emit(f"{aid}: analysis ready")
             elif isinstance(out, ReconstructionResult):
+                stamp_result(out, ds, domain)
                 self.last_result = out
                 self._update_result_buttons(True)
                 self._redraw_image()
@@ -196,8 +328,14 @@ class AlgorithmsController:
         self._active_algo_task_id = self._run_async(
             _task, _done, f"Running {aid}...", trigger_widgets=[self.algorithms_panel.btn_run], guard_dataset=True
         )
+        self._refresh_run_bar()
 
     def _apply_algo_record(self, rec: Any, ds: MWIDataset) -> None:
+        notes = list(rec.result.warnings)
+        img = rec.result.normalized_image
+        if img is not None and not np.any(img):
+            notes.append("The image is empty: nothing was found with these settings.")
+        self.algorithms_panel.set_run_notes(notes)
         self.state.set_result(rec.result, rec.metrics)
         self._update_result_buttons(True)
         gt_xy: list[tuple[float, float]] = []
@@ -209,10 +347,26 @@ class AlgorithmsController:
         if getattr(self.algorithms_panel, "chk_multi_window", None) is not None and self.algorithms_panel.chk_multi_window.isChecked():
             self._on_popout_result_window(result=rec.result, metrics=rec.metrics)
 
+    def _on_open_run_window(self, run_id: str) -> None:
+        """Double-click in the comparison history: open that exact run (the table is sortable)."""
+        rec = next((r for r in self.experiment_mgr.records if r.run_id == run_id), None)
+        if rec is not None:
+            self._on_popout_result_window(result=rec.result, metrics=rec.metrics)
+
+    def _close_result_windows(self) -> None:
+        for win in list(getattr(self, "_result_windows", [])):
+            try:
+                win.close()
+            except RuntimeError:  # already deleted by Qt
+                pass
+        self._result_windows = []
+
     def _on_cancel_algorithm(self) -> None:
         if self._active_algo_task_id is not None:
             self.tasks.cancel(self._active_algo_task_id)
             self.algorithms_panel.btn_cancel.setEnabled(False)
+            self.algorithms_panel.btn_cancel_main.setEnabled(False)
+            self.algorithms_panel.lbl_run_state.setText("Stopping… the current calculation ends first, then its result is discarded.")
 
     def _redraw_image(self) -> None:
         gt_xy: list[tuple[float, float]] = []
@@ -234,11 +388,17 @@ class AlgorithmsController:
             gt_xy = [(float(t["x"]), float(t["y"])) for t in self.dataset.ground_truth["targets"] if "x" in t and "y" in t]
         met = metrics if metrics is not None else getattr(self.state, "last_metrics", {})
 
-        def _provider() -> tuple[ReconstructionResult | None, list[tuple[float, float]]]:
+        def _provider() -> dict[str, Any]:
             cur_gt: list[tuple[float, float]] = []
             if self.dataset and self.dataset.ground_truth and isinstance(self.dataset.ground_truth.get("targets"), list):
                 cur_gt = [(float(t["x"]), float(t["y"])) for t in self.dataset.ground_truth["targets"] if "x" in t and "y" in t]
-            return self.last_result, cur_gt
+            return {
+                "ground_truth_xy": cur_gt,
+                "scale_text": self.algorithms_panel.cb_scale.currentText(),
+                "db_floor": self.algorithms_panel.sp_db_floor.value(),
+                "cmap_name": self.algorithms_panel.cb_cmap.currentText(),
+                "dataset_hash": self.state.dataset_hash(),
+            }
 
         win = AlgorithmResultWindow(
             res,
@@ -253,12 +413,120 @@ class AlgorithmsController:
         if not hasattr(self, "_result_windows"):
             self._result_windows: list[Any] = []
         self._result_windows.append(win)
+
+        def _forget(*_: Any, w: Any = win) -> None:
+            if w in self._result_windows:
+                self._result_windows.remove(w)
+
+        win.destroyed.connect(_forget)
+        win.set_current_hash(self.state.dataset_hash())
         offset = 28 * ((len(self._result_windows) - 1) % 6)
         win.move(self.x() + 80 + offset, self.y() + 60 + offset)
         win.show()
         win.raise_()
         return win
 
+
+    # ---- Guided chain ----
+    def _chain_session(self, reset: bool = False) -> Any:
+        """The chain on the active dataset; a new one when the data or grid changed."""
+        if self.dataset is None:
+            return None
+        key = (self.state.dataset_hash(), repr(self._current_domain()))
+        if reset or getattr(self, "_chain", None) is None or self._chain[0] != key:
+            session = ChainSession(
+                self.registry, self.dataset, self._current_domain(), self.context_flags, manager=self.experiment_mgr
+            )
+            self._chain = (key, session)
+        return self._chain[1]
+
+    def _refresh_chain(self) -> None:
+        session = self._chain_session()
+        if session is None:
+            self.pipelines_panel.show_chain([], [])
+            return
+        self.pipelines_panel.show_chain(session.options(), [f"{s.stage_type}: {s.op_name}" for s in session.stages])
+
+    def _on_chain_run(self, aid: str, session: Any = None) -> None:
+        session = session or self._chain_session()
+        if session is None:
+            return
+
+        def _task() -> Any:
+            return session.run_step(aid)
+
+        def _done(out: Any) -> None:
+            if isinstance(out, ReconstructionResult):
+                self.last_result = out
+                self._update_result_buttons(True)
+                self._redraw_image()
+                self.comparison_panel.refresh_history(self.experiment_mgr.records)
+            elif isinstance(out, dict):
+                self.algorithms_panel.show_analysis(out)
+            self._refresh_chain()
+            self.state.status_message.emit(f"Chain step done: {aid}")
+
+        self._run_async(
+            _task,
+            _done,
+            f"Running {aid}...",
+            trigger_widgets=[self.pipelines_panel.btn_chain_run],
+            guard_dataset=True,
+        )
+
+    def _on_chain_undo(self) -> None:
+        session = self._chain_session()
+        if session is not None and session.undo():
+            self.last_result = session.result
+            self._update_result_buttons(session.result is not None)
+            self._redraw_image()
+            self._refresh_chain()
+
+    def _on_chain_reset(self) -> None:
+        self._chain_session(reset=True)
+        self._refresh_chain()
+
+    def _on_chain_to_editor(self) -> None:
+        session = self._chain_session()
+        if session is not None and session.stages:
+            self.pipelines_panel.set_pipeline(session.to_pipeline())
+
+    def _next_step_session(self) -> Any:
+        """Session for the menu beside the result title: it continues from the shown image."""
+        if self.dataset is None:
+            return None
+        return ChainSession(
+            self.registry,
+            self.dataset,
+            self._current_domain(),
+            self.context_flags,
+            manager=self.experiment_mgr,
+            result=self.last_result,
+        )
+
+    def _next_step_options(self) -> list[Any]:
+        session = self._next_step_session()
+        return [] if session is None else session.options()
+
+    def _on_run_next_algorithm(self, aid: str) -> None:
+        session = self._next_step_session()
+        if session is None:
+            return
+        entry = self.registry.get(aid)
+        if entry is not None and entry.kind == "transform":
+            try:
+                session.run_step(aid)
+            except Exception as exc:  # noqa: BLE001
+                self._show_error("Next step", str(exc))
+                return
+            self._push_dataset_step(session.dataset)
+            return
+        self._on_chain_run(aid, session)
+
+    def _check_pipeline(self, pipeline: Any) -> Any:
+        if getattr(self, "state", None) is None or self.dataset is None:
+            return None
+        return validate_pipeline(pipeline, self.dataset, self.registry, context=self.context_flags)
 
     # ---- Hybrid Pipeline Actions ----
     def _on_validate_pipeline(self) -> None:
@@ -283,6 +551,7 @@ class AlgorithmsController:
 
         def _done(out: Any) -> None:
             fused, branches, rep = out
+            self._pipeline_done = True
             self.last_result = fused
             self._update_result_buttons(True)
             self._redraw_image()
@@ -290,6 +559,7 @@ class AlgorithmsController:
                 f"Executed {p.name} (branches={[b.algorithm_id for b in branches]})\n"
                 f"Runtime: {fused.runtime_s:.4f}s\n"
                 f"Trace: {rep.stage_trace}\nWarnings: {rep.warnings}"
+                + (f"\nMetrics (before display-only enhancement): {fused.metadata['metrics']}" if "metrics" in fused.metadata else "")
             )
             self.tabs.setCurrentIndex(self.stack.indexOf(self.algorithms_panel))
 
@@ -302,7 +572,8 @@ class AlgorithmsController:
         )
 
     def _on_save_pipeline(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save Pipeline", "pipeline.yaml", "YAML/JSON (*.yaml *.yml *.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save Pipeline", start_path("save", "pipeline.yaml"), "YAML/JSON (*.yaml *.yml *.json)")
+        remember_dir("save", path)
         if not path:
             return
         p = self.pipelines_panel.current_pipeline()

@@ -1,74 +1,152 @@
-"""Session persistence (.mwisession): saves & restores dataset, background medium, recent files, and plot markers."""
+"""Session persistence (.mwisession): datasets, result, grid, algorithm, medium, recent files and markers.
+
+The undo history is not saved. Arrays are stored with `allow_pickle=False`; metadata
+that is neither a NumPy array nor JSON-safe is left out and logged.
+"""
 
 from __future__ import annotations
 
+import dataclasses
+import io
 import json
-from pathlib import Path
-from typing import Any
+import os
 import zipfile
+from pathlib import Path
+from typing import Any, Optional
+
 import numpy as np
 
-from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.gui.plotting import MarkerPlotWidget
 from mwi_lab.gui.state import AppState, BackgroundMedium
+from mwi_lab.logging_config import get_logger
+
+_log = get_logger("gui.session")
+_META_PREFIX = "meta__"
+
+
+def _scalar(value: Any) -> Any:
+    if isinstance(value, np.generic) and not isinstance(value, np.complexfloating):
+        return value.item()
+    raise TypeError(type(value).__name__)
+
+
+def _json_safe(value: Any) -> tuple[bool, Any]:
+    try:
+        return True, json.loads(json.dumps(value, default=_scalar))
+    except (TypeError, ValueError):
+        return False, None
+
+
+def _pack(obj: Any) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Split a dataclass into JSON values and arrays (metadata arrays get a `meta__` prefix)."""
+    values: dict[str, Any] = {}
+    arrays: dict[str, np.ndarray] = {}
+    for field in dataclasses.fields(obj):
+        val = getattr(obj, field.name)
+        if field.name == "metadata":
+            meta: dict[str, Any] = {}
+            for key, item in (val or {}).items():
+                if isinstance(item, np.ndarray) and item.dtype != object:
+                    arrays[_META_PREFIX + str(key)] = item
+                    continue
+                ok, safe = _json_safe(item)
+                if ok:
+                    meta[str(key)] = safe
+                else:
+                    _log.info("Session: metadata %r was not saved (not an array or JSON value)", key)
+            values["metadata"] = meta
+        elif isinstance(val, np.ndarray):
+            arrays[field.name] = val
+        elif val is not None:
+            ok, safe = _json_safe(val)
+            if ok:
+                values[field.name] = safe
+            else:
+                _log.info("Session: %r was not saved (not a JSON value)", field.name)
+    return values, arrays
+
+
+def _unpack(cls: type, values: dict[str, Any], arrays: dict[str, np.ndarray], **defaults: Any) -> Any:
+    names = {f.name for f in dataclasses.fields(cls)}
+    kwargs = dict(defaults)
+    kwargs.update({k: v for k, v in values.items() if k in names})
+    kwargs.update({k: v for k, v in arrays.items() if k in names})
+    meta = dict(kwargs.get("metadata") or {})
+    meta.update({k[len(_META_PREFIX):]: v for k, v in arrays.items() if k.startswith(_META_PREFIX)})
+    kwargs["metadata"] = meta
+    if "image_shape" in kwargs:
+        kwargs["image_shape"] = tuple(kwargs["image_shape"])
+    return cls(**kwargs)
+
+
+def session_payload(
+    state: AppState, plots: dict[str, MarkerPlotWidget], extra: Optional[dict[str, Any]] = None
+) -> dict[str, Any]:
+    """Everything a session holds. Reads widgets, so call it on the GUI thread."""
+    state.markers_by_plot = {name: plt.export_markers_state() for name, plt in plots.items()}
+    medium = state.background_medium
+    meta = {
+        "recent_files": list(state.recent_files),
+        "context_flags": dict(state.context_flags),
+        "markers_by_plot": state.markers_by_plot,
+        "background_medium": (
+            {
+                "name": medium.name,
+                "eps_r": medium.eps_r,
+                "sigma_s_m": medium.sigma_s_m,
+                "f_ref_hz": medium.f_ref_hz,
+                "velocity_m_s": medium.velocity_m_s,
+            }
+            if medium is not None
+            else None
+        ),
+        "extra": extra,
+    }
+    return {
+        "meta": meta,
+        "dataset": state.dataset,
+        "raw": state.raw_dataset,
+        "result": state.last_result,
+        "metrics": dict(state.last_metrics or {}),
+    }
+
+
+def write_payload(path: str | Path, payload: dict[str, Any]) -> Path:
+    """Write to a temporary file, then rename over `path`. Safe to run in a worker thread."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("session.json", json.dumps(payload["meta"], indent=2, default=str))
+
+        def _write(stem: str, values: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
+            zf.writestr(f"{stem}_meta.json", json.dumps(values, indent=2, default=str))
+            buf = io.BytesIO()
+            np.savez_compressed(buf, **arrays)
+            zf.writestr(f"{stem}_arrays.npz", buf.getvalue())
+
+        if payload["dataset"] is not None:
+            _write("dataset", *_pack(payload["dataset"]))
+            if payload["raw"] is not None:
+                _write("raw", *_pack(payload["raw"]))
+        if payload["result"] is not None:
+            values, arrays = _pack(payload["result"])
+            ok, metrics = _json_safe(payload["metrics"])
+            values["_metrics"] = metrics if ok else json.loads(json.dumps(payload["metrics"], default=str))
+            _write("result", values, arrays)
+    os.replace(tmp, p)
+    return p
 
 
 def save_session(
     path: str | Path,
     state: AppState,
     plots: dict[str, MarkerPlotWidget],
+    extra: Optional[dict[str, Any]] = None,
 ) -> Path:
-    """Save active dataset, background medium, recent files, and per-plot markers to a .mwisession archive."""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    markers_payload = {name: plt.export_markers_state() for name, plt in plots.items()}
-    state.markers_by_plot = markers_payload
-
-    meta = {
-        "recent_files": state.recent_files,
-        "context_flags": state.context_flags,
-        "markers_by_plot": markers_payload,
-        "background_medium": (
-            {
-                "name": state.background_medium.name,
-                "eps_r": state.background_medium.eps_r,
-                "sigma_s_m": state.background_medium.sigma_s_m,
-                "f_ref_hz": state.background_medium.f_ref_hz,
-                "velocity_m_s": state.background_medium.velocity_m_s,
-            }
-            if state.background_medium is not None
-            else None
-        ),
-    }
-
-    with zipfile.ZipFile(p, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("session.json", json.dumps(meta, indent=2, default=str))
-        if state.dataset is not None:
-            ds = state.dataset
-            ds_meta = {
-                "name": ds.name,
-                "measurement_mode": ds.measurement_mode,
-                "propagation_velocity": ds.propagation_velocity,
-                "permittivity_bg": ds.permittivity_bg,
-                "conductivity_bg": ds.conductivity_bg,
-                "time_signal_kind": ds.time_signal_kind,
-                "calibration_status": ds.calibration_status,
-                "provenance": ds.provenance,
-                "processing_history": ds.processing_history,
-                "ground_truth": ds.ground_truth,
-            }
-            zf.writestr("dataset_meta.json", json.dumps(ds_meta, indent=2, default=str))
-            arrays: dict[str, Any] = {}
-            for attr in ("S", "frequencies", "time_signals", "time", "antenna_positions", "tx_rx_pairs", "reference_S"):
-                val = getattr(ds, attr)
-                if val is not None:
-                    arrays[attr] = val
-            import io
-
-            buf = io.BytesIO()
-            np.savez_compressed(buf, **arrays)
-            zf.writestr("dataset_arrays.npz", buf.getvalue())
-    return p
+    """Save the active and raw datasets, last result, medium, recent files and markers."""
+    return write_payload(path, session_payload(state, plots, extra))
 
 
 def load_session(
@@ -76,58 +154,49 @@ def load_session(
     state: AppState,
     plots: dict[str, MarkerPlotWidget],
 ) -> dict[str, Any]:
-    """Restore a .mwisession archive into AppState and MarkerPlotWidgets."""
+    """Restore a .mwisession archive. The returned dict holds "extra" (grid, algorithm) for the window."""
     p = Path(path)
     with zipfile.ZipFile(p, "r") as zf:
         meta = json.loads(zf.read("session.json").decode("utf-8"))
-        for r in reversed(meta.get("recent_files", [])):
-            state.add_recent_file(r)
 
-        bg = meta.get("background_medium")
-        if isinstance(bg, dict):
-            state.set_background_medium(
-                BackgroundMedium(
-                    name=bg["name"],
-                    eps_r=float(bg["eps_r"]),
-                    sigma_s_m=float(bg["sigma_s_m"]),
-                    f_ref_hz=float(bg["f_ref_hz"]),
-                    velocity_m_s=float(bg["velocity_m_s"]),
-                )
+        def _read(stem: str) -> Optional[tuple[dict[str, Any], dict[str, np.ndarray]]]:
+            names = zf.namelist()
+            if f"{stem}_meta.json" not in names or f"{stem}_arrays.npz" not in names:
+                return None
+            values = json.loads(zf.read(f"{stem}_meta.json").decode("utf-8"))
+            with np.load(io.BytesIO(zf.read(f"{stem}_arrays.npz")), allow_pickle=False) as z:
+                return values, {k: z[k] for k in z.files}
+
+        current, raw, result = _read("dataset"), _read("raw"), _read("result")
+
+    for r in reversed(meta.get("recent_files", [])):
+        state.add_recent_file(r)
+    bg = meta.get("background_medium")
+    if isinstance(bg, dict):
+        state.set_background_medium(
+            BackgroundMedium(
+                name=bg["name"],
+                eps_r=float(bg["eps_r"]),
+                sigma_s_m=float(bg["sigma_s_m"]),
+                f_ref_hz=float(bg["f_ref_hz"]),
+                velocity_m_s=float(bg["velocity_m_s"]),
             )
+        )
 
-        if "dataset_meta.json" in zf.namelist() and "dataset_arrays.npz" in zf.namelist():
-            import io
+    if current is not None:
+        ds = _unpack(MWIDataset, *current, name=p.stem)
+        first = _unpack(MWIDataset, *raw, name=p.stem) if raw is not None else ds
+        forward = bool(meta.get("context_flags", {}).get("has_forward_model", False))
+        state.restore_dataset(first, ds, forward_available=forward)
+    if result is not None:
+        values, arrays = result
+        metrics = values.pop("_metrics", {})
+        state.set_result(_unpack(ReconstructionResult, values, arrays), metrics)
 
-            ds_meta = json.loads(zf.read("dataset_meta.json").decode("utf-8"))
-            buf = io.BytesIO(zf.read("dataset_arrays.npz"))
-            with np.load(buf, allow_pickle=False) as z:
-                arrs = {k: z[k] for k in z.files}
-            ds = MWIDataset(
-                name=ds_meta.get("name", p.stem),
-                S=arrs.get("S"),
-                frequencies=arrs.get("frequencies"),
-                time_signals=arrs.get("time_signals"),
-                time=arrs.get("time"),
-                time_signal_kind=ds_meta.get("time_signal_kind", "none"),
-                antenna_positions=arrs.get("antenna_positions"),
-                tx_rx_pairs=arrs.get("tx_rx_pairs"),
-                reference_S=arrs.get("reference_S"),
-                measurement_mode=ds_meta.get("measurement_mode", "unknown"),
-                propagation_velocity=float(ds_meta.get("propagation_velocity", 299_792_458.0)),
-                permittivity_bg=float(ds_meta.get("permittivity_bg", 1.0)),
-                conductivity_bg=float(ds_meta.get("conductivity_bg", 0.0)),
-                calibration_status=ds_meta.get("calibration_status", "uncalibrated"),
-                provenance=ds_meta.get("provenance", "measured"),
-                processing_history=ds_meta.get("processing_history", []),
-                ground_truth=ds_meta.get("ground_truth"),
-            )
-            ctx_flags = meta.get("context_flags", {})
-            state.set_dataset(ds, forward_available=bool(ctx_flags.get("has_forward_model", False)), is_new_raw=True)
-
-        markers_map = meta.get("markers_by_plot", {})
-        state.markers_by_plot = markers_map
-        for name, items in markers_map.items():
-            plt = plots.get(name)
-            if plt is not None and isinstance(items, list):
-                plt.import_markers_state(items)
+    markers_map = meta.get("markers_by_plot", {})
+    state.markers_by_plot = markers_map
+    for name, items in markers_map.items():
+        plt = plots.get(name)
+        if plt is not None and isinstance(items, list):
+            plt.import_markers_state(items)
     return meta

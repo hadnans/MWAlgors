@@ -48,6 +48,7 @@ class AlgorithmManifest:
     requires_training_data: bool = False
     requires_torch: bool = False
     min_channels: int = 1
+    min_ports: int = 1  # antennas on each side of a square S[tx, rx, f]
     min_frequencies: int = 1
     compute_cost: Literal["trivial", "low", "medium", "high", "very_high"] = "low"
     documentation: dict[str, Any] = field(default_factory=dict)
@@ -108,6 +109,11 @@ def check_algorithm_compatibility(
     ):
         reasons.append(
             "Requires labeled/paired training dataset or a compatible pretrained checkpoint."
+        )
+
+    if manifest.requires_forward_model and ctx.get("forward_model_kind") == "homogeneous":
+        warnings.append(
+            f"Assumes a homogeneous background, εr = {dataset.permittivity_bg:.3g}; set it in Preprocessing"
         )
 
     # Geometry checks
@@ -176,6 +182,11 @@ def check_algorithm_compatibility(
             warnings.append(
                 "No explicit empty-scene reference attached; will fall back to spatial average subtraction if enabled."
             )
+
+    if manifest.min_ports > 1 and dataset.S is not None:
+        n_tx, n_rx = dataset.S.shape[:2]
+        if n_tx != n_rx or n_tx < manifest.min_ports:
+            reasons.append(f"Requires at least {manifest.min_ports} antennas used as both Tx and Rx, got {n_tx} x {n_rx}.")
 
     if dataset.n_channels < manifest.min_channels:
         reasons.append(
