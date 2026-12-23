@@ -6,6 +6,7 @@ Mixin for ``MWILabMainWindow``: ``self`` is the main window, so handlers use its
 
 from __future__ import annotations
 
+import numpy as np
 from typing import Any
 
 from PySide6.QtWidgets import QMessageBox
@@ -60,6 +61,83 @@ class PreprocessingController:
             return
         out.processing_history.append(f"attach_antenna_array(n={pos.shape[0]})")
         self._push_dataset_step(out)
+
+    def _on_apply_antenna_subset(self, indices: list[int]) -> None:
+        """Filter the active dataset to a user-chosen subset of antennas (undoable via Ctrl+Z)."""
+        if self.dataset is None or not indices:
+            return
+        idx = sorted(set(int(i) for i in indices))
+        out = self.dataset.copy()
+        idx_arr = np.asarray(idx, dtype=np.int64)
+        idx_map = {old_i: new_i for new_i, old_i in enumerate(idx)}
+
+        if out.antenna_positions is not None:
+            out.antenna_positions = out.antenna_positions[idx_arr].copy()
+        if out.S is not None:
+            if out.S.ndim == 3:
+                out.S = out.S[np.ix_(idx_arr, idx_arr, np.arange(out.S.shape[2]))].copy()
+            elif out.S.ndim == 2:
+                out.S = out.S[idx_arr, :].copy()
+        if out.reference_S is not None:
+            if out.reference_S.ndim == 3:
+                out.reference_S = out.reference_S[np.ix_(idx_arr, idx_arr, np.arange(out.reference_S.shape[2]))].copy()
+            elif out.reference_S.ndim == 2:
+                out.reference_S = out.reference_S[idx_arr, :].copy()
+        if out.time_signals is not None:
+            if out.time_signals.ndim == 3:
+                out.time_signals = out.time_signals[np.ix_(idx_arr, idx_arr, np.arange(out.time_signals.shape[2]))].copy()
+            elif out.time_signals.ndim == 2:
+                out.time_signals = out.time_signals[idx_arr, :].copy()
+        if out.tx_rx_pairs is not None:
+            kept_pairs = [
+                (idx_map[int(tx)], idx_map[int(rx)])
+                for tx, rx in out.tx_rx_pairs
+                if int(tx) in idx_map and int(rx) in idx_map
+            ]
+            out.tx_rx_pairs = np.asarray(kept_pairs, dtype=np.int64).reshape(-1, 2) if kept_pairs else np.zeros((0, 2), dtype=np.int64)
+        if out.metadata and "file_records" in out.metadata:
+            new_recs = []
+            for r in out.metadata["file_records"]:
+                tx, rx = int(r["tx_idx"]), int(r["rx_idx"])
+                if tx in idx_map and rx in idx_map:
+                    rc = dict(r)
+                    rc["tx_idx"] = idx_map[tx]
+                    rc["rx_idx"] = idx_map[rx]
+                    new_recs.append(rc)
+            out.metadata["file_records"] = new_recs
+        out.processing_history.append(f"select_antennas({[i + 1 for i in idx]})")
+        self._push_dataset_step(out)
+        self.state.status_message.emit(f"Active antennas filtered to {[i + 1 for i in idx]} (press Ctrl+Z to undo).")
+
+    def _on_remap_file_pairs(self, updated_records: list[dict[str, Any]]) -> None:
+        """Re-map S-matrix entries according to user-edited (Tx, Rx) indices for loaded .sXp files."""
+        if self.dataset is None or self.dataset.S is None or self.dataset.S.ndim != 3:
+            return
+        out = self.dataset.copy()
+        n_f = out.S.shape[2]
+        n_ant_new = max(
+            out.S.shape[0],
+            max(max(int(r["tx_idx"]), int(r["rx_idx"])) for r in updated_records) + 1,
+        )
+        S_new = np.zeros((n_ant_new, n_ant_new, n_f), dtype=np.complex128)
+        new_pairs: list[tuple[int, int]] = []
+        for r in updated_records:
+            otx, orx = int(r["old_tx_idx"]), int(r["old_rx_idx"])
+            ntx, nrx = int(r["tx_idx"]), int(r["rx_idx"])
+            if otx < out.S.shape[0] and orx < out.S.shape[1]:
+                S_new[ntx, nrx, :] = out.S[otx, orx, :]
+            if (ntx, nrx) not in new_pairs:
+                new_pairs.append((ntx, nrx))
+        out.S = S_new
+        out.tx_rx_pairs = np.asarray(new_pairs, dtype=np.int64)
+        out.time_signals = None  # invalidate stale time signals so auto-IFFT recomputes cleanly
+        out.metadata["file_records"] = [
+            {k: v for k, v in r.items() if k not in ("old_tx_idx", "old_rx_idx")}
+            for r in updated_records
+        ]
+        out.processing_history.append(f"remap_file_pairs(n_files={len(updated_records)})")
+        self._push_dataset_step(out)
+        self.state.status_message.emit("Updated file Tx/Rx mapping (press Ctrl+Z to undo).")
 
     def _on_set_medium(self) -> None:
         if self.dataset is None:

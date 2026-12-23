@@ -238,7 +238,11 @@ class MWILabMainWindow(
             on_go_to_data=go_data,
         )
         self.dsp_panel = DSPToolboxPanel(on_apply_to_dataset=self._on_commit_dsp, on_go_to_data=go_data)
-        self.geometry_panel = GeometryPanel(on_apply_array=self._on_apply_array)
+        self.geometry_panel = GeometryPanel(
+            on_apply_array=self._on_apply_array,
+            on_apply_antenna_subset=self._on_apply_antenna_subset,
+            on_remap_file_pairs=self._on_remap_file_pairs,
+        )
         self.algorithms_panel = AlgorithmsPanel(
             on_algo_changed=self._on_algo_changed,
             on_run_algorithm=self._on_run_algorithm,

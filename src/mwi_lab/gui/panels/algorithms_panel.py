@@ -258,7 +258,7 @@ class AlgorithmsPanel(QWidget):
 
         self.tree_algos = QTreeWidget()
         self.tree_algos.setColumnCount(3)
-        self.tree_algos.setHeaderLabels(["Algorithm", "Input", "Qwen #"])
+        self.tree_algos.setHeaderLabels(["Algorithm", "Input", "Algorithm #"])
         self.tree_algos.setRootIsDecorated(True)
         self.tree_algos.setUniformRowHeights(True)
         self.tree_algos.setMinimumHeight(160)
@@ -640,7 +640,7 @@ class AlgorithmsPanel(QWidget):
             badges.append(_badge("Regularizer: " + reg, "#EAB308"))
         badges.append(_badge("PSF: " + m.psf_kind.replace("_", " "), "#F472B6", PSF_TEXT.get(m.psf_kind, "")))
         if m.original_number:
-            badges.append(_badge(f"Qwen #{m.original_number}", "#64748B"))
+            badges.append(_badge(f"Algorithm #{m.original_number}", "#64748B"))
         self.lbl_badges.setText(" &nbsp;&nbsp; ".join(badges))
         self.lbl_badges.setToolTip(
             "\n".join([
@@ -657,7 +657,7 @@ class AlgorithmsPanel(QWidget):
 
         lines = [
             f"Name: {m.name}",
-            f"Qwen Ref #: {m.original_number or 'Extension'} | Status: {m.implementation_status}",
+            f"Algorithm #: {m.original_number or 'Extension'} | Status: {m.implementation_status}",
             f"File: {entry.module or '—'}",
             "",
             f"Physical Intuition: {doc.get('physical_intuition', '')}",

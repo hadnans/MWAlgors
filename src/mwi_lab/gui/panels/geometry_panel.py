@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -42,6 +43,7 @@ from mwi_lab.gui.widgets import (
     make_card,
     make_page_header,
     make_scroll_column,
+    make_primary_button,
     make_secondary_button,
     right_aligned_row,
     safe_text,
@@ -66,10 +68,14 @@ class GeometryPanel(QWidget):
     def __init__(
         self,
         on_apply_array: Optional[Callable[[np.ndarray], None]] = None,
+        on_apply_antenna_subset: Optional[Callable[[list[int]], None]] = None,
+        on_remap_file_pairs: Optional[Callable[[list[dict[str, Any]]], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._on_apply_array = on_apply_array
+        self._on_apply_antenna_subset = on_apply_antenna_subset
+        self._on_remap_file_pairs = on_remap_file_pairs
         self._last_dataset: Optional[MWIDataset] = None
         self.dataset_buttons: list[QPushButton] = []
 
@@ -260,11 +266,77 @@ class GeometryPanel(QWidget):
         # Array/domain/grid fields live in the properties dock; the centre is plot-first.
         left_lay.addStretch(1)
         self._props = make_scroll_column(left_inner, 320)
+        # Bottom tabbed workspace: Active Antennas (Illumination), File <-> Tx/Rx Mapping (.sXp), Aperture Checks
+        self.geom_tabs = QTabWidget()
+
+        # Tab 1: Active Antennas & Illumination Subset
+        tab_ant = QWidget()
+        ant_lay = QVBoxLayout(tab_ant)
+        ant_lay.setContentsMargins(6, 6, 6, 6)
+        ant_lay.setSpacing(6)
+        ant_top = QHBoxLayout()
+        self.lbl_ant_subset = QLabel("Select which antennas illuminate the image (e.g. 1, 3, 5, 7):")
+        self.lbl_ant_subset.setProperty("role", "muted")
+        btn_all = make_secondary_button("All", "Select all antennas.", lambda: self._select_antenna_pattern("all"))
+        btn_odd = make_secondary_button("Odd (1,3,5…)", "Select odd-numbered antennas.", lambda: self._select_antenna_pattern("odd"))
+        btn_even = make_secondary_button("Even (2,4,6…)", "Select even-numbered antennas.", lambda: self._select_antenna_pattern("even"))
+        self.btn_apply_subset = make_primary_button(
+            "Apply Active Antennas",
+            "Filter the dataset S-matrix, time traces, and coordinates to only the checked antennas (Ctrl+Z to undo).",
+            self._on_commit_antenna_subset,
+        )
+        ant_top.addWidget(self.lbl_ant_subset, 1)
+        for _b in (btn_all, btn_odd, btn_even, self.btn_apply_subset):
+            ant_top.addWidget(_b)
+        ant_lay.addLayout(ant_top)
+
+        self.tbl_active_ant = QTableWidget(0, 5)
+        self.tbl_active_ant.setHorizontalHeaderLabels(["Use", "Antenna", "X (m)", "Y (m)", "Z (m)"])
+        self.tbl_active_ant.verticalHeader().setVisible(False)
+        self.tbl_active_ant.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_active_ant.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        for _c in (2, 3, 4):
+            self.tbl_active_ant.horizontalHeader().setSectionResizeMode(_c, QHeaderView.ResizeMode.Stretch)
+        self.tbl_active_ant.setAlternatingRowColors(True)
+        self.tbl_active_ant.itemChanged.connect(self._on_active_ant_toggled)
+        ant_lay.addWidget(self.tbl_active_ant, 1)
+        self._syncing_active_ant = False
+
+        # Tab 2: File <-> Tx/Rx Pair Mapping (.sXp)
+        tab_files = QWidget()
+        files_lay = QVBoxLayout(tab_files)
+        files_lay.setContentsMargins(6, 6, 6, 6)
+        files_lay.setSpacing(6)
+        f_top = QHBoxLayout()
+        self.lbl_file_map = QLabel("Loaded .sXp files and their Transmitter (Tx) / Receiver (Rx) antenna mapping (1-based):")
+        self.lbl_file_map.setProperty("role", "muted")
+        self.btn_apply_remap = make_primary_button(
+            "Apply Tx/Rx Mapping",
+            "Re-orient the S-matrix using the edited Tx/Rx antenna numbers below (Ctrl+Z to undo).",
+            self._on_commit_file_remap,
+        )
+        f_top.addWidget(self.lbl_file_map, 1)
+        f_top.addWidget(self.btn_apply_remap)
+        files_lay.addLayout(f_top)
+
+        self.tbl_file_map = QTableWidget(0, 5)
+        self.tbl_file_map.setHorizontalHeaderLabels(["File (.sXp)", "Tx Antenna #", "Rx Antenna #", "Freq (GHz)", "Pts"])
+        self.tbl_file_map.verticalHeader().setVisible(False)
+        self.tbl_file_map.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for _c in (1, 2, 3, 4):
+            self.tbl_file_map.horizontalHeader().setSectionResizeMode(_c, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_file_map.setAlternatingRowColors(True)
+        files_lay.addWidget(self.tbl_file_map, 1)
+
+        self.geom_tabs.addTab(tab_ant, "Active Antennas (Illumination)")
+        self.geom_tabs.addTab(tab_files, "File ↔ Tx/Rx Mapping (.sXp)")
+        self.geom_tabs.addTab(c_chk, "Aperture & Sampling Checks")
+
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(card_plot)
-        central.addWidget(c_chk)
-        self.plot_geom.setMinimumHeight(260)
-        central.setSizes([520, 150])
+        central.addWidget(self.geom_tabs)
+        self.plot_geom.setMinimumHeight(240)
+        central.setSizes([380, 260])
         root.addWidget(central, 1)
 
     def properties_widget(self) -> QWidget | None:
@@ -505,4 +577,138 @@ class GeometryPanel(QWidget):
             self.txt_geom_checks.setPlainText("No antenna_positions loaded.")
             return
         self.set_coordinates_table(ds.antenna_positions)
+        self._populate_active_antennas_table(ds.antenna_positions)
+        self._populate_file_mapping_table(ds)
         self._render_geometry(ds.antenna_positions, ds.frequencies, ds.propagation_velocity, ground_truth=ds.ground_truth)
+
+    def _populate_active_antennas_table(self, pos: np.ndarray) -> None:
+        self._syncing_active_ant = True
+        try:
+            arr = np.asarray(pos, dtype=np.float64)
+            n = arr.shape[0]
+            self.tbl_active_ant.setRowCount(n)
+            for i in range(n):
+                chk = QTableWidgetItem("")
+                chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                chk.setCheckState(Qt.CheckState.Checked)
+                self.tbl_active_ant.setItem(i, 0, chk)
+                lbl = QTableWidgetItem(f"Ant {i + 1} (T{i + 1}/R{i + 1})")
+                lbl.setFlags(lbl.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.tbl_active_ant.setItem(i, 1, lbl)
+                for j in range(3):
+                    val = float(arr[i, j]) if j < arr.shape[1] else 0.0
+                    it = QTableWidgetItem(f"{val:.5f}")
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self.tbl_active_ant.setItem(i, j + 2, it)
+            self.lbl_ant_subset.setText(f"Active antennas: {n} / {n} selected (check/uncheck to choose illumination subset)")
+        finally:
+            self._syncing_active_ant = False
+
+    def selected_antenna_indices(self) -> list[int]:
+        indices: list[int] = []
+        for i in range(self.tbl_active_ant.rowCount()):
+            it = self.tbl_active_ant.item(i, 0)
+            if it is not None and it.checkState() == Qt.CheckState.Checked:
+                indices.append(i)
+        return indices
+
+    def _select_antenna_pattern(self, mode: str) -> None:
+        self._syncing_active_ant = True
+        try:
+            for i in range(self.tbl_active_ant.rowCount()):
+                it = self.tbl_active_ant.item(i, 0)
+                if it is None:
+                    continue
+                if mode == "all":
+                    on = True
+                elif mode == "odd":
+                    on = (i % 2 == 0)  # 1-based odd: Ant 1, 3, 5...
+                else:
+                    on = (i % 2 == 1)  # 1-based even: Ant 2, 4, 6...
+                it.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+        finally:
+            self._syncing_active_ant = False
+        self._on_active_ant_toggled()
+
+    def _on_active_ant_toggled(self, *_args: Any) -> None:
+        if self._syncing_active_ant:
+            return
+        sel = self.selected_antenna_indices()
+        total = self.tbl_active_ant.rowCount()
+        shown = ", ".join(str(i + 1) for i in sel[:12]) + ("…" if len(sel) > 12 else "")
+        self.lbl_ant_subset.setText(f"Active antennas: {len(sel)} / {total} ({shown or 'none'})")
+        if self._last_dataset is not None and self._last_dataset.antenna_positions is not None:
+            pos = np.asarray(self._last_dataset.antenna_positions, dtype=np.float64)
+            self._render_geometry(pos, self._last_dataset.frequencies, self._last_dataset.propagation_velocity, ground_truth=self._last_dataset.ground_truth)
+            excluded = [i for i in range(pos.shape[0]) if i not in sel]
+            if excluded:
+                self.plot_geom.plot(
+                    pos[excluded, 0],
+                    pos[excluded, 1],
+                    pen=None,
+                    symbol="x",
+                    symbolSize=10,
+                    symbolBrush="#64748B",
+                    symbolPen=pg.mkPen("#94A3B8", width=1.5),
+                    name="Excluded Antennas",
+                )
+
+    def _on_commit_antenna_subset(self) -> None:
+        sel = self.selected_antenna_indices()
+        if not sel:
+            QMessageBox.warning(self, "No Antennas Selected", "Check at least 1 antenna to keep.")
+            return
+        if self._on_apply_antenna_subset is not None:
+            self._on_apply_antenna_subset(sel)
+
+    def _populate_file_mapping_table(self, ds: MWIDataset) -> None:
+        recs = (ds.metadata or {}).get("file_records") or []
+        if not recs and ds.tx_rx_pairs is not None:
+            f0 = float(ds.frequencies[0]) / 1e9 if ds.frequencies is not None and ds.frequencies.size else 0.0
+            f1 = float(ds.frequencies[-1]) / 1e9 if ds.frequencies is not None and ds.frequencies.size else 0.0
+            nf = int(ds.frequencies.size) if ds.frequencies is not None else 0
+            recs = [
+                {"filename": f"{ds.name} [pair {k+1}]", "tx_idx": int(tx), "rx_idx": int(rx), "f_min_hz": f0 * 1e9, "f_max_hz": f1 * 1e9, "n_freq": nf}
+                for k, (tx, rx) in enumerate(ds.tx_rx_pairs[:256])
+            ]
+        self.tbl_file_map.setRowCount(len(recs))
+        for i, rec in enumerate(recs):
+            fn = QTableWidgetItem(str(rec.get("filename", "")))
+            fn.setFlags(fn.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tx_it = QTableWidgetItem(str(int(rec.get("tx_idx", 0)) + 1))
+            rx_it = QTableWidgetItem(str(int(rec.get("rx_idx", 0)) + 1))
+            fr = QTableWidgetItem(f"{float(rec.get('f_min_hz', 0))/1e9:.2f}–{float(rec.get('f_max_hz', 0))/1e9:.2f}")
+            fr.setFlags(fr.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            nf = QTableWidgetItem(str(rec.get("n_freq", "")))
+            nf.setFlags(nf.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.tbl_file_map.setItem(i, 0, fn)
+            self.tbl_file_map.setItem(i, 1, tx_it)
+            self.tbl_file_map.setItem(i, 2, rx_it)
+            self.tbl_file_map.setItem(i, 3, fr)
+            self.tbl_file_map.setItem(i, 4, nf)
+        self.btn_apply_remap.setEnabled(bool((ds.metadata or {}).get("file_records")))
+
+    def _on_commit_file_remap(self) -> None:
+        if self._last_dataset is None:
+            return
+        orig_recs = (self._last_dataset.metadata or {}).get("file_records") or []
+        if not orig_recs:
+            return
+        updated: list[dict[str, Any]] = []
+        for i, orig in enumerate(orig_recs):
+            try:
+                tx1 = int(self.tbl_file_map.item(i, 1).text().strip())
+                rx1 = int(self.tbl_file_map.item(i, 2).text().strip())
+                if tx1 < 1 or rx1 < 1:
+                    raise ValueError("Indices must be >= 1")
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Invalid Tx/Rx Index", f"Row {i+1}: {exc}")
+                return
+            rec_new = dict(orig)
+            rec_new["old_tx_idx"] = int(orig["tx_idx"])
+            rec_new["old_rx_idx"] = int(orig["rx_idx"])
+            rec_new["tx_idx"] = tx1 - 1
+            rec_new["rx_idx"] = rx1 - 1
+            updated.append(rec_new)
+        if self._on_remap_file_pairs is not None:
+            self._on_remap_file_pairs(updated)
