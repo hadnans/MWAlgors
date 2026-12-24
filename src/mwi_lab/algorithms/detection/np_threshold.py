@@ -44,24 +44,44 @@ def fit_threshold(x: np.ndarray, distribution: str, p_fa: float, trim_top_pct: f
         raise ValueError("too few positive background pixels: lower trim_top_pct or use a larger image.")
     bg = x[: max(int(round(x.size * (1 - trim_top_pct / 100.0))), 10)]
     if distribution == "weibull":
-        c, _, b = stats.weibull_min.fit(bg, floc=0)
+        # The trimmed pixels are known to lie above bg[-1]: censored maximum likelihood. Fitting the
+        # trimmed sample as if it were complete underestimates the tail and raises the false-alarm rate.
+        y, cut, n_cut = np.log(bg / bg[-1]), 1.0, x.size - bg.size
+
+        def score(c: float) -> float:
+            w = np.exp(c * y)
+            return float((w * y).sum() / (w.sum() + n_cut * cut) - 1.0 / c - y.mean())
+
+        c = brentq(score, 1e-2, 1e2) if score(1e-2) < 0 < score(1e2) else 1.0
+        b = bg[-1] * ((np.exp(c * y).sum() + n_cut) / bg.size) ** (1.0 / c)
         return float(b * (-np.log(p_fa)) ** (1 / c)), {"c": float(c), "b": float(b)}
     if distribution == "rayleigh":
-        mu = float(np.median(bg) / np.log(2) if trim_top_pct > 0 else bg.mean())  # exponential mean, robust to trimming
+        q = 0.5 * bg.size / x.size  # the median of the trimmed sample is this quantile of the clutter
+        mu = float(np.median(bg) / -np.log1p(-q) if trim_top_pct > 0 else bg.mean())
         return float(-mu * np.log(p_fa)), {"mu": mu}
     if distribution == "k_distribution":
-        lx = np.log(bg)
-        v = max(lx.var() - np.pi**2 / 6, 1e-4)
-        nu = brentq(lambda n: polygamma(1, n) - v, 1e-2, 1e4) if polygamma(1, 1e4) < v < polygamma(1, 1e-2) else (1e4 if v <= polygamma(1, 1e4) else 1e-2)
-        mu = float(np.exp(lx.mean() - digamma(1) - digamma(nu) + np.log(nu)))
-        if nu >= 500:  # texture negligible: K -> exponential intensity
-            return float(-mu * np.log(p_fa)), {"nu": float(nu), "mu": mu}
+        # Match two quantiles of the clutter. Log-moments of the trimmed sample would miss its tail.
+        def survival(t: float, n: float) -> float:  # P(I > t) for unit mean and shape n
+            z = 2 * np.sqrt(n * t)
+            return float(np.exp(np.log(2) - gammaln(n) + (n / 2) * np.log(n * t) + np.log(kve(n, z) + 1e-300) - z))
 
-        def Q(T: float) -> float:
-            z = 2 * np.sqrt(nu * T / mu)
-            return float(np.exp(np.log(2) - gammaln(nu) + (nu / 2) * np.log(nu * T / mu) + np.log(kve(nu, z) + 1e-300) - z) - p_fa)
-        T = brentq(Q, mu * 1e-3, mu * 1e4)
-        return float(T), {"nu": float(nu), "mu": mu}
+        def level(tail: float, n: float) -> float:
+            if n >= 200:  # texture negligible: K -> exponential intensity
+                return float(-np.log(tail))
+            return float(np.exp(brentq(lambda u: survival(np.exp(u), n) - tail, -30.0, np.log(1e4))))
+
+        kept = bg.size / x.size
+        lo, hi = float(np.quantile(bg, 0.5)), float(np.quantile(bg, 0.95))
+        t_lo, t_hi = 1 - 0.5 * kept, 1 - 0.95 * kept
+
+        def mismatch(log_n: float) -> float:
+            n = float(np.exp(log_n))
+            return np.log(level(t_hi, n) / level(t_lo, n)) - np.log(hi / lo)
+
+        a, b = np.log(0.1), np.log(200.0)
+        nu = 200.0 if mismatch(b) >= 0 else 0.1 if mismatch(a) <= 0 else float(np.exp(brentq(mismatch, a, b, xtol=1e-4)))
+        mu = lo / level(t_lo, nu)
+        return mu * level(p_fa, nu), {"nu": nu, "mu": mu}
     raise ValueError(f"unknown distribution '{distribution}': use weibull | k_distribution | rayleigh")
 
 

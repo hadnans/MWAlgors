@@ -58,9 +58,9 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("reg_lambda", "float", 0.01, min=1e-09, max=1000.0, step=0.001, help="Regularization weight lambda (relative to the operator scale). Larger = smoother / more stable, lower resolution.", log_scale=True),
+    ParamSpec("reg_lambda", "float", 0.1, min=1e-09, max=1000.0, step=0.001, help="Regularization weight lambda (relative to the operator scale). Larger = smoother / more stable, lower resolution.", log_scale=True),
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs", "int", 1, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
+    ParamSpec("n_freqs", "int", 8, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
     ParamSpec("lambda_rule", "choice", "manual", choices=LAMBDA_RULES, label="Auto lambda", help="manual = use reg_lambda; l_curve = L-curve corner; gcv = generalized cross-validation; discrepancy = Morozov (needs noise_level)."),
     ParamSpec("noise_level", "optional_float", None, min=0.0, max=1.0, help="Relative noise ||n||/||d|| for the discrepancy principle (e.g. 0.05 for 26 dB SNR)."),
 ]
@@ -69,9 +69,9 @@ PARAMS = [
 def run_born_tikhonov(
     ds: MWIDataset,
     domain: ImagingDomain,
-    reg_lambda: float = 1e-2,
+    reg_lambda: float = 0.1,
     freq_index: int = 0,
-    n_freqs: int = 1,
+    n_freqs: int = 8,
     lambda_rule: str = "manual",
     noise_level: float | None = None,
 ) -> ReconstructionResult:

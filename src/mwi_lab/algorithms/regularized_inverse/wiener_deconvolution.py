@@ -63,7 +63,7 @@ PARAMS = [
               help="Wiener noise-to-signal power ratio (the regularizer)."),
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1,
               help="Frequency sample used (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs", "int", 1, min=1, max=256, step=1,
+    ParamSpec("n_freqs", "int", 8, min=1, max=256, step=1,
               help="Frequencies stacked into one linear system (1 = single frequency)."),
 ]
 
@@ -73,7 +73,7 @@ def run_wiener_deconvolution(
     domain: ImagingDomain,
     noise_to_signal: float = 0.05,
     freq_index: int = 0,
-    n_freqs: int = 1,
+    n_freqs: int = 8,
 ) -> ReconstructionResult:
     res = run_born_tikhonov(ds, domain, reg_lambda=noise_to_signal, freq_index=freq_index, n_freqs=n_freqs)
     res.algorithm_id = "wiener_deconvolution"

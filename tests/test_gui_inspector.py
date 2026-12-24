@@ -31,11 +31,13 @@ def _is_inside(widget, dock) -> bool:
     return False
 
 
-def test_algorithms_page_puts_run_button_in_properties_dock(win):
+def test_algorithms_page_keeps_run_and_settings_on_the_page(win):
+    """Settings and Run stay next to the list; the dock only explains the algorithm."""
     ap = win.algorithms_panel
     win.tabs.setCurrentIndex(win.stack.indexOf(ap))
-    assert _is_inside(ap.btn_run, win.dock_properties)
-    assert _is_inside(ap.btn_cancel, win.dock_properties)
+    for widget in (ap.btn_run, ap.btn_cancel, ap.param_form_host, ap.txt_params):
+        assert _is_inside(widget, ap) and not _is_inside(widget, win.dock_properties)
+    assert _is_inside(ap.txt_edu, win.dock_properties)
     assert win.property_inspector.current_widget() is ap.properties_widget()
 
 

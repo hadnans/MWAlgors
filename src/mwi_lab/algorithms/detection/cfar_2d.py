@@ -46,6 +46,19 @@ def _alpha_os(N: int, k: int, p_fa: float) -> float:
     return float(brentq(f, 1e-9, 1e6))
 
 
+def _alpha_split(n: int, p_fa: float, greatest: bool) -> float:
+    """Multiplier on the greater / smaller of two n-cell means for exponential clutter (Gandhi & Kassam 1988)."""
+    j = np.arange(n)
+    log_c = gammaln(n + j) - gammaln(j + 1) - gammaln(n)
+
+    def f(a: float) -> float:
+        t = a / n
+        smaller = 2.0 * float(np.sum(np.exp(log_c - (n + j) * np.log(2.0 + t))))
+        return (2.0 * (1.0 + t) ** -n - smaller if greatest else smaller) - p_fa
+
+    return float(brentq(f, 0.0, 1e6))
+
+
 def cfar_mask(img2d: np.ndarray, variant: str = "os_cfar", p_fa: float = 1e-3, guard: int = 2, ref: int = 5, k_frac: float = 0.75) -> np.ndarray:
     """Boolean detection mask of a non-negative 2-D power map (edge-padded)."""
     I = np.clip(np.asarray(img2d, dtype=np.float64), 0, None)
@@ -68,7 +81,7 @@ def cfar_mask(img2d: np.ndarray, variant: str = "os_cfar", p_fa: float = 1e-3, g
         left[:, w:], right[:, :w + 1] = False, False
         Nh = int(left.sum())
         ml, mr = win[:, :, left].mean(-1), win[:, :, right].mean(-1)
-        Z, alpha = (np.maximum(ml, mr) if variant == "go_cfar" else np.minimum(ml, mr)), Nh * (p_fa ** (-1.0 / Nh) - 1)
+        Z, alpha = (np.maximum(ml, mr) if variant == "go_cfar" else np.minimum(ml, mr)), _alpha_split(Nh, p_fa, variant == "go_cfar")
     else:
         raise ValueError(f"unknown variant '{variant}': use ca_cfar | os_cfar | go_cfar | so_cfar")
     return I > alpha * Z

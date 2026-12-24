@@ -1663,6 +1663,7 @@ class ImageMarkerWidget(QWidget):
         top_bar.setContentsMargins(0, 0, 0, 0)
         top_bar.setSpacing(6)
         self.lbl_readout = QLabel("Click image to inspect pixel & X/Y profile cuts")
+        self.lbl_readout.setMinimumWidth(1)  # long text is cut, it does not widen the image
         self.lbl_readout.setProperty("role", "status_pill")
         top_bar.addWidget(self.lbl_readout, 1)
 

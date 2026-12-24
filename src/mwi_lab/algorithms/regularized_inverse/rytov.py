@@ -24,7 +24,7 @@ from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import finalize_chi_result
-from mwi_lab.algorithms._core.operators import extract_data_and_operator, measured_mask, tikhonov_solve
+from mwi_lab.algorithms._core.operators import extract_data_and_operator, match_data_scale, measured_mask, tikhonov_solve
 
 KIND = "image"
 
@@ -58,7 +58,7 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("reg_lambda", "float", 0.01, min=1e-09, max=1000.0, step=0.001, help="Regularization weight lambda (relative to the operator scale). Larger = smoother / more stable, lower resolution.", log_scale=True),
+    ParamSpec("reg_lambda", "float", 0.1, min=1e-09, max=1000.0, step=0.001, help="Regularization weight lambda (relative to the operator scale). Larger = smoother / more stable, lower resolution.", log_scale=True),
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
 ]
 
@@ -66,11 +66,12 @@ PARAMS = [
 def run_rytov(
     ds: MWIDataset,
     domain: ImagingDomain,
-    reg_lambda: float = 1e-2,
+    reg_lambda: float = 0.1,
     freq_index: int = 0,
 ) -> ReconstructionResult:
     """Algorithm #6b: Rytov Approximation (log-phase scattered transformation + Tikhonov)."""
     op, F_scat, _ = extract_data_and_operator(ds, domain, freq_index=freq_index)
+    F_scat, scale_note = match_data_scale(ds, op, F_scat)
     # Incident field on sensor surface S: E_inc_S[rx, tx]
     diff_s = op.pts_s[:, None, :] - op.pts_s[None, :, :]
     dist_s = np.maximum(np.linalg.norm(diff_s, axis=-1), 1e-4)
@@ -88,7 +89,7 @@ def run_rytov(
 
     rows = measured_mask(ds).T.ravel()
     chi = tikhonov_solve(op.born_linear_matrix()[rows], d_rytov[rows], reg_lambda)
-    return finalize_chi_result(
+    res = finalize_chi_result(
         "rytov",
         "Rytov Approximation",
         chi,
@@ -96,6 +97,10 @@ def run_rytov(
         domain,
         {"reg_lambda": reg_lambda, "freq_index": freq_index},
     )
+
+    if scale_note:
+        res.warnings.append(scale_note)
+    return res
 
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:

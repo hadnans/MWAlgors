@@ -24,7 +24,7 @@ from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import finalize_chi_result, run_on_solver_grid
-from mwi_lab.algorithms._core.operators import extract_data_and_operator, measured_mask
+from mwi_lab.algorithms._core.operators import extract_data_and_operator, match_data_scale, measured_mask, require_2d
 
 KIND = "image"
 
@@ -60,7 +60,7 @@ SPEC = AlgorithmManifest(
 PARAMS = [
     ParamSpec("n_iter", "int", 25, min=1, max=500, step=1, help="Iterations per frequency stage."),
     ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used when n_freqs_hop=1 (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs_hop", "int", 1, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
+    ParamSpec("n_freqs_hop", "int", 3, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
 ]
 
 
@@ -69,17 +69,20 @@ def run_csi(
     domain: ImagingDomain,
     n_iter: int = 25,
     freq_index: int = -1,
-    n_freqs_hop: int = 1,
+    n_freqs_hop: int = 3,
 ) -> ReconstructionResult:
     """Algorithm #7: Contrast Source Inversion (CSI) with Polak-Ribiere CG updates & optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
-    fi_single = freq_index if freq_index >= 0 else ds.n_freq // 2
-    hop_indices = select_frequency_indices(ds, freq_index=fi_single, n_freqs=int(n_freqs_hop))
+    require_2d(domain, SPEC.name)
+    hop_indices = select_frequency_indices(ds, freq_index=freq_index, n_freqs=int(n_freqs_hop))
+    scale_note: str | None = None
     hist: list[float] = []
     chi: np.ndarray | None = None
 
     for stage_idx, fi in enumerate(hop_indices):
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        F_mat, note = match_data_scale(ds, op, F_mat)
+        scale_note = scale_note or note
         G_S, G_D, E_inc = op.G_S, op.G_D, op.E_inc
         mask = measured_mask(ds)
         F_mat = F_mat * mask
@@ -129,15 +132,19 @@ def run_csi(
             chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
 
     assert chi is not None
-    return finalize_chi_result(
+    res = finalize_chi_result(
         "csi",
         "Contrast Source Inversion (CSI)",
         chi,
         ds,
         domain,
-        {"n_iter": n_iter, "freq_index": fi_single, "n_freqs_hop": len(hop_indices)},
+        {"n_iter": n_iter, "freq_index": freq_index, "n_freqs_hop": len(hop_indices)},
         history=hist,
     )
+
+    if scale_note:
+        res.warnings.append(scale_note)
+    return res
 
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:

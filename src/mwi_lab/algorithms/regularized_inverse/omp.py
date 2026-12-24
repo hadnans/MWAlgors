@@ -58,7 +58,7 @@ SPEC = AlgorithmManifest(
 PARAMS = [
     ParamSpec("sparsity_k", "int", 5, min=1, max=500, step=1, help="Number of atoms (non-zero pixels) selected - the sparsity prior."),
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs", "int", 1, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
+    ParamSpec("n_freqs", "int", 8, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
 ]
 
 
@@ -67,7 +67,7 @@ def run_omp(
     domain: ImagingDomain,
     sparsity_k: int = 5,
     freq_index: int = 0,
-    n_freqs: int = 1,
+    n_freqs: int = 8,
 ) -> ReconstructionResult:
     """Orthogonal Matching Pursuit (OMP) greedy sparse reconstruction."""
     A, d = build_linear_system(ds, domain, freq_index=freq_index, n_freqs=n_freqs)

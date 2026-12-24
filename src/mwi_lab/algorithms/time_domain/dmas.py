@@ -109,16 +109,19 @@ def run_dmas(
         b_grid = b.reshape(domain.grid_shape)
         if b_grid.ndim == 2:
             # Remove broad low-frequency spatial DC pedestal via 2D FFT high-pass mask
-            F_b = np.fft.fftshift(np.fft.fft2(b_grid))
-            ky = np.fft.fftshift(np.fft.fftfreq(b_grid.shape[0]))
-            kx = np.fft.fftshift(np.fft.fftfreq(b_grid.shape[1]))
+            # Mirror the borders first: the FFT is periodic and would mix opposite edges.
+            py, px = b_grid.shape[0] // 2, b_grid.shape[1] // 2
+            padded = np.pad(b_grid, ((py, py), (px, px)), mode="symmetric")
+            F_b = np.fft.fftshift(np.fft.fft2(padded))
+            ky = np.fft.fftshift(np.fft.fftfreq(padded.shape[0]))
+            kx = np.fft.fftshift(np.fft.fftfreq(padded.shape[1]))
             KY, KX = np.meshgrid(ky, kx, indexing="ij")
             r_k = np.sqrt(KX ** 2 + KY ** 2)
             r_cut = bandpass_low_frac * 0.5
             hp = 1.0 - np.exp(-0.5 * (r_k / max(r_cut, 1e-4)) ** 2)
-            b_filt = np.fft.ifft2(np.fft.ifftshift(F_b * hp))
+            b_filt = np.fft.ifft2(np.fft.ifftshift(F_b * hp))[py : py + b_grid.shape[0], px : px + b_grid.shape[1]]
             if not np.iscomplexobj(b):
-                b_filt = b_filt.real
+                b_filt = np.maximum(b_filt.real, 0.0)  # filter undershoot is not an echo
             b = b_filt.ravel()
         else:
             b = b - np.mean(b)

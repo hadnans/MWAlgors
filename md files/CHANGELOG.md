@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Algorithms page rebuilt
+- One page: choose, settings, Run. It opens on six recommended algorithms with a line on when to use each; the task list and the search reach the rest.
+- The main settings are shown first with everyday names; "All settings" adds the others and the JSON. Algorithms that do not fit the data are hidden until asked for.
+- Removed the second Run button, status line and picker. Principle, requirements and PSF are under "Learn more"; colours and scale under "Display".
+- New default layout with more room (older saved panel layouts are reset once). Problems in the data are explained before Run.
+
+### Algorithm audit against known answers
+**Wrong results fixed**
+- Narrow sweeps (for example 5-6 GHz): every time-domain image was off by about 70 mm because S(f) -> s(t) used too few samples per cycle. The time step now follows the highest frequency.
+- NaN or all-zero data stops with an explanation instead of giving a blank or wrong image; downward sweeps are sorted; unstable solves say which setting to change.
+- RMA: every depth of a 3D image showed the same slice; it now focuses each depth.
+- Holography: works on ring and multistatic scans. F-DMAS: no edge artefacts. itDAS/itDMAS: pulse width in the model and a coherent start.
+- MR-GNI: step control; recovers the simulated contrast. Pulse compression no longer shifts arrival times. HAR Wiener filter corrected for complex traces.
+- Single-line TRL is exact. SOLT without a measured thru stops with an error unless the ports are already ideal.
+- Antenna self-calibration rewritten: one gain per antenna, point-target scene; needs antenna positions.
+- GO/SO-CFAR and the Weibull, K and Rayleigh thresholds meet the requested false-alarm rate. Cyclostationarity finds narrow cycle frequencies.
+- `freq_index = -1` means the last frequency in CSI, MR-GNI and level set. The S-parameter audit no longer edits the dataset history.
+
+**Changed defaults (old images will differ)**
+- `n_freqs` 1 -> 8 for adjoint, Born-Tikhonov, TSVD, FISTA, ISTA, OMP and Wiener, 1 -> 3 for TV: one frequency gave ghost targets.
+- `reg_lambda` 0.01 -> 0.1 (Born-Tikhonov, Rytov), 0.02 -> 0.1 (TV). `n_freqs_hop` 1 -> 3 (CSI, level set).
+
+**Limits now stated**
+- CSI, MR-GNI, level set and TV refuse a 3D grid. CSI, MR-GNI, level set and Rytov rescale data without an absolute calibration and warn that contrast is only relative.
+- MVDR, Robust Capon and EIBMV need far less time and memory on multistatic data.
+- Tests: `tests/algorithms/test_known_answers.py`.
+
 ### Usability: from `.s2p` files to an image
 - One import path and one dialog (Tx/Rx, antenna layout in mm, empty scan, εr); `target/` + `empty/` folders are sorted automatically; recent scans reopen as they were and survive restarts.
 - **Quick Image** (F6), a next-step bar, a grid that fits the array, and εr that follows the data.

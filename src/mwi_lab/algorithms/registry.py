@@ -7,6 +7,9 @@ Adding an algorithm = dropping a new file into the right folder. Nothing here ne
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 import importlib
 import logging
 import pkgutil
@@ -142,6 +145,58 @@ def validate_params(entry: RegisteredAlgorithm, params: dict[str, Any] | None) -
     return merged
 
 
+def check_input(entry: RegisteredAlgorithm, ds: MWIDataset) -> MWIDataset:
+    """Stop on data no algorithm can use, and return `ds` with ascending frequencies.
+
+    One NaN spreads through every sum and leaves a blank or wrong image without any error, so it is
+    caught here once for all algorithms.
+    """
+    lane = entry.manifest.requires_domain
+    named = {"S-parameters": ds.S if lane != "time" else None,
+             "time signals": ds.time_signals if lane != "frequency" else None}
+    for name, arr in named.items():
+        if arr is None:
+            continue
+        bad = ~np.isfinite(arr)
+        if bad.any():
+            first = np.argwhere(bad)[0]
+            where = (f"Tx {first[0] + 1}, Rx {first[1] + 1}, frequency point {first[2] + 1}" if arr.ndim == 3
+                     else f"channel {first[0] + 1}, sample {first[-1] + 1}")
+            raise ValueError(f"The {name} contain {int(bad.sum())} invalid values (NaN or infinite), first at {where}.")
+        if (entry.kind == "image" or entry.manifest.role == "calibration") and arr.size and not arr.any():
+            raise ValueError(f"The {name} are all zero, so there is nothing to work with.")
+    if ds.antenna_positions is not None and not np.all(np.isfinite(ds.antenna_positions)):
+        raise ValueError("The antenna positions contain invalid values (NaN or infinite).")
+    f = ds.frequencies
+    if ds.S is not None and f is not None and f.size == ds.S.shape[-1] and f.size > 1 and np.any(np.diff(f) < 0):
+        order = np.argsort(f, kind="stable")
+        ref = ds.reference_S
+        ds = replace(ds, frequencies=f[order], S=ds.S[..., order],
+                     reference_S=ref[..., order] if ref is not None and ref.shape[-1] == f.size else ref)
+    return ds
+
+
+@contextmanager
+def _plain_errors(entry: RegisteredAlgorithm) -> Iterator[None]:
+    """Linear-algebra failures say what to change instead of 'Singular matrix'."""
+    try:
+        yield
+    except np.linalg.LinAlgError as exc:
+        raise ValueError(
+            f"{entry.manifest.name} has no stable solution with these settings ({exc}). "
+            "Increase the loading or regularization setting, or use fewer frequencies."
+        ) from exc
+
+
+def _check_output(entry: RegisteredAlgorithm, out: Any) -> Any:
+    names = {"image": ("intensity",), "postprocess": ("intensity",), "transform": ("S", "time_signals")}.get(entry.kind, ())
+    for name in names:
+        arr = getattr(out, name, None)
+        if arr is not None and not np.all(np.isfinite(arr)):
+            raise ValueError(f"{entry.manifest.name} gave invalid numbers with these settings. Reset the settings and try again.")
+    return out
+
+
 def execute_algorithm(
     registry: dict[str, RegisteredAlgorithm],
     algorithm_id: str,
@@ -157,7 +212,10 @@ def execute_algorithm(
         raise TypeError(
             f"'{algorithm_id}' is a {entry.kind!r} algorithm, not an imaging one; use run_entry() instead."
         )
-    return profile_execution(entry.runner, dataset, domain, **validate_params(entry, params))
+    dataset = check_input(entry, dataset)
+    with _plain_errors(entry):
+        result = profile_execution(entry.runner, dataset, domain, **validate_params(entry, params))
+    return _check_output(entry, result)
 
 
 def run_entry(
@@ -178,10 +236,13 @@ def run_entry(
     if entry.kind == "postprocess":
         if last_result is None or domain is None:
             raise ValueError(f"'{algorithm_id}' post-processes an image: run an imaging algorithm first.")
-        out = entry.runner(last_result, domain, **p)
+        with _plain_errors(entry):
+            out = _check_output(entry, entry.runner(last_result, domain, **p))
         if isinstance(out, ReconstructionResult) and np.shape(out.intensity) != tuple(domain.grid_shape):
             raise ValueError(
                 f"'{algorithm_id}' returned an image of shape {np.shape(out.intensity)}, expected {tuple(domain.grid_shape)}."
             )
         return out
-    return entry.runner(dataset, **p)
+    dataset = check_input(entry, dataset)
+    with _plain_errors(entry):
+        return _check_output(entry, entry.runner(dataset, **p))

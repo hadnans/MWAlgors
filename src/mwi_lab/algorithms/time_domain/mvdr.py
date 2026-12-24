@@ -104,7 +104,8 @@ def run_mvdr(
     intensity = np.zeros(n_pix, dtype=np.float64)
 
     # Batched over pixel chunks: snapshots X [C, M, K] -> R [C, M, M] -> one batched solve.
-    chunk = max(1, int(chunk_pixels))
+    # The chunk is also capped so that the dense M x M path stays below about 250 MB.
+    chunk = max(1, min(int(chunk_pixels), int(250e6 / (16 * m * m))))
     for start in range(0, n_pix, chunk):
         end = min(start + chunk, n_pix)
         tau_c = tau[start:end]
@@ -113,11 +114,29 @@ def run_mvdr(
         idx_win = np.clip(center_idx[:, :, None] + offsets[None, None, :], 0, ds.time.size - 1)
         X = sig[ch_idx, idx_win].astype(np.complex128)  # [C, M, K]
         X[~valid, :] = 0.0
+        tr = np.sum(np.abs(X) ** 2, axis=(1, 2)) / n_snap  # trace(R), unchanged by the averaging
+        loading = diagonal_loading + robust_uncertainty_eps
+        n_col = n_snap * (2 if forward_backward else 1)
+        if n_col < m and loading >= 1e-6:
+            # R = Y Y^H has rank <= n_col < M, so (Woodbury) solve an n_col system instead of an M system.
+            Y = np.concatenate([X, np.conj(X[:, ::-1])], axis=2) if forward_backward else X
+            Y = Y / np.sqrt(n_col)
+            ok = tr > 1e-24
+            if not np.any(ok):
+                continue
+            Y, d = Y[ok], loading * tr[ok] / m
+            Yh = np.conj(np.swapaxes(Y, 1, 2))
+            b = np.sum(Yh, axis=2, keepdims=True)  # Y^H a with a = ones
+            z = np.linalg.solve(Yh @ Y + d[:, None, None] * np.eye(n_col), b)
+            denom = (m - np.real(np.sum(np.conj(b) * z, axis=(1, 2)))) / d
+            vals = np.zeros(end - start, dtype=np.float64)
+            vals[ok] = 1.0 / np.maximum(denom, 1e-18)
+            intensity[start:end] = vals
+            continue
         R = (X @ np.conj(np.swapaxes(X, 1, 2))) / max(1, n_snap)  # [C, M, M]
         if forward_backward:
             R = 0.5 * (R + J[None] @ np.conj(R) @ J[None])
-        tr = np.real(np.trace(R, axis1=1, axis2=2))  # [C]
-        delta = (diagonal_loading + robust_uncertainty_eps) * (tr / m)
+        delta = loading * (tr / m)
         R_reg = R + delta[:, None, None] * eye_m[None]
         ok = tr > 1e-24
         if not np.any(ok):

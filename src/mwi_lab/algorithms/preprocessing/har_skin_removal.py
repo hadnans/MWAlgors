@@ -54,8 +54,8 @@ def _wiener(x: np.ndarray, m: int, end: int, order: int, delta: float, nb: int =
     lags = np.arange(order) - order // 2
     B = np.stack([np.roll(x[j], s) for j in idx for s in lags], axis=1)  # [N, K]
     Bw, yw = B[:end], x[m, :end]
-    G = Bw.T @ Bw
-    q = np.linalg.solve(G + delta * (np.trace(G) / len(G) + 1e-30) * np.eye(len(G)), Bw.T @ yw)
+    G = Bw.conj().T @ Bw  # analytic traces are complex
+    q = np.linalg.solve(G + delta * (np.real(np.trace(G)) / len(G) + 1e-30) * np.eye(len(G)), Bw.conj().T @ yw)
     return B @ q
 
 

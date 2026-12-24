@@ -2,12 +2,29 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Literal
 import numpy as np
 from scipy.signal import hilbert
 
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.preprocessing.frequency import WindowType, build_spectral_window
+
+#: Time samples per cycle of the highest frequency in band-pass traces.
+MIN_SAMPLES_PER_CYCLE = 8
+
+
+def check_sweep(frequencies: np.ndarray) -> float:
+    """Step of a uniform sweep (either direction). Raises ValueError when an inverse FFT is not possible."""
+    diffs = np.diff(frequencies)
+    if frequencies.size > 1 and np.all(diffs < 0):
+        diffs = -diffs
+    if frequencies.size < 2 or np.any(diffs <= 0):
+        raise ValueError("Frequencies must be strictly ascending (>= 2 points).")
+    df = float(np.mean(diffs))
+    if (np.max(diffs) - np.min(diffs)) / df > 1e-3:
+        raise ValueError("Non-uniform frequency grid: resample onto a uniform grid before IFFT.")
+    return df
 
 
 def check_harmonic_grid(frequencies: np.ndarray, tol: float = 1e-3) -> tuple[bool, float]:
@@ -46,15 +63,10 @@ def sparam_to_time(
     if pad_factor < 1:
         raise ValueError("pad_factor must be >= 1.")
 
+    if ds.frequencies.size > 1 and np.all(np.diff(ds.frequencies) < 0):  # swept downwards
+        ds = replace(ds, S=ds.S[..., ::-1], frequencies=ds.frequencies[::-1])
     f = ds.frequencies
-    diffs = np.diff(f)
-    if f.size < 2 or np.any(diffs <= 0):
-        raise ValueError("Frequencies must be strictly ascending (>= 2 points).")
-    df = float(np.mean(diffs))
-    if (np.max(diffs) - np.min(diffs)) / df > 1e-3:
-        raise ValueError(
-            "Non-uniform frequency grid: resample onto a uniform grid before IFFT."
-        )
+    df = check_sweep(f)
 
     is_harmonic, _ = check_harmonic_grid(f)
     if mode in ("lowpass_impulse", "lowpass_step") and not is_harmonic:
@@ -82,7 +94,10 @@ def sparam_to_time(
 
     if mode == "bandpass":
         # Bandpass analytic impulse response preserving carrier phase
-        n_fft = pad_factor * nf
+        # The trace keeps its carrier, so the time step must follow the highest frequency and not only the
+        # bandwidth: beamformers interpolate linearly between samples, and with a narrow sweep (5-6 GHz)
+        # pad_factor alone leaves about one sample per cycle, which moves targets by centimetres.
+        n_fft = max(pad_factor * nf, int(np.ceil(MIN_SAMPLES_PER_CYCLE * f[-1] / df)))
         spec = np.zeros((ch_S.shape[0], n_fft), dtype=np.complex128)
         spec[:, :nf] = Sw
         # Frequency shift compensation: f0 offset gives carrier exp(j*2*pi*f0*t)

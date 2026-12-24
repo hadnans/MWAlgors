@@ -152,26 +152,22 @@ def cyclostationarity_analysis(
     """Algorithm #28: Cyclic autocorrelation R_x^alpha(tau) & cyclic-domain profile."""
     x = np.asarray(signal_1d, dtype=np.complex128)
     n = x.size
-    t = np.arange(n, dtype=np.float64) / fs_hz
-    alphas = np.linspace(0.0, fs_hz / 2.0, n_alpha, endpoint=False)
     lags = np.arange(-max_lag, max_lag + 1)
-    R_alpha = np.zeros((n_alpha, lags.size), dtype=np.complex128)
-
+    # A cyclic feature is only fs/N wide, so evaluate every FFT bin and then keep the strongest bin
+    # of each of the n_alpha - 1 bands; a coarse grid of cycle frequencies would step over it.
+    n_bins = n // 2 + 1
+    R_all = np.zeros((n_bins, lags.size), dtype=np.complex128)
     for li, tau in enumerate(lags):
-        if tau >= 0:
-            prod = x[tau:] * np.conj(x[: n - tau])
-            t_seg = t[: n - tau]
-        else:
-            k = -tau
-            prod = x[: n - k] * np.conj(x[k:])
-            t_seg = t[: n - k]
-        if prod.size == 0:
+        k = abs(int(tau))
+        if k >= n:
             continue
-        exp_mat = np.exp(-1j * 2.0 * np.pi * alphas[:, None] * t_seg[None, :])
-        R_alpha[:, li] = (exp_mat @ prod) / prod.size
-
-    # Cyclic-domain energy profile across alpha
-    cyclic_profile = np.max(np.abs(np.fft.fft(R_alpha, axis=1)), axis=1)
+        prod = x[k:] * np.conj(x[: n - k]) if tau >= 0 else x[: n - k] * np.conj(x[k:])
+        R_all[:, li] = np.fft.fft(prod, n=n)[:n_bins] / prod.size
+    profile = np.max(np.abs(np.fft.fft(R_all, axis=1)), axis=1)
+    edges = np.unique(np.linspace(1, n_bins, max(2, int(n_alpha))).round().astype(int))
+    picks = np.array([0] + [a + int(np.argmax(profile[a:b])) for a, b in zip(edges[:-1], edges[1:])])
+    alphas = picks * fs_hz / n
+    R_alpha, cyclic_profile = R_all[picks], profile[picks]
     return {
         "cycle_frequencies_hz": alphas,
         "lags": lags,

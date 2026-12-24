@@ -14,7 +14,8 @@ import numpy as np
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from mwi_lab.gui.paths import remember_dir, start_path
-from mwi_lab.core.compatibility import check_algorithm_compatibility
+from mwi_lab.algorithms.registry import check_input
+from mwi_lab.core.compatibility import CompatibilityResult, check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.core.fingerprint import stamp_result
 from mwi_lab.core.setup_ops import n_antennas_of
@@ -23,6 +24,7 @@ from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.pipelines.builder import execute_pipeline, save_pipeline, validate_pipeline
 from mwi_lab.pipelines.chain import ChainSession
 from mwi_lab.pipelines.quick import quick_image
+from mwi_lab.preprocessing.time_conversion import check_sweep
 
 from mwi_lab.gui.controllers._common import os_headless
 from mwi_lab.gui.errors import action_text, explain_error
@@ -57,11 +59,14 @@ class AlgorithmsController:
         if idx >= 0:
             self.tabs.setCurrentIndex(idx)
 
+    def _algorithm_running(self) -> bool:
+        return any(r.status == "running" and r.task_id == self._active_algo_task_id for r in self.tasks.records.values())
+
     def _refresh_run_bar(self) -> None:
         """Say on the page whether the selected algorithm can run now, and if not, why."""
         panel = self.algorithms_panel
         entry = self.registry.get(self._selected_algo_id())
-        running = any(r.status == "running" and r.task_id == self._active_algo_task_id for r in self.tasks.records.values())
+        running = self._algorithm_running()
         panel.set_running(running)
         if entry is None:
             panel.set_run_state("", "Pick an algorithm in the list.", False, "")
@@ -104,6 +109,12 @@ class AlgorithmsController:
         """Compatibility as Run sees it: S(f) is converted to s(t) automatically when needed."""
         ds = self.dataset
         assert ds is not None
+        try:  # what Run would stop on, said before the user presses it
+            check_input(entry, ds)
+            if entry.manifest.requires_domain == "time" and ds.time_signals is None and ds.frequencies is not None:
+                check_sweep(ds.frequencies)
+        except ValueError as exc:
+            return CompatibilityResult(entry.manifest.algorithm_id, "Not Applicable", reasons=[str(exc)])
         if entry.manifest.requires_domain == "time" and ds.time_signals is None and ds.S is not None and ds.frequencies is not None:
             # Check against a cheap stand-in; the real conversion happens on Run.
             ds = replace(ds, time_signals=np.zeros((ds.n_channels, 2), dtype=complex), time=np.arange(2.0),
@@ -179,6 +190,9 @@ class AlgorithmsController:
             if not os_headless():
                 QMessageBox.information(self, "No Dataset", "Load or generate a dataset first.")
             return
+        if self._algorithm_running():
+            self.state.status_message.emit("An algorithm is still running. Wait for it or press Cancel.")
+            return
         aid = self._selected_algo_id()
         try:
             params = json.loads(self.algorithms_panel.txt_params.toPlainText() or "{}")
@@ -190,7 +204,11 @@ class AlgorithmsController:
         entry = self.registry.get(aid)
         if entry is not None and entry.kind != "unavailable" and not entry.manifest.requires_calibration_standards:
             # Check the data as it would be after the automatic conversion, before changing anything.
-            candidate = self._time_domain_version(entry)
+            try:
+                candidate = self._time_domain_version(entry)
+            except ValueError as exc:
+                self._show_error("Cannot run this algorithm", str(exc))
+                return
             comp = check_algorithm_compatibility(entry.manifest, candidate, context=self.context_flags)
             if not comp.can_run:
                 self._show_error("Cannot run this algorithm", f"{entry.manifest.name}: " + "; ".join(comp.reasons))
@@ -229,7 +247,6 @@ class AlgorithmsController:
             _task,
             _done,
             f"Running {aid}...",
-            trigger_widgets=[self.algorithms_panel.btn_run],
             guard_dataset=True,
         )
         self._refresh_run_bar()
@@ -270,7 +287,7 @@ class AlgorithmsController:
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
         self._active_algo_task_id = self._run_async(
-            _task, _done, "Making the image...", trigger_widgets=[self.algorithms_panel.btn_run], guard_dataset=True
+            _task, _done, "Making the image...", guard_dataset=True
         )
         self._refresh_run_bar()
 
@@ -326,7 +343,7 @@ class AlgorithmsController:
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
         self._active_algo_task_id = self._run_async(
-            _task, _done, f"Running {aid}...", trigger_widgets=[self.algorithms_panel.btn_run], guard_dataset=True
+            _task, _done, f"Running {aid}...", guard_dataset=True
         )
         self._refresh_run_bar()
 

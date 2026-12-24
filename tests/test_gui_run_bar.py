@@ -106,3 +106,65 @@ def test_next_step_menu_runs_the_chosen_algorithm(win, scan):
     next(a for a in menu.actions() if name in a.text()).trigger()
     assert win.tasks.wait_all(60)
     assert win.last_result.algorithm_id == "bpa"
+
+
+def test_the_page_opens_on_a_short_list_with_das_selected(qapp_panel):
+    panel = qapp_panel
+    assert panel.current_id() == "das"
+    assert panel.cb_task.currentText() == "Recommended"
+    assert len(panel._tree_items()) == 6
+
+
+@pytest.fixture()
+def qapp_panel(win):
+    from mwi_lab.gui.panels import AlgorithmsPanel
+
+    panel = AlgorithmsPanel(lambda: None, lambda: None, lambda: None)
+    panel.populate_registry(win.registry)
+    yield panel
+    panel.deleteLater()
+
+
+def test_search_looks_in_all_algorithms_and_enter_selects(win, scan):
+    panel = win.algorithms_panel
+    panel.cb_task.setCurrentIndex(0)
+    panel.ed_search.setText("music")
+    panel.ed_search.returnPressed.emit()
+    assert panel.current_id() == "tr_music"
+    panel.ed_search.clear()
+
+
+def test_every_algorithm_is_reachable_from_a_task(win):
+    from mwi_lab.gui.panels.algorithms_panel import RECOMMENDED, TASKS
+
+    covered = {role for _label, roles in TASKS for role in roles or ()}
+    assert {e.manifest.role for e in win.registry.values()} <= covered
+    assert set(RECOMMENDED) <= set(win.registry)
+
+
+def test_main_settings_first_and_reset_only_after_a_change(win, scan):
+    from PySide6.QtWidgets import QApplication
+
+    panel = _pick(win, "born_tikhonov")
+    QApplication.processEvents()  # Qt shows the new rows on its next pass
+    assert panel._param_widgets["reg_lambda"].isVisible()
+    assert not panel._param_widgets["freq_index"].isVisible()
+    panel.chk_all_params.setChecked(True)
+    assert panel._param_widgets["freq_index"].isVisible()
+    panel.chk_all_params.setChecked(False)
+    assert not panel.btn_reset.isEnabled()
+    panel._param_widgets["reg_lambda"].setText("0.5")
+    assert panel.btn_reset.isEnabled() and '"reg_lambda": 0.5' in panel.txt_params.toPlainText()
+    panel.btn_reset.click()
+    assert not panel.btn_reset.isEnabled()
+
+
+def test_invalid_data_is_reported_before_run(win, scan):
+    ds = scan.copy()
+    ds.S = ds.S.copy()
+    ds.S[0, 1, 2] = float("nan")
+    win._set_dataset(ds)
+    panel = _pick(win, "bpa")
+    win._on_algo_changed()
+    assert not panel.btn_run_main.isEnabled()
+    assert "NaN" in panel.lbl_run_state.text() and panel.btn_run_fix.text() == "Open Validation"

@@ -97,23 +97,42 @@ def subtract_time_background(
     return subtract_background(ds, mode, step_shift, domain="time")
 
 
+def zero_delay_pulse(trace: np.ndarray) -> np.ndarray:
+    """The record rotated so that its strongest sample is at time zero (and has zero phase if complex)."""
+    peak = int(np.argmax(np.abs(trace)))
+    pulse = np.roll(trace, -peak)
+    if np.iscomplexobj(pulse) and np.abs(pulse[0]) > 0:
+        pulse = pulse * np.conj(pulse[0]) / np.abs(pulse[0])
+    return pulse
+
+
 def pulse_compression_matched_filter(
     ds: MWIDataset,
     reference_waveform: Optional[np.ndarray] = None,
+    reference_channel: Optional[int] = None,
 ) -> MWIDataset:
-    """Algorithm #19: Matched filtering / pulse compression y(t) = r(t) * conj(h(-t))."""
+    """Algorithm #19: Matched filtering / pulse compression y(t) = r(t) * conj(h(-t)).
+
+    ``reference_waveform`` starts at its own time zero. Without one, the reference is the average of
+    all channels (or only ``reference_channel``) after lining up their strongest echoes, so echoes keep their arrival times.
+    """
     if ds.time_signals is None:
         raise ValueError("pulse_compression_matched_filter requires time_signals.")
     sig = ds.time_signals
     if reference_waveform is None:
-        # Autocorrelation / self-matched compression using mean channel energy pulse if no external waveform
-        ref = np.mean(sig, axis=0)
+        ref = np.mean([zero_delay_pulse(trace) for trace in (sig if reference_channel is None else sig[[reference_channel]])], axis=0)
     else:
         ref = np.asarray(reference_waveform)
 
     n_sig = sig.shape[-1]
     n_ref = ref.size
     n_fft = int(2 ** np.ceil(np.log2(n_sig + n_ref)))
+    if reference_waveform is None:
+        # Samples before the pulse peak were rotated to the end of the record: keep them at negative times.
+        padded = np.zeros(n_fft, dtype=ref.dtype)
+        half = n_ref // 2
+        padded[: n_ref - half], padded[n_fft - half :] = ref[: n_ref - half], ref[n_ref - half :]
+        ref = padded
     H_conj = np.conj(np.fft.fft(ref, n=n_fft))
     S_fft = np.fft.fft(sig, n=n_fft, axis=-1)
     corr = np.fft.ifft(S_fft * H_conj[None, :], axis=-1)[:, :n_sig]

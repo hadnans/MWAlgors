@@ -35,38 +35,62 @@ PARAMS = [
 ]
 
 
-def _lowrank(K: np.ndarray, rank_frac: float = 0.1) -> np.ndarray:
-    """Per-frequency SVD truncation; K [F,M,M]. Keeps singular values >= rank_frac * sigma_max."""
-    U, s, Vh = np.linalg.svd(K)
-    s = np.where(s >= rank_frac * s[:, :1], s, 0.0)
-    return (U * s[:, None, :]) @ Vh
-
-
-def _dictionary(ds: MWIDataset, n: int = 21) -> np.ndarray | None:
-    """Steering atoms [F,M,P] on a grid inside the antenna bounding box (None without geometry)."""
-    X = getattr(ds, "antenna_positions", None)
-    if X is None or ds.frequencies is None or len(X) != ds.S.shape[0]:
-        return None
-    X = np.asarray(X, float)[:, :2]
-    c, h = X.mean(0), 0.8 * (X.max(0) - X.min(0)) / 2
-    gx, gy = np.meshgrid(np.linspace(-1, 1, n), np.linspace(-1, 1, n))
-    pts = c + np.stack([gx.ravel() * h[0], gy.ravel() * h[1]], 1)
-    r = np.maximum(np.linalg.norm(X[:, None] - pts[None], axis=2), 1e-6)  # [M,P]
-    k = 2 * np.pi * np.asarray(ds.frequencies, float) / float(getattr(ds, "propagation_velocity", None) or 299792458.0)
+def _steering(X: np.ndarray, pts: np.ndarray, k: np.ndarray) -> np.ndarray:
+    """One-way fields [F, M, P] at antennas ``X`` from points ``pts`` (same spreading as the scene model)."""
+    r = np.maximum(np.linalg.norm(X[:, None] - pts[None], axis=2), 1e-6)  # [M, P]
     return np.exp(-1j * k[:, None, None] * r[None]) / np.sqrt(r)[None]
 
 
-def _model_T(K: np.ndarray, D: np.ndarray | None, max_rank: int = 4) -> np.ndarray:
-    """Scene model T=D_sel S D_sel^T: dominant subspace matched to steering atoms (low-rank fallback)."""
-    if D is None:
-        return _lowrank(K)
-    T = np.zeros_like(K)
-    for i in range(K.shape[0]):
-        U, s, _ = np.linalg.svd(K[i])
-        r = int(min(max_rank, np.sum(s >= 0.1 * s[0])))
-        idx = np.unique(np.argmax(np.abs(D[i].conj().T @ U[:, :r]), axis=0))
-        Pi = np.linalg.pinv(D[i][:, idx])
-        T[i] = D[i][:, idx] @ (Pi @ K[i] @ Pi.T) @ D[i][:, idx].T
+def _focus(K: np.ndarray, A: np.ndarray) -> np.ndarray:
+    """Energy of K [F, M, M] explained by each steering atom of A [F, M, P], summed over frequency."""
+    num = np.abs(np.sum(np.conj(A) * (K @ np.conj(A)), axis=1)) ** 2
+    return np.sum(num / np.sum(np.abs(A) ** 2, axis=1) ** 2, axis=0)
+
+
+def _strongest_point(K: np.ndarray, X: np.ndarray, k: np.ndarray, n: int = 31) -> np.ndarray:
+    """Position of the strongest scatterer: a grid over the array area, then three finer local grids."""
+    c, h = (X.max(0) + X.min(0)) / 2, 0.45 * (X.max(0) - X.min(0))
+    h = np.maximum(h, 0.45 * h.max())  # a linear array still needs some depth
+    unit = np.stack([g.ravel() for g in np.meshgrid(np.linspace(-1, 1, n), np.linspace(-1, 1, n))], 1)
+    pts = c + unit * h
+    best = pts[int(np.argmax(_focus(K, _steering(X, pts, k))))]
+    step = 2 * h / (n - 1)
+    fine = np.stack([g.ravel() for g in np.meshgrid(np.linspace(-1, 1, 7), np.linspace(-1, 1, 7))], 1)
+    for _ in range(3):
+        pts = best + fine * step
+        best = pts[int(np.argmax(_focus(K, _steering(X, pts, k))))]
+        step = step / 3
+    return best
+
+
+def _fit_points(K: np.ndarray, X: np.ndarray, k: np.ndarray, pts: list[np.ndarray]) -> np.ndarray:
+    """Least-squares fields [F, M, M, Q] of point scatterers at ``pts``, amplitude free per frequency."""
+    A = _steering(X, np.array(pts), k)
+    atoms = np.einsum("fmq,fnq->fmnq", A, A).reshape(K.shape[0], -1, len(pts))
+    sigma = np.linalg.pinv(atoms) @ K.reshape(K.shape[0], -1, 1)
+    return (atoms * np.swapaxes(sigma, 1, 2)).reshape(*K.shape, len(pts))
+
+
+def _model_T(K: np.ndarray, X: np.ndarray, k: np.ndarray, max_targets: int = 4) -> np.ndarray:
+    """Scene model T(f) = sum_q sigma_q(f) a_q a_q^T with a few point scatterers found greedily."""
+    pts: list[np.ndarray] = []
+    T, resid = np.zeros_like(K), K
+    energy = float(np.sum(np.abs(K) ** 2))
+    left = energy
+    for _ in range(max_targets):
+        pts.append(_strongest_point(resid, X, k))
+        parts = _fit_points(K, X, k, pts)
+        for _sweep in range(2 if len(pts) > 1 else 0):  # each point again, with the others removed
+            for q in range(len(pts)):
+                pts[q] = _strongest_point(K - parts.sum(-1) + parts[..., q], X, k)
+                parts = _fit_points(K, X, k, pts)
+        T_new = parts.sum(-1)
+        new_left = float(np.sum(np.abs(K - T_new) ** 2))
+        if len(pts) > 1 and left - new_left < 0.02 * energy:  # the extra point explains almost nothing
+            break
+        T, resid, left = T_new, K - T_new, new_left
+        if left < 1e-3 * energy:
+            break
     return T
 
 
@@ -86,46 +110,45 @@ def apply(ds: MWIDataset, **params: Any) -> MWIDataset:
     E = (ds.metadata or {}).get("empty_S")
     if E is not None:
         K = K - np.moveaxis(np.asarray(E, complex), 2, 0)
+    if ds.antenna_positions is None or len(ds.antenna_positions) != M or ds.frequencies is None:
+        raise ValueError("needs antenna positions and frequencies: set them in Geometry first.")
+    X = np.asarray(ds.antenna_positions, float)[:, :2]
+    k = 2 * np.pi * np.asarray(ds.frequencies, float) / float(ds.propagation_velocity)
     do_g = p["mode"] in ("gain_phase_only", "joint_alternating")
     do_c = p["mode"] in ("coupling_matrix", "joint_alternating") and p["coupling_bandwidth"] > 0
     B = _bands(M, int(p["coupling_bandwidth"])) if do_c else None
-    g = np.ones((K.shape[0], M), complex)
+    # One gain per antenna for the whole band. A gain per frequency could imitate the target itself.
+    g = np.ones(M, complex)
     C = np.broadcast_to(np.eye(M, dtype=complex), K.shape).copy()
-    Kc, D = K, _dictionary(ds)
+    Kc = K
     for _ in range(int(p["max_iters"])):
-        T = _model_T(Kc, D)
-        if do_g:  # K ~ diag(g) T diag(g): per-port LS with prior g=1, others fixed
-            for _m in range(2):
-                A = g[:, None, :] * T  # a_mn = g_n T_mn
-                num = np.sum(np.conj(A) * K_g(K, C), axis=2) + lam
-                g = num / (np.sum(np.abs(A) ** 2, axis=2) + lam)
-            g = g / np.mean(np.abs(g), axis=1, keepdims=True)
-            g = g * np.exp(-1j * np.angle(g[:, :1]))
+        T = _model_T(Kc, X, k)
+        if do_g:  # K ~ diag(g) T_c diag(g): least squares per antenna, others fixed, prior g = 1
+            T_c = C @ T @ np.swapaxes(C, 1, 2)
+            weight = lam * float(np.mean(np.sum(np.abs(T_c) ** 2, axis=(0, 2))))
+            for _m in range(5):
+                A = g[None, None, :] * T_c  # a_mn = g_n T_mn
+                target = (np.sum(np.conj(A) * K, axis=(0, 2)) + weight) / (np.sum(np.abs(A) ** 2, axis=(0, 2)) + weight)
+                g = 0.5 * (g + target)  # damped: the full step oscillates because g enters twice
+            g = g / np.mean(np.abs(g))
+            g = g * np.exp(-1j * np.angle(np.sum(g)))
+        Kg = K / (g[None, :, None] * g[None, None, :])
         if do_c:  # K_g ~ (I+dC) T (I+dC)^T -> linear in c_k
-            Kg = K_g_only(K, g)
             Acols = np.einsum("kab,fbc->fkac", B, T) + np.einsum("fab,kcb->fkac", T, B)  # [F,nb,M,M]
             Af = Acols.reshape(*Acols.shape[:2], -1)
             r = (Kg - T).reshape(Kg.shape[0], -1)
-            AhA = np.einsum("fkn,fln->fkl", np.conj(Af), Af) + lam * np.mean(np.abs(T) ** 2, axis=(1, 2))[:, None, None] * np.eye(len(B))
-            c = np.linalg.solve(AhA, np.einsum("fkn,fn->fk", np.conj(Af), r)[..., None])[..., 0]
+            AhA = np.einsum("fkn,fln->fkl", np.conj(Af), Af)
+            scale = np.real(np.trace(AhA, axis1=1, axis2=2)) / len(B)
+            c = np.linalg.solve(AhA + lam * scale[:, None, None] * np.eye(len(B)),
+                                np.einsum("fkn,fn->fk", np.conj(Af), r)[..., None])[..., 0]
             C = np.eye(M) + np.einsum("fk,kab->fab", c, B)
-        Kc = np.linalg.solve(C, K_g_only(K, g)) if do_c else K_g_only(K, g)
-        if do_c:
+            Kc = np.linalg.solve(C, Kg)
             Kc = np.swapaxes(np.linalg.solve(C, np.swapaxes(Kc, 1, 2)), 1, 2)
+        else:
+            Kc = Kg
     out = ds.copy()
     out.S = np.moveaxis(Kc, 0, 2)
     out.provenance = "derived"
-    out.calibration_info = {**(ds.calibration_info or {}), "insitu_gain": g, "insitu_coupling": C}
+    out.calibration_info = {**(ds.calibration_info or {}), "insitu_gain": np.broadcast_to(g, (K.shape[0], M)).copy(), "insitu_coupling": C}
     out.processing_history.append(f"insitu_mutual_coupling_cal({p['mode']}, bw={p['coupling_bandwidth']})")
     return out
-
-
-def K_g_only(K: np.ndarray, g: np.ndarray) -> np.ndarray:
-    """G^-1 K G^-1 for diagonal G given as [F,M]."""
-    return K / (g[:, :, None] * g[:, None, :])
-
-
-def K_g(K: np.ndarray, C: np.ndarray) -> np.ndarray:
-    """Coupling-corrected K used as the target in the gain LS (C^-1 K C^-T)."""
-    X = np.linalg.solve(C, K)
-    return np.swapaxes(np.linalg.solve(C, np.swapaxes(X, 1, 2)), 1, 2)

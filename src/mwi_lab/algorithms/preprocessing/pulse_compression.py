@@ -60,7 +60,5 @@ PARAMS = [
 def apply(ds: MWIDataset, reference: str = "mean", reference_channel: int = 0) -> MWIDataset:
     if ds.time_signals is None:
         raise ValueError("Pulse compression requires time_signals (run Frequency -> Time first).")
-    ref = None
-    if reference == "channel":
-        ref = ds.time_signals[min(max(0, reference_channel), ds.time_signals.shape[0] - 1)]
-    return pulse_compression_matched_filter(ds, reference_waveform=ref)
+    channel = min(max(0, reference_channel), ds.time_signals.shape[0] - 1) if reference == "channel" else None
+    return pulse_compression_matched_filter(ds, reference_channel=channel)

@@ -58,11 +58,11 @@ SPEC = AlgorithmManifest(
 
 PARAMS = [
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs", "int", 1, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
+    ParamSpec("n_freqs", "int", 8, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
 ]
 
 
-def run_adjoint_inversion(ds: MWIDataset, domain: ImagingDomain, freq_index: int = 0, n_freqs: int = 1) -> ReconstructionResult:
+def run_adjoint_inversion(ds: MWIDataset, domain: ImagingDomain, freq_index: int = 0, n_freqs: int = 8) -> ReconstructionResult:
     """Algorithm #14: Direct Inversion via Adjoint Operator chi_hat = A^H d."""
     A, d = build_linear_system(ds, domain, freq_index=freq_index, n_freqs=n_freqs)
     chi = A.conj().T @ d

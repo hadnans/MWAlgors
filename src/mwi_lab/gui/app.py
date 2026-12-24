@@ -164,6 +164,8 @@ class MWILabMainWindow(
         self._build_command_bar()
         self._build_docks()
         self._build_status_bar()
+        # Every dock open leaves a laptop screen about 340 px for the page itself.
+        self.apply_layout_preset("standard")
         self._restore_layout()
         if self.dataset is None:
             self.shell.activity_bar.workspace_requested.emit("home")
@@ -286,6 +288,7 @@ class MWILabMainWindow(
         )
         self.algorithms_panel.psf_requested.connect(self._on_open_psf)
         self.algorithms_panel.fix_requested.connect(self._on_next_step)
+        self.algorithms_panel.details_requested.connect(self._on_show_algorithm_details)
         self.algorithms_panel.set_next_step_provider(self._next_step_options, self._on_run_next_algorithm)
         self.algorithms_panel.btn_popout_result.clicked.connect(lambda: self._on_popout_result_window())
         self.pipelines_panel = PipelinesPanel(
@@ -490,6 +493,13 @@ class MWILabMainWindow(
         if self.state.clear_dataset():
             self.state.status_message.emit("Unloaded active dataset (press Undo / Ctrl+Z to restore).")
 
+    def _on_show_algorithm_details(self) -> None:
+        """Open the right-hand panel on what the selected algorithm does and needs."""
+        self.dock_properties.show()
+        self.dock_properties.raise_()
+        self.right_tabs.setCurrentWidget(self.property_inspector)
+        self._sync_properties()
+
     def _on_toggle_inspector(self) -> None:
         if getattr(self, "dock_properties", None) is not None:
             self.dock_properties.setVisible(not self.dock_properties.isVisible())
@@ -577,6 +587,7 @@ class MWILabMainWindow(
         markers_l.addLayout(btn_row)
 
         right_tabs.addTab(self.property_inspector, "Properties")
+        self.right_tabs = right_tabs
         right_tabs.addTab(markers_w, "Markers")
         self.dock_properties.setWidget(right_tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_properties)

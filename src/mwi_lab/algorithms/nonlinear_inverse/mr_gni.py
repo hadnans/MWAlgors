@@ -28,7 +28,9 @@ from mwi_lab.algorithms._core.results import finalize_chi_result, run_on_solver_
 from mwi_lab.algorithms._core.operators import (
     difference_operators,
     extract_data_and_operator,
+    match_data_scale,
     measured_mask,
+    require_2d,
     solve_data_plus_sparse,
     tikhonov_solve,
     weighted_smoothing,
@@ -81,8 +83,9 @@ def run_mr_gni(
 ) -> ReconstructionResult:
     """Algorithm #8: Multiplicative Regularized Gauss-Newton Inversion (MR-GNI) with optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
-    fi_single = freq_index if freq_index >= 0 else ds.n_freq // 2
-    hop_indices = select_frequency_indices(ds, freq_index=fi_single, n_freqs=int(n_freqs_hop))
+    require_2d(domain, SPEC.name)
+    hop_indices = select_frequency_indices(ds, freq_index=freq_index, n_freqs=int(n_freqs_hop))
+    scale_note: str | None = None
     ny, nx = domain.grid_shape[:2]
     n_cells = ny * nx
 
@@ -94,6 +97,8 @@ def run_mr_gni(
 
     for stage_idx, fi in enumerate(hop_indices):
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        F_mat, note = match_data_scale(ds, op, F_mat)
+        scale_note = scale_note or note
         rows = measured_mask(ds).T.ravel()
         d_vec = F_mat.T.ravel()[rows]
         norm_d = float(np.sum(np.abs(d_vec) ** 2)) + 1e-18
@@ -101,48 +106,67 @@ def run_mr_gni(
         if stage_idx == 0 or chi is None:
             chi = tikhonov_solve(op.born_linear_matrix()[rows], d_vec, 0.05)
 
-        for _ in range(max(1, n_iter)):
+        def simulate(c: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
             # G_D is symmetric, so one factorisation of I - G_D diag(chi) gives the total field
             # and, through its transpose, the total Green's function to the sensors.
-            both = np.linalg.solve(I_mat - op.G_D * chi[None, :], np.hstack([op.E_inc, op.G_S.T]))
+            both = np.linalg.solve(I_mat - op.G_D * c[None, :], np.hstack([op.E_inc, op.G_S.T]))
             E_tot, G_S_tot = both[:, : op.n_sensors], both[:, op.n_sensors :].T
-            F_sim = op.G_S @ (chi[:, None] * E_tot)
-            r_vec = (F_sim - F_mat).T.ravel()[rows]
-            f_data = float(np.sum(np.abs(r_vec) ** 2)) / norm_d
-            hist.append(f_data)
+            r = (op.G_S @ (c[:, None] * E_tot) - F_mat).T.ravel()[rows]
+            return E_tot, G_S_tot, r, float(np.sum(np.abs(r) ** 2)) / norm_d
 
-            M = op.n_sensors
+        def gradient_sq(c: np.ndarray) -> np.ndarray:
+            return np.abs(Dx @ c) ** 2 + np.abs(Dy @ c) ** 2
+
+        def physical(c: np.ndarray) -> np.ndarray:
+            return np.maximum(c.real, -0.9) + 1j * np.minimum(c.imag, 0.0)
+
+        chi = physical(chi)
+        E_tot, G_S_tot, r_vec, f_data = simulate(chi)
+        M = op.n_sensors
+        for _ in range(max(1, n_iter)):
+            hist.append(f_data)
             J = np.empty((M * M, n_cells), dtype=np.complex128)
             for j in range(M):
                 J[j * M : (j + 1) * M, :] = G_S_tot * E_tot[:, j][None, :]
-
             J = J[rows]
 
-            gx = Dx @ chi
-            gy = Dy @ chi
-            g_sq = np.abs(gx) ** 2 + np.abs(gy) ** 2
-            g_scale = max(float(np.mean(g_sq)), 1e-8)
-            delta_sq = max(f_data * g_scale, 1e-6 * g_scale)
-            b_w = g_scale / (g_sq + delta_sq)
-            L_reg = weighted_smoothing(Dx, Dy, b_w)
-
-            jhj_scale = max(float(np.sum(np.abs(J) ** 2)) / max(1, n_cells), 1e-12)
-            lam = max(f_data, 1e-3) * 0.15 * jhj_scale
+            # Weighted-L2 factor F_reg = mean((|grad chi|^2 + d2) / (|grad chi_n|^2 + d2)), equal to 1 at chi_n.
+            g_sq = gradient_sq(chi)
+            delta_sq = max(f_data * float(np.mean(g_sq)), 1e-12)
+            L_reg = weighted_smoothing(Dx, Dy, 1.0 / (g_sq + delta_sq))
+            lam = f_data * norm_d / n_cells
+            damping = 1e-3 * float(np.sum(np.abs(J) ** 2)) / n_cells
             rhs = -(J.conj().T @ r_vec) - lam * (L_reg @ chi)
-            d_chi = solve_data_plus_sparse(J, lam * L_reg + 1e-3 * jhj_scale * eye_n, rhs)
-            chi = chi + 0.5 * d_chi
-            chi = np.maximum(chi.real, -0.9) + 1j * np.minimum(chi.imag, 0.0)
+            d_chi = solve_data_plus_sparse(J, lam * L_reg + damping * eye_n, rhs)
+
+            # Accept a step only if the multiplicative cost F_data * F_reg goes down.
+            step = 1.0
+            while step > 0.02:
+                trial = physical(chi + step * d_chi)
+                state = simulate(trial)
+                if state[3] * float(np.mean((gradient_sq(trial) + delta_sq) / (g_sq + delta_sq))) < f_data:
+                    break
+                step *= 0.5
+            else:
+                break  # no descent left at this frequency
+            chi = trial
+            E_tot, G_S_tot, r_vec, f_data = state
+        hist.append(f_data)
 
     assert chi is not None
-    return finalize_chi_result(
+    res = finalize_chi_result(
         "mr_gni",
         "Multiplicative Regularized Gauss-Newton (MR-GNI)",
         chi,
         ds,
         domain,
-        {"n_iter": n_iter, "freq_index": fi_single, "n_freqs_hop": len(hop_indices)},
+        {"n_iter": n_iter, "freq_index": freq_index, "n_freqs_hop": len(hop_indices)},
         history=hist,
     )
+
+    if scale_note:
+        res.warnings.append(scale_note)
+    return res
 
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:

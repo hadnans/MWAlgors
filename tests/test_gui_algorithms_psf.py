@@ -59,6 +59,7 @@ def test_legend_click_toggles_curve(qapp):
 
 def test_browser_groups_by_role_and_filters_by_lane(win):
     ap = win.algorithms_panel
+    ap.cb_task.setCurrentIndex(ap.cb_task.findText("All algorithms"))
     roles = [ap.tree_algos.topLevelItem(i).text(0) for i in range(ap.tree_algos.topLevelItemCount())]
     assert any(r.startswith("Imaging") for r in roles) and any(r.startswith("Regularized") for r in roles)
     ap.cb_category.setCurrentIndex(ap.cb_category.findData("time_traces"))

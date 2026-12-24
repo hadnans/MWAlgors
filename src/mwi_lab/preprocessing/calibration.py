@@ -12,6 +12,7 @@ import skrf as rf
 from skrf.calibration import SOLT, TRL, NISTMultilineTRL
 from skrf.calibration.deembedding import IEEEP370_SE_NZC_2xThru
 
+from mwi_lab import C0
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.core.setup_ops import clear_time_data
 from mwi_lab.preprocessing.reference import SUBTRACTION_MARKS
@@ -122,6 +123,13 @@ def apply_solt_calibration(
         thru_s[:, 1, 0] = 1.0
         ideal_thru = rf.Network(frequency=freq, s=thru_s)
     if measured_thru is None:
+        # Without a thru the transmission terms are unknown. That is harmless only for perfect ports.
+        worst = max(
+            float(np.max(np.abs(np.asarray(m.s)[:, [0, 1], [0, 1]] - np.asarray(i.s)[:, [0, 1], [0, 1]])))
+            for m, i in ((measured_short, ideal_short), (measured_open, ideal_open), (measured_load, ideal_load))
+        )
+        if worst > 0.05:
+            raise ValueError("2-port SOLT needs a measured thru: load one, or calibrate reflection only (1-port).")
         measured_thru = ideal_thru
 
     cal = SOLT(
@@ -154,8 +162,15 @@ def apply_trl_calibration(
         thru_s[:, 1, 0] = 1.0
         ideal_thru = rf.Network(frequency=freq, s=thru_s)
         ideal_refl = rf.Network(frequency=freq, s=-np.eye(2)[None, :, :] * np.ones((len(freq), 1, 1)))
+        # The ideal line only selects the root of the solution. It must not contain the fixture, so the raw
+        # measurement cannot be used. None = "about 90 degrees" in scikit-rf.
+        ideal_line = None
+        if line_lengths_m:
+            delay_s = float(line_lengths_m[0]) * np.sqrt(er_est) / C0
+            line_s = thru_s * np.exp(-2j * np.pi * freq.f * delay_s)[:, None, None]
+            ideal_line = rf.Network(frequency=freq, s=line_s)
         cal = TRL(
-            ideals=[ideal_thru, ideal_refl, measured_lines[0]],
+            ideals=[ideal_thru, ideal_refl, ideal_line],
             measured=[measured_thru, measured_reflect, measured_lines[0]],
         )
     else:

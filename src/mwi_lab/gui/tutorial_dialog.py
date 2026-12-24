@@ -71,9 +71,9 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         "Step 5 of 7 — Run Algorithms, Multi-Window View & 2D/3D Slices",
         "algorithms",
         """<h3>5. Reconstruct, Compare in Multiple Windows & Sweep 3D Slices</h3>
-        <p>In the <b>Algorithms</b> tab, filter by workflow stage or input lane and click <b>Run Selected Algorithm</b>:</p>
+        <p>In the <b>Algorithms</b> tab, choose an algorithm (the <b>Recommended</b> list is a good start), change its settings if you want, and press <b>Run</b>:</p>
         <ul>
-          <li><b>Multiple Independent Windows:</b> Click <b>Pop Out Window</b> (or enable <b>New window per run</b>) to keep multiple algorithm results open side by side.</li>
+          <li><b>Multiple Independent Windows:</b> Click <b>Pop out</b> (or tick <b>New window per run</b> under <b>Display</b>) to keep multiple algorithm results open side by side.</li>
           <li><b>2D Slices & Montage:</b> For 3D reconstructions (<code>Nz &gt; 1</code> in Geometry), scrub smoothly across Z, Y, or X slices, or click <b>2D Montage</b> to view 6/9/12 slices in one grid.</li>
           <li><b>3D Interactive Volume:</b> Click <b>3D View (Plotly)</b> to inspect the full 3D volume with spherical ROI in your browser.</li>
         </ul>""",

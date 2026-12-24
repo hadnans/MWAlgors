@@ -84,5 +84,4 @@ def analyze(ds: MWIDataset, **params: Any) -> dict:
     for k in ("passivity", "reciprocity", "causality", "snr"):
         if out.get(f"{k}_ok") is False:
             warns.append(f"{k} check failed")
-    ds.processing_history.append(f"sparam_physicality_audit(all_ok={out['all_ok']})")
     return out

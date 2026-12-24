@@ -43,13 +43,39 @@ def extract_data_and_operator(
     return op, F, d
 
 
+def require_2d(domain: ImagingDomain, name: str) -> None:
+    if domain.nz > 1:
+        raise ValueError(f"{name} solves a 2D cross-section. Set Nz = 1 in Geometry, or use a beamforming method for 3D.")
+
+
+def match_data_scale(ds: MWIDataset, op: Forward2DTMOperator, F: np.ndarray) -> tuple[np.ndarray, str | None]:
+    """Bring data without an absolute calibration to a scale the nonlinear 2D solvers can work with.
+
+    A quick linear inversion gives the peak contrast the data would imply. If that is physically
+    impossible (huge, negative permittivity, or gain in a lossless background), the amplitude and phase
+    reference of S are not those of the 2D model. The data are then rescaled to a weak contrast and
+    a warning text is returned: the shape and position mean something, the contrast values do not.
+    """
+    rows = measured_mask(ds).T.ravel()
+    chi = tikhonov_solve(op.born_linear_matrix()[rows], F.T.ravel()[rows], 0.05)
+    c = complex(chi[int(np.argmax(np.abs(chi)))])
+    gain = float(ds.conductivity_bg) == 0.0 and c.imag > 0.5 * abs(c)
+    if abs(c) == 0.0 or not (abs(c) > 10.0 or c.real < -1.0 or gain):
+        return F, None
+    return F * (0.3 / c), (
+        "The S-parameters are not on the absolute scale of the 2D field model, so they were rescaled. "
+        "Use the position and shape; the permittivity values are only relative."
+    )
+
+
 def measured_mask(ds: MWIDataset) -> np.ndarray:
     """Boolean [M_rx, M_tx]: True where the antenna pair was measured.
 
     Unmeasured pairs are stored as zeros in ``S``. They are not readings of a zero field, so the
     solvers must leave them out of the data misfit.
     """
-    assert ds.S is not None
+    if ds.S is None:
+        raise ValueError("Inverse scattering solvers need the complex S-parameters S(f); this dataset only has time traces.")
     if ds.tx_rx_pairs is None:
         return np.ones(ds.S.shape[:2], dtype=bool).T
     mask = np.zeros(ds.S.shape[:2], dtype=bool)
@@ -58,7 +84,7 @@ def measured_mask(ds: MWIDataset) -> np.ndarray:
 
 
 def select_frequency_indices(ds: MWIDataset, freq_index: int = 0, n_freqs: int = 1) -> list[int]:
-    """`n_freqs == 1` -> [freq_index]; otherwise `n_freqs` indices evenly spread over the band."""
+    """`n_freqs == 1` -> [freq_index] (negative counts from the end); otherwise `n_freqs` indices evenly spread over the band."""
     nf = max(1, int(ds.n_freq))
     if n_freqs <= 1:
         fi = freq_index if freq_index >= 0 else nf + freq_index

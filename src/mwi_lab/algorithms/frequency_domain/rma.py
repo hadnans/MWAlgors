@@ -112,39 +112,32 @@ def run_rma(
     n_kz = max(ds.n_freq, 64)
     kz_uniform = np.linspace(max(kz_min, 1e-3), kz_max, n_kz, dtype=np.float64)
 
-    # Target plane z_tgt (use imaging z0 or mean z of domain)
-    z_tgt = float(np.mean(domain.z))
-    dz = abs(z_tgt - z0)
-
-    S_stolt = np.zeros((pad_y, pad_x, n_kz), dtype=np.complex128)
+    # Remove the delay to the middle of the image before interpolating over k. What is left varies
+    # slowly with k, so linear interpolation is accurate even with few frequencies.
+    depth = np.abs(np.atleast_1d(np.asarray(domain.z, dtype=np.float64)) - z0)
+    d_ref = float(np.mean(depth))
     kr2 = KX ** 2 + KY ** 2
+    kz_meas = np.sqrt(np.maximum(4.0 * k ** 2 - kr2[..., None], 0.0))
+    S_ref = S_kxy * np.exp(1j * kz_meas * d_ref)
+    S_stolt = np.zeros((pad_y, pad_x, n_kz), dtype=np.complex128)
     for iy in range(pad_y):
         for ix in range(pad_x):
             k_req = 0.5 * np.sqrt(kz_uniform ** 2 + kr2[iy, ix])
             valid = (k_req >= k[0]) & (k_req <= k[-1])
-            if not np.any(valid):
-                continue
-            spec = S_kxy[iy, ix, :]
-            interp_re = np.interp(k_req[valid], k, spec.real)
-            interp_im = np.interp(k_req[valid], k, spec.imag)
-            # Phase shift to target slice plane z_tgt
-            S_stolt[iy, ix, valid] = (interp_re + 1j * interp_im) * np.exp(+1j * kz_uniform[valid] * dz)
+            if np.any(valid):
+                S_stolt[iy, ix, valid] = np.interp(k_req[valid], k, S_ref[iy, ix])
 
-    # 3. Centered Inverse FFT in (kx, ky) and coherent sum over kz at z_tgt
-    img_pad = np.fft.fftshift(np.fft.ifft2(np.fft.ifftshift(S_stolt, axes=(0, 1)), axes=(0, 1)), axes=(0, 1))
-    img_centered = np.sum(img_pad, axis=-1)
-
-    # Centered spatial coordinates matching the padded grid
-    cx = 0.5 * (xs[0] + xs[-1])
-    cy = 0.5 * (ys[0] + ys[-1])
-    ax_x = (np.arange(pad_x) - (y_off * 0 + x_off + (nx_a - 1) / 2.0)) * dx_a + cx
-    ax_y = (np.arange(pad_y) - (y_off + (ny_a - 1) / 2.0)) * dy_a + cy
-
-    from scipy.interpolate import RegularGridInterpolator
-    interp_r = RegularGridInterpolator((ax_y, ax_x), img_centered.real, bounds_error=False, fill_value=0.0)
-    interp_i = RegularGridInterpolator((ax_y, ax_x), img_centered.imag, bounds_error=False, fill_value=0.0)
-    pts_2d = domain.points[:, [1, 0]]
-    complex_img = (interp_r(pts_2d) + 1j * interp_i(pts_2d)).reshape(domain.grid_shape)
+    # 3. Inverse transform straight onto the image grid, for every depth. Evaluating the Fourier sum
+    # at the pixels avoids interpolating an image sampled only as finely as the antenna spacing.
+    ax_x = xs[0] + (np.arange(pad_x) - x_off) * dx_a
+    ax_y = ys[0] + (np.arange(pad_y) - y_off) * dy_a
+    x_img, y_img = np.asarray(domain.x, dtype=np.float64), np.asarray(domain.y, dtype=np.float64)
+    to_x = np.exp(1j * np.outer(x_img - ax_x[pad_x // 2], kx)) / pad_x
+    to_y = np.exp(1j * np.outer(y_img - ax_y[pad_y // 2], ky)) / pad_y
+    to_x[(x_img < ax_x[0]) | (x_img > ax_x[-1])] = 0.0  # the transform repeats outside the padded aperture
+    to_y[(y_img < ax_y[0]) | (y_img > ax_y[-1])] = 0.0
+    slices = S_stolt @ np.exp(1j * np.outer(kz_uniform, depth - d_ref))  # [ky, kx, nz]
+    complex_img = np.einsum("yk,kqz,xq->yxz", to_y, slices, to_x, optimize=True).reshape(domain.grid_shape)
 
     return make_result(
         "rma",
@@ -152,7 +145,7 @@ def run_rma(
         domain,
         ds,
         np.abs(complex_img) ** 2,
-        {"oversample": oversample, "z_slice_m": z_tgt},
+        {"oversample": oversample, "z_slice_m": float(np.mean(domain.z))},
         complex_image=complex_img,
     )
 

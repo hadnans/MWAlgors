@@ -67,13 +67,24 @@ def run(ds: MWIDataset, domain: ImagingDomain, subarray_frac: float = 0.5, auto_
     eps = float(np.clip(sv_epsilon, 1e-6, L - 1e-6))
     a0 = np.ones(L)
     out = np.zeros(n_pix)
-    for s0 in range(0, n_pix, _CHUNK):
-        sl = slice(s0, min(s0 + _CHUNK, n_pix))
+    chunk = max(1, min(_CHUNK, int(100e6 / (16 * m * m))))
+    row = np.arange(L)
+    for s0 in range(0, n_pix, chunk):
+        sl = slice(s0, min(s0 + chunk, n_pix))
         tc = tau[sl]
         idx = np.clip(np.rint((tc - t[0]) / dt).astype(np.int64)[:, :, None] + offs, 0, t.size - 1)
         X = sig[ch, idx].astype(np.complex128)
         X[~((tc >= t[0]) & (tc <= t[-1]))] = 0.0
-        R = sum(X[:, l:l + L] @ np.conj(np.swapaxes(X[:, l:l + L], 1, 2)) for l in range(n_sub)) / (n_sub * offs.size)
+        # Sum of all L x L subarray covariances: entry (i, i + k) is a run of n_sub values along diagonal k.
+        full = X @ np.conj(np.swapaxes(X, 1, 2))
+        R = np.empty((X.shape[0], L, L), dtype=np.complex128)
+        for k in range(L):
+            diag = np.cumsum(np.diagonal(full, offset=k, axis1=1, axis2=2), axis=1)
+            run = diag[:, n_sub - 1 : n_sub - 1 + L - k].copy()
+            run[:, 1:] -= diag[:, : L - k - 1]
+            R[:, row[: L - k], row[k:]] = run
+            R[:, row[k:], row[: L - k]] = np.conj(run)
+        R /= n_sub * offs.size
         R = 0.5 * (R + J @ np.conj(R) @ J)
         tr = np.real(np.trace(R, axis1=1, axis2=2))
         ok = tr > 1e-24

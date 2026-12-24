@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QMainWindow
 
 _ORG = "mwi_lab"
 _APP = "mwi_lab"
-STATE_VERSION = 2
+STATE_VERSION = 3  # raise it when the default layout changes: older saved dock layouts are then ignored
 
 
 def _os_headless() -> bool:

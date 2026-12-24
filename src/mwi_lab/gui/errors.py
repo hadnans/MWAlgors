@@ -45,6 +45,19 @@ def clear_captured_errors() -> None:
 
 #: (pattern, title, plain text, action id). First match wins. An action id is a page id or a window handler.
 _EXPLANATIONS: tuple[tuple[str, str, str, Optional[str]], ...] = (
+    (r"contain(s)? .*invalid values|NaN/Inf", "The data has invalid values",
+     "Some readings are missing or infinite (NaN). Open Validation to see which antenna pair, then export that "
+     "measurement again or leave the pair out.", "data.validation"),
+    (r"are all zero", "The data is empty",
+     "Every reading is zero. Check that the right files were loaded, and that the empty scan is not the same file "
+     "as the target scan.", None),
+    (r"non-uniform frequency grid|uniformly spaced frequency", "The frequency steps are uneven",
+     "This algorithm needs equal frequency steps. Use one that reads the spectrum directly, such as "
+     "Backpropagation (BPA), or measure with a linear sweep.", None),
+    (r"strictly ascending|single frequency", "One frequency is not enough",
+     "This algorithm needs a frequency sweep. Measure several frequencies or pick another algorithm.", None),
+    (r"no stable solution|invalid numbers with these settings", "These settings do not work",
+     "The calculation became unstable. Reset the settings, or increase the smoothing or loading value.", None),
     (r"antenna_positions|antenna positions", "Antenna positions are missing",
      "The app does not know where the antennas are. Open Geometry and add their positions.", "imaging.geometry"),
     (r"empty scan is missing", "The empty scan does not match",
@@ -71,6 +84,7 @@ _EXPLANATIONS: tuple[tuple[str, str, str, Optional[str]], ...] = (
 
 _ACTION_TEXT = {
     "imaging.geometry": "Open Geometry",
+    "data.validation": "Open Validation",
     "signal.preprocessing": "Open Preprocessing",
     "_on_auto_prepare_time_domain": "Convert to time signals",
     "_on_load_single_file": "Open another file",

@@ -26,7 +26,7 @@ from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import finalize_chi_result, run_on_solver_grid
-from mwi_lab.algorithms._core.operators import extract_data_and_operator, measured_mask
+from mwi_lab.algorithms._core.operators import extract_data_and_operator, match_data_scale, measured_mask, require_2d
 
 KIND = "image"
 
@@ -65,7 +65,7 @@ PARAMS = [
     ParamSpec("n_iter", "int", 20, min=1, max=500, step=1, help="Iterations per frequency stage."),
     ParamSpec("step_size", "float", 0.4, min=0.001, max=5.0, step=0.01, help="Level-set evolution step size (larger = faster but less stable)."),
     ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used when n_freqs_hop=1 (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs_hop", "int", 1, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
+    ParamSpec("n_freqs_hop", "int", 3, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
 ]
 
 
@@ -77,18 +77,21 @@ def run_level_set(
     n_iter: int = 20,
     step_size: float = 0.4,
     freq_index: int = -1,
-    n_freqs_hop: int = 1,
+    n_freqs_hop: int = 3,
 ) -> ReconstructionResult:
     """Algorithm #9: Level Set Shape Reconstruction with optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
-    fi_single = freq_index if freq_index >= 0 else ds.n_freq // 2
-    hop_indices = select_frequency_indices(ds, freq_index=fi_single, n_freqs=int(n_freqs_hop))
+    require_2d(domain, SPEC.name)
+    hop_indices = select_frequency_indices(ds, freq_index=freq_index, n_freqs=int(n_freqs_hop))
+    scale_note: str | None = None
     ny, nx = domain.grid_shape[:2]
     phi: np.ndarray | None = None
     hist: list[float] = []
 
     for stage_idx, fi in enumerate(hop_indices):
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
+        F_mat, note = match_data_scale(ds, op, F_mat)
+        scale_note = scale_note or note
         mask = measured_mask(ds)
         F_mat = F_mat * mask
         if stage_idx == 0 or phi is None:
@@ -125,7 +128,7 @@ def run_level_set(
     assert phi is not None
     H = (phi >= 0.0).astype(np.float64)
     chi_final = (chi_in * H + chi_out * (1.0 - H)).ravel()
-    return finalize_chi_result(
+    res = finalize_chi_result(
         "level_set",
         "Level Set Shape Reconstruction",
         chi_final,
@@ -135,6 +138,10 @@ def run_level_set(
         history=hist,
         metadata={"phi": phi},
     )
+
+    if scale_note:
+        res.warnings.append(scale_note)
+    return res
 
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:

@@ -53,7 +53,7 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
+    ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used. Negative: the whole band for a near-field scan; counts from the end (-1 = last) for a far-field pattern."),
     ParamSpec("mode", "choice", "auto", choices=("auto", "far_field", "near_field"), help="far_field = 2D IFFT of angular F(u,v); near_field = phase backpropagation; auto picks near_field when target plane differs in Z from the aperture."),
 ]
 
@@ -72,33 +72,41 @@ def run_holography(
         raise ValueError("Holography requires complex S, frequencies, and angular/planar grid coordinates.")
     ch_S = ds.get_channel_S()
     assert ch_S is not None
-    fi = freq_index if freq_index >= 0 else ds.n_freq // 2
+    fi = int(np.clip(freq_index if freq_index >= 0 else ds.n_freq + freq_index, 0, ds.n_freq - 1))
     freq = float(ds.frequencies[fi])
     lam = float(ds.propagation_velocity) / freq
 
     # Interpret 2D coordinates on a rectilinear grid (u, v) or (x, y)
     pos = ds.antenna_positions
+    tx_pos, rx_pos = ds.get_tx_rx_positions()  # one row per channel, like ch_S
     ux = np.unique(np.round(pos[:, 0], 6))
     uy = np.unique(np.round(pos[:, 1], 6))
-    use_near_field = (mode == "near_field") or (
-        mode == "auto" and pos.shape[1] >= 3 and np.ptp(pos[:, 2]) < 1e-4
-        and abs(float(np.mean(domain.z)) - float(np.mean(pos[:, 2]))) > 1e-4
+    on_grid = ux.size * uy.size == pos.shape[0] and ux.size >= 2 and uy.size >= 2
+    one_way_grid = on_grid and ch_S.shape[0] == pos.shape[0]
+    # A far-field pattern F(u, v) needs one value per grid point, with the samples in the image plane.
+    # Everything else (rings, lines, multistatic scans, a plane in front of the target) is a near-field scan.
+    use_near_field = mode == "near_field" or (
+        mode == "auto"
+        and (not one_way_grid or abs(float(np.mean(domain.z)) - float(np.mean(pos[:, 2]))) > 1e-4)
     )
+    if not use_near_field and ch_S.shape[0] != pos.shape[0]:
+        raise ValueError("Far-field holography needs one channel per antenna position (monostatic); use near_field.")
     if use_near_field:
-        # Near-field wideband phase backpropagation (coherent monostatic matched filter)
+        # Near-field wideband phase backpropagation over the path Tx -> pixel -> Rx
         pts = domain.points
-        R = np.linalg.norm(pos[:, None, :] - pts[None, :, :], axis=-1)  # [M, P]
+        R = np.linalg.norm(tx_pos[:, None, :] - pts[None, :, :], axis=-1)  # [M, P]
+        R = R + np.linalg.norm(rx_pos[:, None, :] - pts[None, :, :], axis=-1)
         vel = float(ds.propagation_velocity)
         if ds.n_freq > 1 and freq_index < 0:
             acc = np.zeros(pts.shape[0], dtype=np.complex128)
             for k_idx in range(ds.n_freq):
                 kw = 2.0 * np.pi * float(ds.frequencies[k_idx]) / vel
-                acc += ch_S[:, k_idx] @ np.exp(+1j * 2.0 * kw * R)
+                acc += ch_S[:, k_idx] @ np.exp(+1j * kw * R)
             A_res = (acc / ds.n_freq).reshape(domain.grid_shape)
         else:
             kw = 2.0 * np.pi * freq / vel
-            A_res = (ch_S[:, fi] @ np.exp(+1j * 2.0 * kw * R)).reshape(domain.grid_shape)
-    elif mode != "near_field" and ux.size * uy.size == pos.shape[0] and ux.size >= 2 and uy.size >= 2:
+            A_res = (ch_S[:, fi] @ np.exp(+1j * kw * R)).reshape(domain.grid_shape)
+    elif on_grid:
         sort_idx = np.lexsort((np.round(pos[:, 0], 6), np.round(pos[:, 1], 6)))
         F_uv = ch_S[sort_idx, fi].reshape(uy.size, ux.size)
         A_xy = np.fft.fftshift(np.fft.ifft2(np.fft.ifftshift(F_uv)))

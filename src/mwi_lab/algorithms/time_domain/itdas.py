@@ -22,6 +22,8 @@ import numpy as np
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
+from scipy.ndimage import gaussian_filter1d
+
 from mwi_lab.algorithms._core.delays import compute_bistatic_delays, interpolate_traces_at_delays
 from mwi_lab.algorithms._core.results import make_result
 
@@ -62,6 +64,21 @@ PARAMS = [
 ]
 
 
+def pulse_sigma_samples(env: np.ndarray) -> float:
+    """Gaussian width of the echo pulse in samples, from the half-height width of the strongest echoes.
+
+    The narrower channels are used, because overlapping echoes only ever widen a pulse.
+    """
+    widths = []
+    for trace in env:
+        i = int(np.argmax(trace))
+        below = trace < 0.5 * trace[i]
+        if trace[i] <= 0 or not below[:i].any() or not below[i:].any():
+            continue
+        widths.append(int(np.argmax(below[i:])) + int(np.argmax(below[: i + 1][::-1])) - 1)
+    return max(float(np.percentile(widths, 25)), 1.0) / 2.3548 if widths else 0.0
+
+
 def run_itdas(
     ds: MWIDataset,
     domain: ImagingDomain,
@@ -92,18 +109,24 @@ def run_itdas(
     valid = (tau >= t[0]) & (tau <= t[-1])
     idx_bin = np.clip(np.rint((tau - t0) / dt).astype(np.int64), 0, n_t - 1)  # [P, M]
 
+    sigma = pulse_sigma_samples(D)
+
+    def blur(traces: np.ndarray) -> np.ndarray:
+        """Give a point echo the width of the measured pulse; MLEM needs it to match the data."""
+        return gaussian_filter1d(traces, sigma, axis=1, mode="constant") if sigma > 0 else traces
+
     def forward_project(img_flat: np.ndarray) -> np.ndarray:
         """Splat pixel intensities into time-domain channels at round-trip delays."""
         sim = np.zeros((m, n_t), dtype=np.float64)
         for ch in range(m):
             v_ch = valid[:, ch]
             if np.any(v_ch):
-                np.add.at(sim[ch], idx_bin[v_ch, ch], img_flat[v_ch])
-        return sim
+                sim[ch] = np.bincount(idx_bin[v_ch, ch], weights=img_flat[v_ch], minlength=n_t)
+        return blur(sim)
 
     def backproject(traces: np.ndarray) -> np.ndarray:
         """Backproject nonnegative traces using DAS or rectified DMAS."""
-        samp = interpolate_traces_at_delays(traces, t, tau)
+        samp = interpolate_traces_at_delays(blur(traces), t, tau)
         if not use_dmas:
             return np.maximum(np.sum(samp, axis=1), 0.0)
         s_root = np.sqrt(np.maximum(samp, 0.0))
@@ -114,7 +137,14 @@ def run_itdas(
     F_U = np.maximum(forward_project(U_img), 1e-12)
     B_U = np.maximum(backproject(np.ones_like(D)), 1e-12)
 
-    img = np.maximum(backproject(D), 1e-12)
+    # Any positive start is valid for MLEM. The coherent image uses the phase that |s(t)| throws away,
+    # which keeps the crossing points of two echoes' envelopes from starting out as false targets.
+    aligned = interpolate_traces_at_delays(ds.time_signals, t, tau)
+    img = np.abs(np.sum(aligned, axis=1)).astype(np.float64)
+    if use_dmas:
+        root = np.sqrt(np.abs(aligned)) * np.exp(1j * np.angle(aligned))
+        img = 0.5 * np.abs(np.sum(root, axis=1) ** 2 - np.sum(root ** 2, axis=1))
+    img = np.maximum(img, 1e-6 * float(np.max(img)) + 1e-30)
     history: list[float] = []
     for _ in range(max(1, n_iter)):
         F_I = np.maximum(forward_project(img), 1e-12)
@@ -131,7 +161,7 @@ def run_itdas(
         domain,
         ds,
         img ** 2,
-        {"n_iter": n_iter, "use_dmas": use_dmas},
+        {"n_iter": n_iter, "use_dmas": use_dmas, "pulse_sigma_samples": sigma},
         warnings=warnings,
     )
     res.convergence_history = history
