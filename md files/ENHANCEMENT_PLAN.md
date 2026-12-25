@@ -196,7 +196,7 @@ So below 15 paths the text must say "a second target could be missed", never "on
 
 **5.1 Robust image** (Opus). ✓ **done 25 Dec, see CHANGELOG.** New algorithm `robust_image`: equal-energy channels, back-projection, times the coherence factor. Accept: beats DAS in the drifted cases of 1.4 and is nowhere more than 3 points worse.
 
-**5.2 εr search** (Sonnet, after 5.1). Rebuild `autofocus_velocity_sweep` on 3.1: choose the εr with the strongest coherent peak on equal-energy channels. Medium confirmed: no search. Medium picked from a list: ±25 % (not tested on its own). "Not sure": 0.5–2× the set value. Do not use sharpness or entropy (they fail on few paths). Warn when the best value lies at the end of the range or the curve is flat.
+**5.2 εr search** (Sonnet, after 5.1). ✓ **done 25 Dec.** Rebuild `autofocus_velocity_sweep` on 3.1: choose the εr with the strongest coherent peak on equal-energy channels. Medium confirmed: no search. Medium picked from a list: ±25 % (not tested on its own). "Not sure": 0.5–2× the set value. Do not use sharpness or entropy (they fail on few paths). Warn when the best value lies at the end of the range or the curve is flat.
 
 **5.3 Drift-aware subtraction** (Opus). ✓ **done 25 Dec.** New mode of the recipe step `subtract` in `preprocessing/reference.py`: per channel remove from the difference what looks like a gain or delay change of the empty scan `D`:
 
@@ -207,11 +207,11 @@ It hurts when the leftovers are echoes, so decide by the median over the channel
 - From 7 paths up: use it above 80 %.
 - Below 7 paths: make both pictures and take the one with the higher coherent peak, both inside the scramble loop (3 clean paths: 98 against 85 % hits).
 
-**5.4 Use repeats** (Sonnet). `io/multi_s2p.py` keeps one of two files with the same pair. Keep all: average them, store the difference as repeatability per frequency, and let `usable_band` drop frequencies where the repeat differs more than the target signal. Change the note in `import_dialog.py: coverage` ("only one of them will be kept").
+**5.4 Use repeats** (Sonnet). ✓ **done 25 Dec.** `io/multi_s2p.py` keeps one of two files with the same pair. Keep all: average them, store the difference as repeatability per frequency, and let `usable_band` drop frequencies where the repeat differs more than the target signal. Change the note in `import_dialog.py: coverage` ("only one of them will be kept").
 
-**5.5 Use the reflections** (Opus). S11 and S22 of two-port files are kept only in metadata. Offer them as extra paths (antenna to itself) after calibration. Keep only if 1.4 improves.
+**5.5 Use the reflections** (Opus). ✓ **done 25 Dec.** S11 and S22 of two-port files are kept only in metadata. Offer them as extra paths (antenna to itself) after calibration. Keep only if 1.4 improves.
 
-**5.6 Automatic λ** (Sonnet). `lambda_rule` exists only in born_tikhonov. Offer it in wiener, tsvd, tv, fista and ista through `_core/regularization.py: choose_lambda`, and make it the default where 1.4 improves (born 5 mm, wiener 7 mm, tv 9 mm off at today's defaults).
+**5.6 Automatic λ** (Sonnet). ✓ **done 25 Dec (`tv_regularization` and `fista`; `born_tikhonov` already had it).** `lambda_rule` exists only in born_tikhonov. Offer it in wiener, tsvd, tv, fista and ista through `_core/regularization.py: choose_lambda`, and make it the default where 1.4 improves (born 5 mm, wiener 7 mm, tv 9 mm off at today's defaults).
 
 **5.7 Multi-frequency nonlinear methods** (Opus, last). Cards in `docs/algo_cards`: `mf_mr_csi`, then `dbim`. Only after 1.5 and 2.5.
 

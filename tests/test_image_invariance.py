@@ -27,7 +27,8 @@ TOLERANCE = 1e-3
 _NEIGHBOURS = "smoothing over neighbouring channels takes their order for their place (F5)"
 _ABSOLUTE = "quantitative: needs data calibrated to its model (task 2.5)"
 KNOWN_FAULTS: dict[tuple[str, str], str] = {
-    **{(a, c): _ABSOLUTE for a in ("csi", "mr_gni", "level_set") for c in ("phase", "scale")},
+    **{(a, c): _ABSOLUTE for a in ("csi", "mr_gni") for c in ("phase", "scale")},
+    ("level_set", "scale"): _ABSOLUTE,
     ("mr_gni", "rotation"): "stops before it has converged",
 }
 

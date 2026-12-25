@@ -84,19 +84,81 @@ def autofocus_velocity_sweep(
             p = img.ravel() / total
             p = p[p > 1e-15]
             scores.append(float(-np.sum(p * np.log(p))))
-        elif criterion == "max_peak":
+        elif criterion in ("max_peak", "coherent_peak"):
             scores.append(float(np.max(img)))
         else:
             raise ValueError(f"Unknown autofocus criterion: {criterion}")
 
     arr = np.asarray(scores, dtype=np.float64)
     best_idx = int(np.argmin(arr)) if criterion == "min_entropy" else int(np.argmax(arr))
+    warnings: list[str] = []
+    if arr.size >= 3 and best_idx in (0, arr.size - 1):
+        warnings.append("Best velocity lies at the edge of the search range; consider widening the range.")
+    finite = arr[np.isfinite(arr)]
+    if finite.size >= 2:
+        span = float(np.max(finite) - np.min(finite))
+        scale = max(abs(float(np.max(finite))), 1e-30)
+        if span / scale < 0.05:
+            warnings.append("Autofocus curve is nearly flat; the velocity is poorly constrained by the data.")
     return {
         "best_velocity_m_s": float(velocities_m_s[best_idx]),
         "best_permittivity_eff": float((C0 / velocities_m_s[best_idx]) ** 2),
         "velocities_m_s": velocities_m_s,
         "scores": arr,
         "criterion": criterion,
+        "warnings": warnings,
+    }
+
+
+def autofocus_eps_r(
+    ds: MWIDataset,
+    domain: "object",
+    eps_confidence: str = "unsure",
+    n_steps: int = 17,
+) -> dict[str, object]:
+    """Search relative permittivity using the strongest coherent peak on equal-energy channels (5.2)."""
+    from mwi_lab.algorithms._core.backprojection import backproject_channels, path_delays
+
+    stated = max(float(ds.permittivity_bg), 1.0)
+    if eps_confidence == "confirmed":
+        eps_vals = np.array([stated], dtype=np.float64)
+    elif eps_confidence == "list":
+        eps_vals = np.linspace(max(1.0, 0.75 * stated), 1.25 * stated, max(3, int(n_steps)))
+    else:
+        eps_vals = np.geomspace(max(1.0, 0.5 * stated), 2.0 * stated, max(3, int(n_steps)))
+
+    sig = ds.get_channel_S()
+    if sig is None or ds.frequencies is None:
+        raise ValueError("autofocus_eps_r requires frequency-domain S-parameters.")
+    tx, rx = ds.get_tx_rx_positions()
+    energy = np.sqrt(np.mean(np.abs(sig) ** 2, axis=1, keepdims=True))
+    alive = np.isfinite(energy[:, 0]) & (energy[:, 0] > 0)
+    if not np.any(alive):
+        raise ValueError("No valid non-zero channels for εr search.")
+    sig_n = sig[alive] / energy[alive]
+    tx, rx = tx[alive], rx[alive]
+    freqs = np.asarray(ds.frequencies, dtype=np.float64)
+    pts = domain.points[domain.get_phantom_mask().ravel()]  # type: ignore[attr-defined]
+
+    scores = np.empty(eps_vals.size, dtype=np.float64)
+    for i, e in enumerate(eps_vals):
+        vel = float(ds.propagation_velocity) * float(np.sqrt(stated / float(e)))
+        bp = backproject_channels(sig_n, freqs, path_delays(pts, tx, rx, vel))
+        scores[i] = float(np.max(np.abs(bp.sum(axis=1)) ** 2))
+
+    best_idx = int(np.argmax(scores))
+    warnings: list[str] = []
+    if eps_vals.size >= 3 and best_idx in (0, eps_vals.size - 1):
+        warnings.append("Best εr lies at the edge of the search range; consider widening the range.")
+    if scores.size >= 2 and float(np.max(scores)) > 0.0:
+        if (float(np.max(scores)) - float(np.min(scores))) / float(np.max(scores)) < 0.05:
+            warnings.append("εr search curve is nearly flat; permittivity is poorly constrained.")
+    return {
+        "best_eps_r": float(eps_vals[best_idx]),
+        "eps_values": eps_vals,
+        "scores": scores,
+        "eps_confidence": eps_confidence,
+        "warnings": warnings,
     }
 
 

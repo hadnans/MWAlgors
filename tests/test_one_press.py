@@ -60,7 +60,7 @@ def test_one_press_from_files_to_picture(qapp, win, monkeypatch, tmp_path):
     win._on_quick_image()
     wait(qapp, win)
     assert win.last_result is not None and win.last_result.normalized_image.max() == pytest.approx(1.0)
-    assert len(win.state.undo_stack) == 1  # one step back is the scan as it was loaded
+    assert not win.state.undo_stack  # no empty scan and no conversion needed: the data are as they were loaded
     assert win.algorithms_panel.lbl_run_notes.text()
 
 

@@ -22,6 +22,7 @@ import numpy as np
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.algorithms._core.regularization import LAMBDA_RULES, choose_lambda
 from mwi_lab.algorithms._core.results import finalize_chi_result
 from mwi_lab.algorithms._core.operators import build_linear_system
 
@@ -64,6 +65,8 @@ PARAMS = [
     ParamSpec("n_iter", "int", 80, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
     ParamSpec("n_freqs", "int", 8, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
+    ParamSpec("lambda_rule", "choice", "manual", choices=LAMBDA_RULES, label="Auto lambda", help="manual = use reg_lambda; l_curve / gcv / discrepancy."),
+    ParamSpec("noise_level", "optional_float", None, min=0.0, max=1.0, help="Relative noise ||n||/||d|| for discrepancy principle."),
 ]
 
 
@@ -75,9 +78,13 @@ def run_fista_l1(
     use_nesterov: bool = True,
     freq_index: int = 0,
     n_freqs: int = 8,
+    lambda_rule: str = "manual",
+    noise_level: float | None = None,
 ) -> ReconstructionResult:
     """Sparse Recovery via ISTA / FISTA (L1 regularization)."""
     A, d = build_linear_system(ds, domain, freq_index=freq_index, n_freqs=n_freqs)
+    if lambda_rule != "manual":
+        reg_lambda = choose_lambda(A, d, rule=lambda_rule, noise_level=noise_level).lam_rel
     # Lipschitz constant L = ||A||_2^2 via power iteration
     v = np.ones(A.shape[1], dtype=np.complex128)
     v /= np.linalg.norm(v)
