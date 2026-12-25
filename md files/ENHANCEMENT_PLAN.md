@@ -236,12 +236,12 @@ It hurts when the leftovers are echoes, so decide by the median over the channel
 
 ## Phase 7. Help choosing the algorithm
 
-**7.1 Rank by the user's own setup** (Opus, after 1.1, 3.1). New `recommender/simulate.py`: take the loaded antennas, pairs, band, εr and conductivity; estimate noise (`noise_level`) and leftovers from the data; simulate about 30 scans with 1.1; run each compatible algorithm; rank by hit rate, then false spots, then time. Cache by geometry, band and noise.
+**7.1 Rank by the user's own setup** (Opus, after 1.1, 3.1). ✓ **done 25 Dec.** New `recommender/simulate.py`: take the loaded antennas, pairs, band, εr and conductivity; estimate noise (`noise_level`) and leftovers from the data; simulate about 30 scans with 1.1; run each compatible algorithm; rank by hit rate, then false spots, then time. Cache by geometry, band and noise.
 - `recommend_algorithms` uses this ranking and keeps the rules only as a filter.
 - The reason is a sentence with numbers: "Found the target in 27 of 30 simulated scans like yours; DAS in 21."
 - Accept: different rankings for clean and hard data; the first choice is within 5 points of the true best on held-out seeds.
 
-**7.2 What to measure next** (Sonnet, after 7.1). Simulate the same setup with all pairs, with a better repeat and with a wider band, and state the gain of each. This is often the most useful advice: for 3 paths, measuring all 28 beats every algorithm change.
+**7.2 What to measure next** (Sonnet, after 7.1). ✓ **done 25 Dec.** Simulate the same setup with all pairs, with a better repeat and with a wider band, and state the gain of each. This is often the most useful advice: for 3 paths, measuring all 28 beats every algorithm change.
 
 ## Phase 8. Machine learning
 
