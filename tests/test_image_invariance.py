@@ -27,11 +27,7 @@ TOLERANCE = 1e-3
 _NEIGHBOURS = "smoothing over neighbouring channels takes their order for their place (F5)"
 _ABSOLUTE = "quantitative: needs data calibrated to its model (task 2.5)"
 KNOWN_FAULTS: dict[tuple[str, str], str] = {
-    **{(a, "order"): _NEIGHBOURS for a in ("mvdr", "robust_capon", "eibmv_rcb_auto")},
     **{(a, c): _ABSOLUTE for a in ("csi", "mr_gni", "level_set") for c in ("phase", "scale")},
-    ("rytov", "phase"): "the incident field does not cancel (F6)",
-    ("rytov", "scale"): "the incident field does not cancel (F6)",
-    ("tv_regularization", "rotation"): "the gradient prefers one direction (F6)",
     ("mr_gni", "rotation"): "stops before it has converged",
 }
 

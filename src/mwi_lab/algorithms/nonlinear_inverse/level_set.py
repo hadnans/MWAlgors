@@ -78,6 +78,7 @@ def run_level_set(
     step_size: float = 0.4,
     freq_index: int = -1,
     n_freqs_hop: int = 3,
+    task_context: Any = None,
 ) -> ReconstructionResult:
     """Algorithm #9: Level Set Shape Reconstruction with optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
@@ -90,6 +91,8 @@ def run_level_set(
     hist: list[float] = []
 
     for stage_idx, fi in enumerate(hop_indices):
+        if task_context is not None:
+            task_context.check_cancelled()
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
         F_mat, note = match_data_scale(ds, op, F_mat)
         scale_note = scale_note or note
@@ -107,6 +110,8 @@ def run_level_set(
         I_mat = np.eye(op.n_cells, dtype=np.complex128)
         step, best_misfit, best_phi = step_size, np.inf, phi
         for it in range(max(1, n_iter)):
+            if task_context is not None:
+                task_context.check_cancelled()
             # An assumed contrast that is too strong makes the shape shrink until nothing is left.
             if not np.any(phi >= 0.0):  # back to the best shape, in smaller steps
                 phi, step = best_phi.copy(), 0.5 * step
@@ -153,6 +158,8 @@ def run_level_set(
     return res
 
 
-def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
+def run(ds: MWIDataset, domain: ImagingDomain, task_context: Any = None, **params: Any) -> ReconstructionResult:
     """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
+    if task_context is not None:
+        params["task_context"] = task_context
     return run_on_solver_grid(run_level_set, ds, domain, params)

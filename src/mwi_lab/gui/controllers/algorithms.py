@@ -295,8 +295,10 @@ class AlgorithmsController:
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
 
-        def _task() -> Any:
-            return self.experiment_mgr.run_and_record(ds, domain, aid, params=params, context=ctx)
+        def _task(task_context: Any = None) -> Any:
+            return self.experiment_mgr.run_and_record(
+                ds, domain, aid, params=params, context=ctx, task_context=task_context
+            )
 
         def _done(rec: Any) -> None:
             self.algorithms_panel.btn_cancel.setEnabled(False)

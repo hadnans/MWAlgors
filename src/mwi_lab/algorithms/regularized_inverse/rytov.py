@@ -77,18 +77,28 @@ def run_rytov(
     dist_s = np.maximum(np.linalg.norm(diff_s, axis=-1), 1e-4)
     from scipy.special import hankel2
     E_inc_S = (-1j / 4.0) * hankel2(0, op.k_b * dist_s)
-    E_tot_S = E_inc_S + F_scat
     # Rytov data transformation: phi_scat * E_inc_S = log(E_tot_S / E_inc_S) * E_inc_S
-    # On the diagonal (rx == tx), dist_s -> 0 makes H_0^(2) singular, so fall back to linear Born there.
-    ratio = E_tot_S / np.where(np.abs(E_inc_S) > 1e-12, E_inc_S, 1e-12)
+    # Normalise by the strongest off-diagonal scattered/incident ratio so an arbitrary
+    # constant gain or phase shift cancels when no absolute reference is available.
+    diag_mask = np.eye(F_scat.shape[0], F_scat.shape[1], dtype=bool)
+    denom_inc = np.where(np.abs(E_inc_S) > 1e-12, E_inc_S, 1e-12)
+    off_ratio = np.where(diag_mask, 0.0 + 0.0j, F_scat / denom_inc)
+    peak_idx = int(np.argmax(np.abs(off_ratio)))
+    c_peak = complex(off_ratio.ravel()[peak_idx])
+    if abs(c_peak) > 1e-12:
+        norm_factor = c_peak / 0.1
+        F_norm = F_scat / norm_factor
+    else:
+        norm_factor = 1.0 + 0.0j
+        F_norm = F_scat
+    ratio = 1.0 + F_norm / denom_inc
     phi_scat = np.log(np.maximum(np.abs(ratio), 1e-12)) + 1j * np.angle(ratio)
     F_rytov = phi_scat * E_inc_S
-    diag_mask = np.eye(F_rytov.shape[0], F_rytov.shape[1], dtype=bool)
-    F_rytov = np.where(diag_mask, F_scat, F_rytov)
+    F_rytov = np.where(diag_mask, F_norm, F_rytov)
     d_rytov = F_rytov.T.ravel()
 
     rows = measured_mask(ds).T.ravel()
-    chi = tikhonov_solve(op.born_linear_matrix()[rows], d_rytov[rows], reg_lambda)
+    chi = tikhonov_solve(op.born_linear_matrix()[rows], d_rytov[rows], reg_lambda) * norm_factor
     res = finalize_chi_result(
         "rytov",
         "Rytov Approximation",

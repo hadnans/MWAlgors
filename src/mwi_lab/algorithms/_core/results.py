@@ -67,6 +67,16 @@ def finalize_chi_result(
     chi_map = chi_vec.reshape(domain.grid_shape)
     er_map = ds.permittivity_bg * (1.0 + chi_map.real)
     f_hz = _solved_frequency(ds, config)
+    warnings: list[str] = []
+    meta = dict(metadata) if metadata else {}
+    if ds.provenance == "measured" and ds.reference_S is None:
+        meta["scale_label"] = "relative, not εr"
+        warnings.append("No empty reference scan: values are relative, not calibrated εr.")
+    finite_er = er_map[np.isfinite(er_map)]
+    if finite_er.size > 0 and (float(np.min(finite_er)) < 1.0 or float(np.max(finite_er)) > 100.0):
+        warnings.append(
+            f"Permittivity leaves physical range 1–100 ({float(np.min(finite_er)):.2f} to {float(np.max(finite_er)):.2f})."
+        )
     # Under exp(+jwt): eps_tilde = eps_bg*(1+chi) = eps' - j*(sigma / (omega*eps0))
     res = ReconstructionResult(
         algorithm_id=algo_id,
@@ -82,7 +92,8 @@ def finalize_chi_result(
         config=config,
         convergence_history=history or [],
         processing_history=list(ds.processing_history) + [f"run({algo_id})"],
-        metadata=metadata or {},
+        warnings=warnings,
+        metadata=meta,
     )
     res.finalize_representations()
     return res

@@ -67,6 +67,23 @@ PARAMS = [
 ]
 
 
+def canonical_channel_order(ds: MWIDataset) -> np.ndarray:
+    """Deterministic geometry-based channel ordering so FB averaging / spatial smoothing ignore input order."""
+    pairs = ds.tx_rx_pairs
+    pos = ds.antenna_positions
+    n_ch = int(ds.time_signals.shape[0]) if ds.time_signals is not None else 0
+    if pos is None or pairs is None or pairs.shape[0] != n_ch or n_ch == 0:
+        return np.arange(n_ch, dtype=np.int64)
+    tx_pos = pos[pairs[:, 0], :2]
+    rx_pos = pos[pairs[:, 1], :2]
+    mid = 0.5 * (tx_pos + rx_pos)
+    ang = np.round(np.arctan2(mid[:, 1], mid[:, 0]), 8)
+    rad = np.round(np.linalg.norm(mid, axis=1), 8)
+    sep = np.round(np.linalg.norm(tx_pos - rx_pos, axis=1), 8)
+    d_ang = np.round(np.arctan2(rx_pos[:, 1] - tx_pos[:, 1], rx_pos[:, 0] - tx_pos[:, 0]), 8)
+    return np.lexsort((d_ang, sep, rad, ang)).astype(np.int64)
+
+
 def run_mvdr(
     ds: MWIDataset,
     domain: ImagingDomain,
@@ -87,8 +104,10 @@ def run_mvdr(
     if not ds.has_phase:
         raise ValueError("MVDR requires phase-preserving RF or complex analytic signals (not envelope).")
 
-    sig = ds.time_signals
+    perm = canonical_channel_order(ds)
+    sig = ds.time_signals[perm]
     tau, _, _ = compute_bistatic_delays(ds, domain)
+    tau = tau[:, perm]
     n_pix, m = tau.shape
     if m < 2:
         raise ValueError("MVDR requires at least 2 channels.")
@@ -119,7 +138,7 @@ def run_mvdr(
         n_col = n_snap * (2 if forward_backward else 1)
         if n_col < m and loading >= 1e-6:
             # R = Y Y^H has rank <= n_col < M, so (Woodbury) solve an n_col system instead of an M system.
-            Y = np.concatenate([X, np.conj(X[:, ::-1])], axis=2) if forward_backward else X
+            Y = np.concatenate([X, np.conj(X)], axis=2) if forward_backward else X
             Y = Y / np.sqrt(n_col)
             ok = tr > 1e-24
             if not np.any(ok):
@@ -135,7 +154,7 @@ def run_mvdr(
             continue
         R = (X @ np.conj(np.swapaxes(X, 1, 2))) / max(1, n_snap)  # [C, M, M]
         if forward_backward:
-            R = 0.5 * (R + J[None] @ np.conj(R) @ J[None])
+            R = 0.5 * (R + np.conj(R))
         delta = loading * (tr / m)
         R_reg = R + delta[:, None, None] * eye_m[None]
         ok = tr > 1e-24

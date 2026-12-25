@@ -86,7 +86,13 @@ def run_tv_regularization(
     ny, nx = domain.grid_shape[:2]
     n_cells = ny * nx
 
-    Dx, Dy = difference_operators(ny, nx)
+    Dx_f, Dy_f = difference_operators(ny, nx)
+    def _backward(n: int) -> sparse.csr_matrix:
+        main = np.ones(n)
+        main[0] = 0.0
+        return sparse.diags([-np.ones(n - 1), main], [-1, 0], format="csr")
+    Dx_b = sparse.kron(sparse.eye(ny), _backward(nx), "csr")
+    Dy_b = sparse.kron(_backward(ny), sparse.eye(nx), "csr")
     ATd = A.conj().T @ d
     scale = float(np.sum(np.abs(A) ** 2)) / max(1, n_cells)
     lam = reg_lambda * scale
@@ -96,13 +102,20 @@ def run_tv_regularization(
 
     eye_n = sparse.eye(n_cells)
     for _ in range(n_iter):
-        gx = Dx @ chi
-        gy = Dy @ chi
-        g_mag = np.sqrt(np.abs(gx) ** 2 + np.abs(gy) ** 2)
+        g_mag = np.sqrt(
+            0.5
+            * (
+                np.abs(Dx_f @ chi) ** 2
+                + np.abs(Dy_f @ chi) ** 2
+                + np.abs(Dx_b @ chi) ** 2
+                + np.abs(Dy_b @ chi) ** 2
+            )
+        )
         g_ref = max(float(np.max(g_mag)), 1e-12)
         eps_eff = max(eps * g_ref, 1e-12)
         w = g_ref / np.sqrt(g_mag ** 2 + eps_eff ** 2)
-        chi = solve_data_plus_sparse(A, lam * weighted_smoothing(Dx, Dy, w) + 1e-4 * scale * eye_n, ATd)
+        R_tv = 0.5 * (weighted_smoothing(Dx_f, Dy_f, w) + weighted_smoothing(Dx_b, Dy_b, w))
+        chi = solve_data_plus_sparse(A, lam * R_tv + 1e-4 * scale * eye_n, ATd)
         hist.append(float(np.linalg.norm(A @ chi - d)))
 
     return finalize_chi_result(

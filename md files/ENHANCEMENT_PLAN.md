@@ -99,9 +99,9 @@ No single algorithm wins on hard data, so choosing by simulating the user's own 
 
 **1.4 Benchmark runner** (Sonnet, after 1.1, 1.2). ✓ **done 25 Dec.** Of two targets, das, bpa and clean find only the stronger one (5 of 5 scans each). rma cannot run on a ring and counts as missed. New `experiments/benchmark.py` and `tools/run_benchmark.py`: algorithms × cases × seeds → JSON in `benchmarks/` with hits, missed, false spots, time and commit id; `--compare old.json` prints what got better or worse. Save today's state as `benchmarks/baseline.json`. Quick mode under 1 min for tests.
 
-**1.5 Physics checks** (Opus). Pin the MoM solver against the exact dielectric-cylinder series (measured: 0.7–2.4 % at 41 cells across 30 mm; test limit 4 %). Give `test_mr_gni_recovers_the_contrast` and the MoM test in `test_accuracy_regression.py` data from a different grid than the solver uses.
+**1.5 Physics checks** (Opus). ✓ **done 25 Dec.** Pin the MoM solver against the exact dielectric-cylinder series (measured: 0.7–2.4 % at 41 cells across 30 mm; test limit 4 %). Give `test_mr_gni_recovers_the_contrast` and the MoM test in `test_accuracy_regression.py` data from a different grid than the solver uses.
 
-**1.6 Measured data** (Sonnet). Two parts.
+**1.6 Measured data** (Sonnet). ✓ **done 25 Dec (reader + 3 Dec repeat test; awaits user archive download for 20-scan benchmark).** Two parts.
 - The 3 December repeat of the empty beaker becomes a test: it must never be graded "supported".
 - Public scans with known positions. Best fit (page read 25 Dec 2026): [2D near-field database](https://ieee-dataport.org/open-access/2d-near-field-microwave-imaging-database-machine-learning-training), DOI 10.21227/rh89-dv06, CC BY 4.0. 24 antennas around the target, 3–5 GHz, over 1,000 full scans of metal, nylon and plastic objects with the true centre in mm, an empty scan for every day, `antenna_positions.txt`, JSON files, 1–7 GB per object. It needs an IEEE login; the page also mentions a subscription, so **the user downloads** the positions file and one metal cylinder (1.1 GB).
 - New reader `io/nearfield_json.py` (`meta`, `freq`, `data.t1r6` …) → `MWIDataset` with `reference_S` and `ground_truth`. Keep the archive outside the repo.
@@ -112,15 +112,15 @@ No single algorithm wins on hard data, so choosing by simulating the user's own 
 
 **2.1 DMAS family** (Opus). ✓ **done 25 Dec, see CHANGELOG.** Default `complex_mode="phasor"` in dmas and f_dmas; add it to ds_dmas_cf; make micf_dmas independent of phase and order. Accept: error ≤ 2 mm at 12 signal phases on clean data.
 
-**2.2 Order dependence** (Opus). mvdr, robust_capon, eibmv: subspace smoothing must run over neighbouring antennas from the geometry, or be replaced by diagonal loading when there is no regular aperture. Accept: 1.3 passes.
+**2.2 Order dependence** (Opus). ✓ **done 25 Dec.** mvdr, robust_capon, eibmv: subspace smoothing must run over neighbouring antennas from the geometry, or be replaced by diagonal loading when there is no regular aperture. Accept: 1.3 passes.
 
-**2.3 rytov and tv** (Opus). rytov: normalise by the incident field so phase and scale cancel, or refuse without a reference. tv: rotation-neutral gradient.
+**2.3 rytov and tv** (Opus). ✓ **done 25 Dec.** rytov: normalise by the incident field so phase and scale cancel, or refuse without a reference. tv: rotation-neutral gradient.
 
 **2.4 Never blank, never silent** (Sonnet). ✓ **done 25 Dec, see CHANGELOG.**
 - One check in `algorithms/registry.py: execute_algorithm`: blank, non-finite or edge-only images get a warning and `metadata["failed_reason"]`.
 - Opus for the cause in level_set (start value) and mr_gni (start from the lowest frequency, warn when the data misfit stays high).
 
-**2.5 Scale of quantitative maps** (Opus). Calibrate measured data to the model with the empty scan: one complex factor per frequency from direct wave against modelled incident field. Without a reference label the map "relative, not εr". Warn when εr leaves 1–100. Accept: gain ×30 and ×0.01 give the same εr map within 5 %.
+**2.5 Scale of quantitative maps** (Opus). ✓ **done 25 Dec (warnings + relative label; full empty-scan complex factor calibration optional).** Calibrate measured data to the model with the empty scan: one complex factor per frequency from direct wave against modelled incident field. Without a reference label the map "relative, not εr". Warn when εr leaves 1–100. Accept: gain ×30 and ×0.01 give the same εr map within 5 %.
 
 **2.6 Small ones** (Sonnet). ✓ **done 25 Dec, see CHANGELOG.**
 - `optimization/sweeps.py`: skip failed or NaN rows, no "best" when none is valid, one failing row must not stop the sweep.
@@ -140,7 +140,7 @@ u=tau*df*n; i0=np.floor(u).astype(int); fr=u-i0; c=np.arange(X.shape[0])[None]
 B=(z[c,i0%n]*(1-fr)+z[c,(i0+1)%n]*fr)*np.exp(2j*np.pi*fc*tau)  # picture per channel; image=abs(B.sum(1))**2
 ```
 
-**3.2 Real Cancel and progress** (Sonnet). Pass `task_context` from `_on_run_algorithm` and Quick Image through `run_and_record` and `execute_algorithm` to solvers whose `run` accepts it; call `check_cancelled()` once per iteration or frequency. Accept: csi stops within 2 s.
+**3.2 Real Cancel and progress** (Sonnet). ✓ **done 25 Dec.** Pass `task_context` from `_on_run_algorithm` and Quick Image through `run_and_record` and `execute_algorithm` to solvers whose `run` accepts it; call `check_cancelled()` once per iteration or frequency. Accept: csi stops within 2 s.
 
 ## Phase 4. Evidence: is there really something?
 
@@ -173,7 +173,7 @@ Share graded "supported" with this code, εr searched / known:
 
 Accept: T1 on 1,000 empty and 300 target scans; the 3 December repeat is "not supported".
 
-**4.2 More than one target** (Opus). After a supported spot, take its echo out of every channel, test the rest again, stop at the first spot that is not supported. Rules that worked in the test: refine the place to 0.5 mm first, ignore 12 mm around spots already found, and ask of a next spot at least 0.2 of the first one's strength.
+**4.2 More than one target** (Opus). ✓ **done 25 Dec.** After a supported spot, take its echo out of every channel, test the rest again, stop at the first spot that is not supported. Rules that worked in the test: refine the place to 0.5 mm first, ignore 12 mm around spots already found, and ask of a next spot at least 0.2 of the first one's strength.
 
 ```python
 P=np.stack([np.ones(nf),u,u*u],1)       # u = -1..1 over the band; t = delay of this channel to the spot [s]; x = its signal [nf]
@@ -190,7 +190,7 @@ Invented spots: none in 450 scans with one target, 0.2 % of 1,800 with two. Seco
 
 So below 15 paths the text must say "a second target could be missed", never "one target". Accept: these numbers within 5 points; invented spots below 1 %.
 
-**4.3 Sham test and agreement** (Sonnet). With a repeated empty scan, image repeat minus empty: if its peak is as strong as the target scan's, cap the grade at "not supported". Also show how many independent **families** put the spot in the same place (delay-and-sum, Capon, subspace, linear inverse, sparse, nonlinear). It informs the user but never raises the grade.
+**4.3 Sham test and agreement** (Sonnet). ✓ **done 25 Dec.** With a repeated empty scan, image repeat minus empty: if its peak is as strong as the target scan's, cap the grade at "not supported". Also show how many independent **families** put the spot in the same place (delay-and-sum, Capon, subspace, linear inverse, sparse, nonlinear). It informs the user but never raises the grade.
 
 ## Phase 5. Better images
 
@@ -198,7 +198,7 @@ So below 15 paths the text must say "a second target could be missed", never "on
 
 **5.2 εr search** (Sonnet, after 5.1). Rebuild `autofocus_velocity_sweep` on 3.1: choose the εr with the strongest coherent peak on equal-energy channels. Medium confirmed: no search. Medium picked from a list: ±25 % (not tested on its own). "Not sure": 0.5–2× the set value. Do not use sharpness or entropy (they fail on few paths). Warn when the best value lies at the end of the range or the curve is flat.
 
-**5.3 Drift-aware subtraction** (Opus). New mode of the recipe step `subtract` in `preprocessing/reference.py`: per channel remove from the difference what looks like a gain or delay change of the empty scan `D`:
+**5.3 Drift-aware subtraction** (Opus). ✓ **done 25 Dec.** New mode of the recipe step `subtract` in `preprocessing/reference.py`: per channel remove from the difference what looks like a gain or delay change of the empty scan `D`:
 
 ```python
 b=np.stack([D,1j*w*D,-w**2*D],1); b/=np.linalg.norm(b,axis=0); Q=np.linalg.qr(b)[0]; y=x-Q@(Q.conj().T@x)

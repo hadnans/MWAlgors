@@ -206,3 +206,175 @@ def search_permittivity(ds: MWIDataset, low: float = 1.0, high: float = 40.0) ->
     if domain is None:
         return None
     return assess_evidence(ds, domain, eps_values=[float(e) for e in np.geomspace(low, high, 33)])
+
+
+def remove_spot_echo(
+    signals: np.ndarray,
+    freqs: np.ndarray,
+    tx: np.ndarray,
+    rx: np.ndarray,
+    point: np.ndarray,
+    velocity: float,
+) -> np.ndarray:
+    """Project out the echo of a single spot from every channel using a quadratic band model."""
+    nf = freqs.size
+    u = np.linspace(-1.0, 1.0, nf)
+    P = np.stack([np.ones(nf), u, u * u], axis=1)
+    w = 2.0 * np.pi * freqs
+    pt = np.asarray(point, dtype=np.float64).ravel()[:3]
+    delays = (np.linalg.norm(tx - pt[None, :], axis=1) + np.linalg.norm(rx - pt[None, :], axis=1)) / float(velocity)
+    cleaned = np.empty_like(signals, dtype=np.complex128)
+    for i in range(signals.shape[0]):
+        basis = np.exp(-1j * w * delays[i])[:, None] * P
+        q, _ = np.linalg.qr(basis)
+        x = signals[i]
+        cleaned[i] = x - q @ (q.conj().T @ x)
+    return cleaned
+
+
+def _refine_spot(
+    signals: np.ndarray,
+    freqs: np.ndarray,
+    tx: np.ndarray,
+    rx: np.ndarray,
+    point: np.ndarray,
+    velocity: float,
+    step_m: float = 0.0005,
+    half_span_m: float = 0.004,
+) -> np.ndarray:
+    """Refine a spot location locally to 0.5 mm resolution."""
+    offsets = np.arange(-half_span_m, half_span_m + 0.5 * step_m, step_m)
+    gx, gy = np.meshgrid(point[0] + offsets, point[1] + offsets, indexing="xy")
+    pts = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, point[2], dtype=np.float64)])
+    b = backproject_channels(signals, freqs, path_delays(pts, tx, rx, velocity))
+    best = int(np.argmax(np.abs(b.sum(axis=1)) ** 2))
+    return pts[best]
+
+
+def assess_multiple_targets(
+    ds: MWIDataset,
+    domain: ImagingDomain,
+    eps_confirmed: bool = False,
+    eps_values: Sequence[float] | None = None,
+    scrambles: int = 400,
+    seed: int = 0,
+    max_targets: int = 4,
+    exclude_radius_m: float = 0.012,
+    min_rel_strength: float = 0.2,
+) -> list[Evidence]:
+    """Iteratively detect supported targets by projecting out each found spot's echo."""
+    if ds.reference_S is not None and not has_subtraction(ds):
+        ds = subtract_background(ds, "empty_reference")
+    raw_signals, tx, rx = _paths(ds)
+    freqs = np.asarray(ds.frequencies, dtype=np.float64)
+    stated = float(ds.permittivity_bg)
+    values = list(eps_values) if eps_values is not None else [stated] if eps_confirmed else permittivity_range(stated)
+
+    def velocity(eps: float) -> float:
+        return float(ds.propagation_velocity) * float(np.sqrt(stated / eps))
+
+    points = _test_grid(domain, velocity(max(values)) / float(freqs.max()))
+    window = np.hanning(freqs.size + 2)[1:-1]
+    residual = raw_signals.copy()
+    found_points: list[np.ndarray] = []
+    results: list[Evidence] = []
+    first_peak: float | None = None
+    subtracted = has_subtraction(ds)
+
+    for k in range(max(1, int(max_targets))):
+        normed = residual / np.maximum(np.sqrt(np.mean(np.abs(residual) ** 2, axis=1, keepdims=True)), 1e-30)
+        normed = normed * window
+        if found_points:
+            dists = np.min([np.linalg.norm(points - fp[None, :], axis=1) for fp in found_points], axis=0)
+            active_mask = dists > exclude_radius_m
+            if not np.any(active_mask):
+                break
+            active_points = points[active_mask]
+        else:
+            active_points = points
+
+        pictures = [backproject_channels(normed, freqs, path_delays(active_points, tx, rx, velocity(e))) for e in values]
+        radii = [SPOT_RADIUS_WAVELENGTHS * velocity(e) / float(freqs.mean()) for e in values]
+        best = int(np.argmax([np.max(np.abs(b.sum(axis=1))) for b in pictures]))
+        p, stays, level, spot, which = spot_evidence(pictures, active_points, 1.01 * radii[best], scrambles, seed + k)
+
+        raw_pic = backproject_channels(
+            residual * window, freqs, path_delays(active_points[spot : spot + 1], tx, rx, velocity(values[which]))
+        )
+        raw_peak = float(np.abs(raw_pic.sum(axis=1))[0] ** 2)
+        if first_peak is None:
+            first_peak = max(raw_peak, 1e-30)
+        elif raw_peak < min_rel_strength * first_peak:
+            break
+
+        waves = pictures[which][spot]
+        in_step = int(np.count_nonzero(np.abs(np.angle(waves * np.conj(waves.sum()))) <= np.pi / 3))
+        limits: list[str] = []
+        if not subtracted:
+            limits.append("No empty scan was subtracted, so a fixed reflector would look the same.")
+        if len(residual) < MIN_PATHS and not eps_confirmed:
+            limits.append(f"With {len(residual)} paths more is only possible when the medium is confirmed.")
+        if len(residual) < 15:
+            limits.append("With fewer than 15 paths, a second target could be missed.")
+
+        ev_grade = grade(p, stays, len(residual), eps_confirmed, subtracted)
+        refined = _refine_spot(normed, freqs, tx, rx, active_points[spot], velocity(values[which]))
+        ev = Evidence(
+            grade=ev_grade,
+            p=p,
+            stays=stays,
+            x_m=float(refined[0]),
+            y_m=float(refined[1]),
+            z_m=float(refined[2]),
+            eps_r=float(values[which]),
+            n_paths=len(residual),
+            paths_in_step=in_step,
+            chance_level=level,
+            limits=tuple(limits),
+        )
+        results.append(ev)
+        if ev.grade != "supported":
+            break
+        found_points.append(refined)
+        residual = remove_spot_echo(residual, freqs, tx, rx, refined, velocity(values[which]))
+    return results
+
+
+def apply_sham_test(
+    ev: Evidence,
+    target_ds: MWIDataset,
+    sham_ds: MWIDataset,
+    domain: ImagingDomain,
+) -> Evidence:
+    """Cap evidence grade at 'not supported' if a repeated empty scan is as strong as the target scan."""
+    t_ds = subtract_background(target_ds, "empty_reference") if target_ds.reference_S is not None and not has_subtraction(target_ds) else target_ds
+    s_ds = subtract_background(sham_ds, "empty_reference") if sham_ds.reference_S is not None and not has_subtraction(sham_ds) else sham_ds
+    t_sig, t_tx, t_rx = _paths(t_ds)
+    s_sig, s_tx, s_rx = _paths(s_ds)
+    freqs = np.asarray(t_ds.frequencies, dtype=np.float64)
+    vel = float(t_ds.propagation_velocity) * float(np.sqrt(float(t_ds.permittivity_bg) / max(ev.eps_r, 1.0)))
+    points = _test_grid(domain, vel / float(freqs.max()))
+    t_peak = float(np.max(np.abs(backproject_channels(t_sig, freqs, path_delays(points, t_tx, t_rx, vel)).sum(axis=1)) ** 2))
+    s_peak = float(np.max(np.abs(backproject_channels(s_sig, freqs, path_delays(points, s_tx, s_rx, vel)).sum(axis=1)) ** 2))
+    if s_peak >= t_peak and t_peak > 0.0:
+        limits = (*ev.limits, "Repeated empty scan peak is at least as strong as the target scan (sham test failed).")
+        return dataclasses.replace(ev, grade="not supported", limits=limits)
+    return ev
+
+
+def family_agreement(
+    spot_xy: tuple[float, float],
+    family_peaks: dict[str, tuple[float, float]],
+    tol_m: float = 0.010,
+) -> dict[str, Any]:
+    """Count independent algorithm families placing their peak within tol_m of spot_xy."""
+    sx, sy = float(spot_xy[0]), float(spot_xy[1])
+    agreeing = sorted(
+        fam for fam, (px, py) in family_peaks.items() if float(np.hypot(px - sx, py - sy)) <= float(tol_m)
+    )
+    return {
+        "n_agree": len(agreeing),
+        "n_families": len(family_peaks),
+        "agreeing_families": agreeing,
+        "summary": f"{len(agreeing)} of {len(family_peaks)} families agree on the spot location.",
+    }

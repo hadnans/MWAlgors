@@ -59,6 +59,7 @@ class ExperimentManager:
         context: Optional[dict[str, Any]] = None,
         convention: LogConvention = "amplitude_20log10",
         prepare: Optional[Prepare] = _DEFAULT,
+        task_context: Any = None,
     ) -> ExperimentRecord:
         """Gate execution via Compatibility Engine, run algorithm, compute metrics, store record."""
         if algorithm_id not in self.registry:
@@ -73,7 +74,9 @@ class ExperimentManager:
 
         prepare = self.prepare if prepare is _DEFAULT else prepare
         run_ds = prepare(dataset, algorithm_id) if prepare is not None else dataset
-        res = execute_algorithm(self.registry, algorithm_id, run_ds, domain, params=params)
+        res = execute_algorithm(
+            self.registry, algorithm_id, run_ds, domain, params=params, task_context=task_context
+        )
         if run_ds is not dataset:
             medium = run_ds.metadata.get("dispersion_compensation", {}).get("medium", "")
             res.warnings.append(f"Dispersion corrected with {medium}.")

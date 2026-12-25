@@ -18,10 +18,10 @@ import numpy as np
 from mwi_lab.core.dataset import MWIDataset, validate_dataset_shapes
 from mwi_lab.core.setup_ops import antenna_labels, channel_pairs, clear_time_data, n_antennas_of
 
-MODES = ("spatial_average", "empty_reference", "rotational_differential", "mean_rotation")
+MODES = ("spatial_average", "empty_reference", "drift_aware", "rotational_differential", "mean_rotation")
 
 #: Substrings of processing_history that mean "a background was already removed".
-SUBTRACTION_MARKS = ("subtract", "rotational_differential", "mean_rotation", "background_sub")
+SUBTRACTION_MARKS = ("subtract", "drift_aware", "rotational_differential", "mean_rotation", "background_sub")
 
 NO_ROTATION_MESSAGE = (
     "Rotation subtraction needs the same Tx–Rx spacing measured at several positions. "
@@ -105,10 +105,10 @@ def subtract_background(
         raise ValueError(f"Unknown reference subtraction mode: {mode}")
     if domain is None:
         domain = "time" if ds.time_signals is not None else "frequency"
-    if mode == "empty_reference":
+    if mode in ("empty_reference", "drift_aware"):
         if ds.reference_S is not None:
             domain = "frequency"
-        if any("empty_reference" in h and "subtract" in h for h in ds.processing_history):
+        if any(m in h and "subtract" in h for h in ds.processing_history for m in ("empty_reference", "drift_aware")):
             raise ValueError("The empty scan is already subtracted; a second subtraction would add it back inverted.")
         if any(m in h for h in ds.processing_history for m in ("rotational_differential", "mean_rotation")):
             raise ValueError("Subtract the empty scan before any rotation subtraction (undo it first).")
@@ -145,6 +145,38 @@ def subtract_background(
             if ds.reference_time_signals is None:
                 raise ValueError("Dataset has no reference_time_signals attached.")
             new = data - ds.reference_time_signals
+    elif mode == "drift_aware":
+        if domain != "frequency":
+            raise ValueError("drift_aware subtraction operates in the frequency domain.")
+        if ds.reference_S is None or ds.frequencies is None:
+            raise ValueError("reference_S and frequencies are required for drift_aware subtraction.")
+        if ds.reference_S.shape != ds.S.shape:
+            raise ValueError(f"reference_S shape {ds.reference_S.shape} != S shape {ds.S.shape}.")
+        ref_ch = ds.reference_S[tx, rx, :]
+        diff = data - ref_ch
+        w = 2.0 * np.pi * np.asarray(ds.frequencies, dtype=np.float64)
+        w_n = (w - float(np.mean(w))) / max(float(np.std(w)), 1.0)
+        proj = np.empty_like(diff, dtype=np.complex128)
+        fracs: list[float] = []
+        for k in range(diff.shape[0]):
+            D = ref_ch[k]
+            e_diff = float(np.sum(np.abs(diff[k]) ** 2))
+            if float(np.sum(np.abs(D) ** 2)) <= 1e-30 or e_diff <= 1e-30:
+                proj[k] = diff[k]
+                fracs.append(0.0)
+                continue
+            b = np.stack([D, 1j * w_n * D, -(w_n ** 2) * D], axis=1)
+            norms = np.maximum(np.linalg.norm(b, axis=0, keepdims=True), 1e-30)
+            b = b / norms
+            Q, _ = np.linalg.qr(b)
+            y = diff[k] - Q @ (Q.conj().T @ diff[k])
+            proj[k] = y
+            fracs.append(float(np.clip(1.0 - np.sum(np.abs(y) ** 2) / e_diff, 0.0, 1.0)))
+        med_frac = float(np.median(fracs)) if fracs else 0.0
+        apply_proj = (diff.shape[0] < 7) or (med_frac > 0.80)
+        new = proj if apply_proj else diff
+        report["drift_removed_frac"] = med_frac
+        report["drift_applied"] = bool(apply_proj)
     elif mode == "spatial_average":
         new = data - data.mean(axis=0, keepdims=True)
     else:

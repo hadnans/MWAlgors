@@ -225,6 +225,7 @@ def execute_algorithm(
     dataset: MWIDataset,
     domain: ImagingDomain,
     params: dict[str, Any] | None = None,
+    task_context: Any = None,
 ) -> ReconstructionResult:
     """Run an image-producing algorithm (KIND == 'image') with runtime/memory profiling."""
     if algorithm_id not in registry:
@@ -235,8 +236,14 @@ def execute_algorithm(
             f"'{algorithm_id}' is a {entry.kind!r} algorithm, not an imaging one; use run_entry() instead."
         )
     dataset = check_input(entry, dataset)
+    call_params = validate_params(entry, params)
+    if task_context is not None:
+        import inspect
+        sig = inspect.signature(entry.runner)
+        if "task_context" in sig.parameters:
+            call_params["task_context"] = task_context
     with _plain_errors(entry):
-        result = profile_execution(entry.runner, dataset, domain, **validate_params(entry, params))
+        result = profile_execution(entry.runner, dataset, domain, **call_params)
     result = _check_output(entry, result)
     _flag_useless(entry, result, domain)
     return result
