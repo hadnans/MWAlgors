@@ -11,7 +11,7 @@ Run *Preprocessing → Frequency → Time* first; the compatibility check blocks
 | [`cf_das.py`](cf_das.py) | 36 | Coherence Factor DAS (CF-DAS) | Time traces s(t) | Imaging (qualitative) | — | image | effective | implemented | — |
 | [`das.py`](das.py) | 1 | Delay-and-Sum (DAS) Beamforming | Time traces s(t) | Imaging (qualitative) | — | image | linear | implemented | `weighting`, `attenuation_alpha` |
 | [`dmas.py`](dmas.py) | 2 | Delay-Multiply-And-Sum (DMAS) Beamforming | Time traces s(t) | Imaging (qualitative) | — | image | effective | implemented | `bandpass_low_frac`, `complex_mode` |
-| [`ds_dmas_cf.py`](ds_dmas_cf.py) | — | Double-Stage & Fast O(M) DMAS with Coherence Factor (DS-DMAS / DMAS-CF) | Time traces s(t) | Imaging (qualitative) | — | image | effective | implemented | `stage_mode`, `bpf_low_frac`, `bpf_high_frac`, `apply_cf` |
+| [`ds_dmas_cf.py`](ds_dmas_cf.py) | — | Double-Stage & Fast O(M) DMAS with Coherence Factor (DS-DMAS / DMAS-CF) | Time traces s(t) | Imaging (qualitative) | — | image | effective | implemented | `stage_mode`, `bpf_low_frac`, `bpf_high_frac`, `apply_cf`, `complex_mode` |
 | [`eibmv_rcb.py`](eibmv_rcb.py) | — | Eigenspace-Based MVDR / RCB with Automatic Diagonal Loading | Time traces s(t) | Imaging (qualitative) | Diagonal loading delta (`sv_epsilon`) | image | effective | implemented | `subarray_frac`, `auto_loading_mode`, `sv_epsilon`, `eig_thresh_frac` |
 | [`f_dmas.py`](f_dmas.py) | — | Filtered DMAS (F-DMAS) | Time traces s(t) | Imaging (qualitative) | — | image | effective | implemented | `bandpass_low_frac`, `complex_mode` |
 | [`gcf_das.py`](gcf_das.py) | — | Generalized Coherence Factor DAS (GCF-DAS) | Time traces s(t) | Imaging (qualitative) | — | image | effective | implemented | `generalized_radius` |

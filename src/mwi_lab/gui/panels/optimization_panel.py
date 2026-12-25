@@ -82,7 +82,7 @@ class OptimizationPanel(QWidget):
 
         self.btn_opt = make_primary_button(
             "Run Parameter Sweep",
-            "Execute sweep on background worker and identify highest-SCR configuration.",
+            "Execute sweep on background worker and find the setting with the highest peak over background. That is not proof of a target.",
             on_run_opt,
         )
         self.btn_stop = make_danger_button("Stop", "Cancel active sweep.", on_stop_opt)
@@ -104,7 +104,7 @@ class OptimizationPanel(QWidget):
         l_out.addWidget(self.txt_opt_out, 1)
 
         c_plt, l_plt = make_card("Convergence Trace (Objective vs Trial)")
-        self.plot_conv = MarkerPlotWidget(name="Optimization Convergence", x_label="Trial #", y_label="SCR", y_unit="dB")
+        self.plot_conv = MarkerPlotWidget(name="Optimization Convergence", x_label="Trial #", y_label="Peak over background", y_unit="dB")
         l_plt.addWidget(self.plot_conv, 1)
 
         split.addWidget(c_out)
@@ -129,6 +129,8 @@ class OptimizationPanel(QWidget):
                         imp_lines.append(f"  {k}: corr={corr:+.3f}")
 
         txt = f"Best Config ({algo_id}): {self._best_params}\n"
+        if not best:
+            txt = "No setting gave a valid picture, so there is no best one. The reasons are in the column error.\n"
         if imp_lines:
             txt += "Parameter Sensitivity (Pearson r with objective):\n" + "\n".join(imp_lines) + "\n"
         txt += f"\n{df.to_string(index=False)}"
@@ -139,7 +141,8 @@ class OptimizationPanel(QWidget):
             trials = np.arange(1, len(df) + 1, dtype=np.float64)
             vals = pd.to_numeric(df["objective_value"], errors="coerce").to_numpy(dtype=np.float64)
             best_so_far = np.maximum.accumulate(np.where(np.isfinite(vals), vals, -np.inf))
-            self.plot_conv.plot_curve(trials, vals, "Trial SCR", color="#38BDF8")
+            best_so_far[~np.isfinite(best_so_far)] = np.nan  # nothing valid so far
+            self.plot_conv.plot_curve(trials, vals, "Trial", color="#38BDF8")
             self.plot_conv.plot_curve(trials, best_so_far, "Best So Far", color="#22C55E", width=2.2)
 
     def _handle_apply_best(self) -> None:

@@ -59,7 +59,7 @@ SPEC = AlgorithmManifest(
 
 PARAMS = [
     ParamSpec("bandpass_low_frac", "float", 0.2, min=0.01, max=0.9, step=0.01, help="F-DMAS spatial high-pass cutoff (fraction of the spatial Nyquist)."),
-    ParamSpec("complex_mode", "choice", "real_rf", choices=("real_rf", "phasor"), help="real_rf: classic signed-sqrt DMAS on Re{s}. phasor: sqrt(|s|) e^{j angle(s)} keeps complex phase."),
+    ParamSpec("complex_mode", "choice", "phasor", choices=("phasor", "real_rf"), help="phasor: sqrt(|s|) e^{j angle(s)} keeps the phase. real_rf: classic signed-sqrt DMAS on Re{s}; its picture changes with the signal phase."),
 ]
 
 

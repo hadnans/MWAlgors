@@ -58,7 +58,7 @@ SPEC = AlgorithmManifest(
 
 PARAMS = [
     ParamSpec("window_half_samples", "int", 3, min=1, max=64, step=1, unit="samples", help="Half-length of the local time window used around each delay."),
-    ParamSpec("max_pairs", "int", 60, min=1, max=5000, step=10, help="Maximum channel pairs evaluated (cost vs accuracy)."),
+    ParamSpec("max_pairs", "int", 5000, min=1, max=5000, step=10, help="Maximum channel pairs evaluated (cost vs accuracy)."),
 ]
 
 
@@ -66,7 +66,7 @@ def run_micf_dmas(
     ds: MWIDataset,
     domain: ImagingDomain,
     window_half_samples: int = 3,
-    max_pairs: int = 60,
+    max_pairs: int = 5000,
 ) -> ReconstructionResult:
     """Algorithm #36b: Multiplicative Improved Coherence Factor DMAS (MICF-DMAS).
 
@@ -76,7 +76,7 @@ def run_micf_dmas(
     """
     if ds.time_signals is None or ds.time is None:
         raise ValueError("MICF-DMAS requires time_signals and time axis.")
-    sig = ds.time_signals.real if np.iscomplexobj(ds.time_signals) else ds.time_signals
+    sig = ds.time_signals  # with its phase: the real part alone changes with the signal phase
     tau, _, _ = compute_bistatic_delays(ds, domain)
     n_pix, m = tau.shape
     if m < 2:
@@ -84,8 +84,9 @@ def run_micf_dmas(
 
     # Compute base DMAS value
     samp = interpolate_traces_at_delays(sig, ds.time, tau)
-    s_root = np.sign(samp) * np.sqrt(np.abs(samp))
-    b_dmas = 0.5 * ((np.sum(s_root, axis=1) ** 2) - np.sum(np.abs(samp), axis=1))
+    size = np.abs(samp)
+    s_root = samp / np.sqrt(np.where(size > 0.0, size, 1.0))  # root of the size, sign or phase stays
+    b_dmas = 0.5 * ((np.sum(s_root, axis=1) ** 2) - np.sum(s_root**2, axis=1))
 
     # Extract short local time window around each pixel's delay [P, M, 2W+1]
     offsets = np.arange(-window_half_samples, window_half_samples + 1, dtype=np.int64)
@@ -97,7 +98,7 @@ def run_micf_dmas(
     seg = sig[ch_idx, idx_win]  # [P, M, Nw]
 
     # Otsu echo-support mask across channel traces
-    otsu_masks = np.array([otsu_window_mask(sig[c] ** 2) for c in range(m)])  # [M, Nt]
+    otsu_masks = np.array([otsu_window_mask(np.abs(sig[c]) ** 2) for c in range(m)])  # [M, Nt]
     seg_masks = otsu_masks[ch_idx, idx_win]  # [P, M, Nw]
 
     # Select pair subset cleanly (all pairs if m*(m-1)/2 <= max_pairs, else evenly strided)
@@ -105,7 +106,10 @@ def run_micf_dmas(
     n_pairs = all_i.size
     if n_pairs > max_pairs:
         sel = np.linspace(0, n_pairs - 1, max_pairs, dtype=np.int64)
-        all_i, all_j = all_i[sel], all_j[sel]
+        # counted by antenna place, so the order of the files does not matter
+        place = np.round(np.hstack(ds.get_tx_rx_positions()), 6)
+        order = np.lexsort(place.T)
+        all_i, all_j = order[all_i[sel]], order[all_j[sel]]
 
     # Evaluate pairwise ICF in [0, 1] and accumulate geometric mean / scaled log-product
     # Using mean log(ICF) * min(n_used, 12) prevents floating-point underflow to 0 on large arrays
@@ -115,9 +119,9 @@ def run_micf_dmas(
         s_j = seg[:, p_j, :]
         w_pair = (seg_masks[:, p_i, :] | seg_masks[:, p_j, :]).astype(np.float64)
         if np.all(w_pair == 0):
-            w_pair = np.ones_like(s_i)
-        num = np.sum((w_pair * (s_i + s_j)) ** 2, axis=1)
-        den = 2.0 * np.sum(s_i ** 2 + s_j ** 2, axis=1) + 1e-18
+            w_pair = np.ones(s_i.shape)
+        num = np.sum(w_pair * np.abs(s_i + s_j) ** 2, axis=1)
+        den = 2.0 * np.sum(np.abs(s_i) ** 2 + np.abs(s_j) ** 2, axis=1) + 1e-18
         icf = np.clip(num / den, 1e-6, 1.0)
         log_icf_sum += np.log(icf)
 

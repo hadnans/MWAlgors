@@ -11,6 +11,7 @@ Imaging that reads the **complex spectrum S(f)** directly: phase-compensated sum
 | [`clean.py`](clean.py) | — | CLEAN Iterative Deconvolution | Complex spectrum S(f) | Post-processing | Early stopping (iterations) (`max_components`) | image | effective | implemented | `max_components`, `loop_gain`, `stop_ratio` |
 | [`huygens.py`](huygens.py) | 15 | Huygens' Principle (HP) Based Reconstruction | Complex spectrum S(f) | Imaging (qualitative) | — | image | linear | implemented | `freq_stride` |
 | [`rma.py`](rma.py) | 12 | Range Migration Algorithm (RMA) | Complex spectrum S(f) | Imaging (qualitative) | — | image | linear | implemented | `oversample` |
+| [`robust_image.py`](robust_image.py) | — | Robust Image | Complex spectrum S(f) | Imaging (qualitative) | — | image | effective | implemented | `chunk_size` |
 
 Kinds: **image** = Produces an image (Run); **transform** = Transforms the dataset (Apply); **analysis** = Returns analysis curves (Analyze); **postprocess** = Post-processes the last image (Apply to image); **unavailable** = Needs external input (see status).
 

@@ -167,14 +167,13 @@ class ExperimentManager:
                     "runtime_s": round(r.result.runtime_s, 5),
                     "peak_memory_mb": round(r.result.peak_memory_mb, 3),
                     "SMR_dB": m.get("SMR_dB"),
-                    "SCR_dB": m.get("SCR_dB"),
+                    "peak_over_background_dB": m.get("peak_over_background_dB"),
                     "CR_linear": m.get("CR_linear"),
                     "localization_error_mm": (
                         m["localization_error_m"] * 1e3 if m.get("localization_error_m") is not None else None
                     ),
                     "fwhm_x_mm": m["fwhm_x_m"] * 1e3 if m.get("fwhm_x_m") is not None else None,
                     "fwhm_y_mm": m["fwhm_y_m"] * 1e3 if m.get("fwhm_y_m") is not None else None,
-                    "SCR_equation": m.get("equations", {}).get("SCR_dB", ""),
                 }
             )
         return pd.DataFrame(rows), warnings
@@ -214,7 +213,7 @@ def run_channel_reduction_study(
                         "runtime_s": rec.result.runtime_s,
                         "peak_memory_mb": rec.result.peak_memory_mb,
                         "SMR_dB": m.get("SMR_dB"),
-                        "SCR_dB": m.get("SCR_dB"),
+                        "peak_over_background_dB": m.get("peak_over_background_dB"),
                         "CR_linear": m.get("CR_linear"),
                         "localization_error_mm": (
                             m["localization_error_m"] * 1e3

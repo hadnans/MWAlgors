@@ -11,7 +11,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.synthetic.forward_2d import Forward2DTMOperator
 
@@ -164,3 +164,33 @@ def build_linear_system(
         blocks_a.append(A)
         blocks_d.append(d)
     return np.vstack(blocks_a), np.concatenate(blocks_d)
+
+
+MAX_UNEXPLAINED = 0.6  # practice scans: see tests/test_no_silent_failure.py
+
+
+def unexplained_share(ds: MWIDataset, domain: ImagingDomain, chi: np.ndarray, used: list[int]) -> float | None:
+    """What the contrast `chi` cannot explain at a frequency that was not `used` to find it: 0 = nothing, 1 = all.
+
+    At the fitted frequencies a solver with many unknowns explains almost any data, even those of an empty scan. The
+    strength and the common phase are left free, because the data are often not calibrated. None: no other frequency.
+    """
+    n = int(ds.n_freq)
+    check = (used[0] + used[1]) // 2 if len(used) > 1 else used[-1] - max(1, n // 10)
+    if not 0 <= check < n or check in used:
+        return None
+    op, data, _ = extract_data_and_operator(ds, domain, freq_index=check)
+    field = np.linalg.solve(np.eye(op.n_cells, dtype=np.complex128) - op.G_D * chi[None, :], op.E_inc)
+    mask = measured_mask(ds)
+    sim, data = mask * (op.G_S @ (chi[:, None] * field)), mask * data
+    power = float(np.sum(np.abs(sim) ** 2)) * float(np.sum(np.abs(data) ** 2))
+    return 1.0 if power <= 0.0 else float(1.0 - abs(np.vdot(sim, data)) ** 2 / power)
+
+
+def warn_if_unexplained(result: ReconstructionResult, name: str, share: float | None) -> None:
+    """Say so when the picture does not fit the scan it was made from."""
+    result.metadata["unexplained"] = share
+    if share is not None and share > MAX_UNEXPLAINED:
+        reason = f"{name} explains only {100.0 * (1.0 - share):.0f} % of the scan at a frequency it was not fitted to. Do not trust its spots."
+        result.metadata["failed_reason"] = reason
+        result.warnings.append(reason)

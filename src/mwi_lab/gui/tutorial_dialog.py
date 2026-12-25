@@ -103,7 +103,7 @@ TUTORIAL_STEPS: list[tuple[str, str, str]] = [
         """<h3>7. Benchmark 2–5 Algorithms &amp; Export a Complete Lab Report</h3>
         <p>Finish your experiment with quantitative benchmarking and publication-ready documentation:</p>
         <ul>
-          <li><b>1-Click Multi-Algorithm Comparison:</b> In the <b>Comparison</b> tab, check 2–5 algorithms (e.g., DAS, DMAS, CF-DAS, Born+Tikhonov) and click <b>Run 1-Click Comparison</b> to see side-by-side images + SCR/CNR/SMR/FWHM metric cards.</li>
+          <li><b>1-Click Multi-Algorithm Comparison:</b> In the <b>Comparison</b> tab, check 2–5 algorithms (e.g., DAS, DMAS, CF-DAS, Born+Tikhonov) and click <b>Run 1-Click Comparison</b> to see side-by-side images with peak over background, CNR, SMR and FWHM.</li>
           <li><b>1-Click Lab Report (HTML + PDF):</b> In the <b>Export</b> tab, click <b>Export 1-Click Lab Report (HTML + PDF)...</b> to bundle S-parameters, Fidelity table, antenna geometry, cable diagnostics, and all reconstructed images into one shareable report.</li>
         </ul>""",
     ),

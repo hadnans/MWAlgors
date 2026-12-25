@@ -199,7 +199,7 @@ def export_reconstruction_output(
         if result.permittivity_map is not None:
             data["permittivity_er"] = result.permittivity_map.ravel()
         if result.conductivity_map is not None:
-            data["conductivity_imag"] = result.conductivity_map.ravel()
+            data["conductivity_S_per_m"] = result.conductivity_map.ravel()
         pd.DataFrame(data).to_csv(p, index=False)
         return p
 
@@ -302,7 +302,7 @@ def export_reconstruction_bundle(
         "| Metric | Value | Formula / Note |",
         "|---|---|---|",
     ]
-    for k in ("SMR_dB", "SCR_dB", "CR_linear", "CNR_dB", "localization_error_m", "fwhm_x_m", "fwhm_y_m", "RMSE_er", "NRMSE_er"):
+    for k in ("SMR_dB", "peak_over_background_dB", "CR_linear", "CNR_dB", "localization_error_m", "fwhm_x_m", "fwhm_y_m", "RMSE_er", "NRMSE_er"):
         if k in clean_metrics and clean_metrics[k] is not None:
             md_lines.append(f"| `{k}` | {clean_metrics[k]} | {eqs.get(k, '')} |")
 

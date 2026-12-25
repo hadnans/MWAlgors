@@ -24,12 +24,10 @@ TOLERANCE = 1e-3
 
 #: Known faults of the algorithms (F4-F6 in "md files/ENHANCEMENT_PLAN.md"). Phase 2 fixes them and removes the entries:
 #: an entry that no longer fails makes its test fail.
-_REAL_PART = "only the real part is used, so the picture depends on the phase of the signal (F4)"
 _NEIGHBOURS = "smoothing over neighbouring channels takes their order for their place (F5)"
 _ABSOLUTE = "quantitative: needs data calibrated to its model (task 2.5)"
 KNOWN_FAULTS: dict[tuple[str, str], str] = {
-    **{(a, "phase"): _REAL_PART for a in ("dmas", "ds_dmas_cf", "f_dmas", "micf_dmas")},
-    **{(a, "order"): _NEIGHBOURS for a in ("mvdr", "robust_capon", "eibmv_rcb_auto", "micf_dmas")},
+    **{(a, "order"): _NEIGHBOURS for a in ("mvdr", "robust_capon", "eibmv_rcb_auto")},
     **{(a, c): _ABSOLUTE for a in ("csi", "mr_gni", "level_set") for c in ("phase", "scale")},
     ("rytov", "phase"): "the incident field does not cancel (F6)",
     ("rytov", "scale"): "the incident field does not cancel (F6)",

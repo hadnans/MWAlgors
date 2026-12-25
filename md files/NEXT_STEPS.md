@@ -1,6 +1,6 @@
 # The next five steps
 
-25 December 2026. The steps come from `ENHANCEMENT_PLAN.md` and were checked against today's code. Nothing below is built yet.
+25 December 2026. The steps come from `ENHANCEMENT_PLAN.md` and were checked against today's code. **All five steps were built on 25 December; `CHANGELOG.md` has the results.** The text below is the plan as it was before.
 
 | Step | What we do | Today | Afterwards |
 |---|---|---|---|

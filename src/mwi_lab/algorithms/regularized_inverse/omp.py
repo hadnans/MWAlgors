@@ -93,7 +93,7 @@ def run_omp(
         A_sub = A[:, support]
         coef, *_ = np.linalg.lstsq(A_sub, d, rcond=None)
         chi[support] = coef
-    return finalize_chi_result("omp", "Orthogonal Matching Pursuit (OMP)", chi, ds, domain, {"sparsity_k": sparsity_k}, history=hist)
+    return finalize_chi_result("omp", "Orthogonal Matching Pursuit (OMP)", chi, ds, domain, {"sparsity_k": sparsity_k, "freq_index": freq_index, "n_freqs": n_freqs}, history=hist)
 
 
 def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:

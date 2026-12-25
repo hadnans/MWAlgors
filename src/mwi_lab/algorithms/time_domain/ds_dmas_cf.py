@@ -41,7 +41,14 @@ PARAMS = [
     ParamSpec("bpf_low_frac", "float", 1.4, min=0.5, max=2.0, step=0.05, unit="f0", help="Lower bandpass cutoff as multiple of center freq f0"),
     ParamSpec("bpf_high_frac", "float", 2.6, min=1.5, max=4.0, step=0.05, unit="f0", help="Upper bandpass cutoff as multiple of center freq f0"),
     ParamSpec("apply_cf", "bool", True, help="Multiply output by O(M) pairwise coherence factor"),
+    ParamSpec("complex_mode", "choice", "phasor", choices=("phasor", "real_rf"), help="phasor: sqrt(|s|) e^{j angle(s)} keeps the phase. real_rf: classic signed-sqrt DMAS on Re{s}; its picture changes with the signal phase."),
 ]
+
+
+def _root(x: np.ndarray) -> np.ndarray:
+    """Square root of the size; the sign or phase stays."""
+    size = np.abs(x)
+    return x / np.sqrt(np.where(size > 0.0, size, 1.0))
 
 
 def _dmas_fast(y: np.ndarray) -> np.ndarray:
@@ -50,39 +57,42 @@ def _dmas_fast(y: np.ndarray) -> np.ndarray:
 
 
 def run(ds: MWIDataset, domain: ImagingDomain, stage_mode: str = "fast_dmas_cf", bpf_low_frac: float = 1.4,
-        bpf_high_frac: float = 2.6, apply_cf: bool = True, **_: Any) -> ReconstructionResult:
+        bpf_high_frac: float = 2.6, apply_cf: bool = True, complex_mode: str = "phasor",
+        **_: Any) -> ReconstructionResult:
     if ds.time_signals is None or ds.time is None:
         raise ValueError("DS-DMAS needs time_signals and a time axis; load or convert time-domain data.")
     if stage_mode not in ("fast_dmas_cf", "ds_dmas", "f_dmas"):
         raise ValueError("stage_mode must be fast_dmas_cf | ds_dmas | f_dmas")
     sig, t = ds.time_signals, np.asarray(ds.time, float)
     dt = float(t[1] - t[0])
+    full = complex_mode == "phasor" and np.iscomplexobj(sig)  # the real part alone changes with the signal phase
     tau, _, _ = compute_bistatic_delays(ds, domain)
     use_bpf = stage_mode != "fast_dmas_cf"
     lags = np.arange(-_LAGS, _LAGS + 1) if use_bpf else np.array([0])
     series = []
     for k in lags:
         x = interpolate_traces_at_delays(sig, t, tau + k * dt)
-        x = np.real(x)  # [P, M]
-        y = np.sign(x) * np.sqrt(np.abs(x))
+        x = x if full else np.real(x)  # [P, M]
+        y = _root(x)
         if stage_mode == "ds_dmas":
-            y = y[:, :-1] + y[:, 1:]
-            y = np.sign(y) * np.sqrt(np.abs(y))
+            y = _root(y[:, :-1] + y[:, 1:])
         series.append(_dmas_fast(y))
         if k == 0:
             x0 = x
     s = np.stack(series, axis=1)  # [P, n_lag]
     if use_bpf:
-        spec = np.abs(np.fft.rfft(np.real(sig), axis=-1)) ** 2
-        f = np.fft.rfftfreq(sig.shape[-1], dt)
+        fft, bins = (np.fft.fft, np.fft.fftfreq) if full else (np.fft.rfft, np.fft.rfftfreq)
+        spec = np.abs(fft(sig if full else np.real(sig), axis=-1)) ** 2
+        f = np.abs(bins(sig.shape[-1], dt))
         pw = spec.sum(0)
         f0 = float((f * pw).sum() / max(pw.sum(), 1e-30))
-        fl = np.fft.rfftfreq(s.shape[1], dt)
+        fl = np.abs(bins(s.shape[1], dt))
         mask = (fl >= bpf_low_frac * f0) & (fl <= bpf_high_frac * f0)
-        s = np.fft.irfft(np.fft.rfft(s, axis=1) * mask[None], n=s.shape[1], axis=1)
-    inten = np.mean(s**2, axis=1)
+        kept = fft(s, axis=1) * mask[None]
+        s = np.fft.ifft(kept, axis=1) if full else np.fft.irfft(kept, n=s.shape[1], axis=1)
+    inten = np.mean(np.abs(s) ** 2, axis=1)
     if apply_cf:
         m = x0.shape[1]
-        inten = inten * np.clip(x0.sum(1) ** 2 / (m * (x0**2).sum(1) + 1e-18), 0.0, 1.0)
+        inten = inten * np.clip(np.abs(x0.sum(1)) ** 2 / (m * (np.abs(x0) ** 2).sum(1) + 1e-18), 0.0, 1.0)
     return make_result("ds_dmas_cf", SPEC.name, domain, ds, inten,
-                       {"stage_mode": stage_mode, "bpf_low_frac": bpf_low_frac, "bpf_high_frac": bpf_high_frac, "apply_cf": apply_cf})
+                       {"stage_mode": stage_mode, "bpf_low_frac": bpf_low_frac, "bpf_high_frac": bpf_high_frac, "apply_cf": apply_cf, "complex_mode": complex_mode})

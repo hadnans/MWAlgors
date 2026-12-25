@@ -81,6 +81,7 @@ def run_level_set(
 ) -> ReconstructionResult:
     """Algorithm #9: Level Set Shape Reconstruction with optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
+    from mwi_lab.algorithms._core.operators import unexplained_share, warn_if_unexplained
     require_2d(domain, SPEC.name)
     hop_indices = select_frequency_indices(ds, freq_index=freq_index, n_freqs=int(n_freqs_hop))
     scale_note: str | None = None
@@ -104,7 +105,11 @@ def run_level_set(
             phi = (distance_transform_edt(mask0) - distance_transform_edt(~mask0)) * domain.dx
 
         I_mat = np.eye(op.n_cells, dtype=np.complex128)
+        step, best_misfit, best_phi = step_size, np.inf, phi
         for it in range(max(1, n_iter)):
+            # An assumed contrast that is too strong makes the shape shrink until nothing is left.
+            if not np.any(phi >= 0.0):  # back to the best shape, in smaller steps
+                phi, step = best_phi.copy(), 0.5 * step
             H = (phi >= 0.0).astype(np.float64)
             chi = chi_in * H + chi_out * (1.0 - H)
             # G_D is symmetric, so the adjoint system is the conjugate of the forward one: factor once.
@@ -113,17 +118,20 @@ def run_level_set(
             F_sim = op.G_S @ (chi.ravel()[:, None] * E_tot)
             resid = mask * F_sim - F_mat
             hist.append(float(np.linalg.norm(resid)))
+            if hist[-1] < best_misfit:
+                best_misfit, best_phi = hist[-1], phi.copy()
 
             E_adj = lu_solve(lu, op.G_S.T @ np.conj(resid), check_finite=False).conj()
 
             vn = -np.real((chi_in - chi_out) * np.sum(E_tot * np.conj(E_adj), axis=1)).reshape(ny, nx)
             vn_norm = vn / (float(np.max(np.abs(vn))) + 1e-18)
-            phi = phi + step_size * domain.dx * vn_norm
+            phi = phi + step * domain.dx * vn_norm
 
             if (it + 1) % 5 == 0:
                 inside = phi >= 0.0
                 if np.any(inside) and np.any(~inside):
                     phi = (distance_transform_edt(inside) - distance_transform_edt(~inside)) * domain.dx
+        phi = best_phi
 
     assert phi is not None
     H = (phi >= 0.0).astype(np.float64)
@@ -134,13 +142,14 @@ def run_level_set(
         chi_final,
         ds,
         domain,
-        {"chi_in": str(chi_in), "chi_out": str(chi_out), "n_iter": n_iter, "n_freqs_hop": len(hop_indices)},
+        {"chi_in": str(chi_in), "chi_out": str(chi_out), "n_iter": n_iter, "freq_index": freq_index, "n_freqs_hop": len(hop_indices)},
         history=hist,
         metadata={"phi": phi},
     )
 
     if scale_note:
         res.warnings.append(scale_note)
+    warn_if_unexplained(res, SPEC.name, unexplained_share(ds, domain, chi_final, hop_indices))
     return res
 
 

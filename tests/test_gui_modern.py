@@ -159,5 +159,5 @@ def test_page_fade_leaves_nothing_behind(win, monkeypatch):
     win._on_toggle_theme()
     win._on_toggle_theme()
     assert win.current_theme == "dark"
-    QTest.qWait(motion.THEME_MS + 250)
-    assert not win.findChildren(motion._Blend)
+    # a busy computer needs longer than the fade itself
+    assert QTest.qWaitFor(lambda: not win.findChildren(motion._Blend), 5000)

@@ -181,7 +181,7 @@ def test_grid_fits_the_array_and_keeps_user_edits(qapp, main_window, scan):
     for radius in (0.030, 0.080, 0.250):
         dom = suggest_domain(array_positions("ring", 8, radius), 299_792_458.0, 6e9)
         assert dom.x_range[1] == pytest.approx(0.75 * radius, abs=1e-3)
-        assert dom.phantom_radius_m == pytest.approx(0.9 * 0.75 * radius, abs=1e-3)
+        assert dom.phantom_radius_m == pytest.approx(0.75 * radius, abs=1e-3)
         assert 41 <= dom.nx <= 121
     line = suggest_domain(array_positions("line", 8, 0.2), 299_792_458.0, 6e9)
     assert line.x_range == (-0.1, 0.1) and line.y_range[0] > 0

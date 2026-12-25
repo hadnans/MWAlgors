@@ -70,13 +70,18 @@ def run_das(
     tau, r_tx, r_rx = compute_bistatic_delays(ds, domain)
     samp = interpolate_traces_at_delays(ds.time_signals, ds.time, tau)
 
+    notes: list[str] = []
     if weighting == "uniform":
         w = np.ones_like(r_tx, dtype=np.float64)
     elif weighting == "radial_spreading":
         w = np.sqrt(np.maximum(r_tx * r_rx, 1e-8))
     elif weighting == "hann_apodized":
         m = r_tx.shape[1]
-        w = np.hanning(m)[None, :] * np.ones((r_tx.shape[0], 1))
+        if m < 8:  # the taper is zero at both ends: of 3 paths only the middle one would count
+            w = np.ones_like(r_tx, dtype=np.float64)
+            notes.append(f"Hann weighting needs at least 8 paths and there are {m}: all paths count the same.")
+        else:
+            w = np.hanning(m)[None, :] * np.ones((r_tx.shape[0], 1))
     else:
         raise ValueError(f"Unknown weighting: {weighting}")
 
@@ -94,6 +99,7 @@ def run_das(
         ds,
         intensity,
         {"weighting": weighting, "attenuation_alpha": attenuation_alpha},
+        warnings=notes,
         complex_image=coherent_sum if np.iscomplexobj(coherent_sum) else None,
     )
 

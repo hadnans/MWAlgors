@@ -89,7 +89,7 @@ class ComparisonPanel(QWidget):
         self.tbl_history.setAlternatingRowColors(True)
         self.tbl_history.setSortingEnabled(True)
         self.tbl_history.setHorizontalHeaderLabels(
-            ["Run ID", "Algorithm", "Channels", "SMR (dB)", "SCR (dB)", "CR", "CNR (dB)", "FWHM (mm)", "Loc Err (mm)", "Runtime (s)"]
+            ["Run ID", "Algorithm", "Channels", "SMR (dB)", "Peak/background (dB)", "CR", "CNR (dB)", "FWHM (mm)", "Loc Err (mm)", "Runtime (s)"]
         )
         hdr = self.tbl_history.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -130,8 +130,8 @@ class ComparisonPanel(QWidget):
         self.txt_comp_out.setReadOnly(True)
         l_txt.addWidget(self.txt_comp_out)
 
-        c_plt, l_plt = make_card("SCR vs Channel Count")
-        self.plot_cr = MarkerPlotWidget(name="Channel Reduction Curve", x_label="Channels", y_label="SCR", y_unit="dB")
+        c_plt, l_plt = make_card("Peak over background vs channel count")
+        self.plot_cr = MarkerPlotWidget(name="Channel Reduction Curve", x_label="Channels", y_label="Peak over background", y_unit="dB")
         l_plt.addWidget(self.plot_cr)
 
         bot_split.addWidget(c_txt)
@@ -220,7 +220,7 @@ class ComparisonPanel(QWidget):
         sel_bar.addStretch(1)
         self.btn_multi_cmp = make_primary_button(
             "Run 1-Click Comparison",
-            "Run the 2–5 checked algorithms on the active dataset and display side-by-side images + SCR/CNR/SMR/FWHM cards.",
+            "Run the 2–5 checked algorithms on the active dataset and display side-by-side images with peak over background, CNR, SMR and FWHM.",
             on_multi_compare,
         )
         self.btn_multi_cmp.setEnabled(on_multi_compare is not None)
@@ -265,7 +265,7 @@ class ComparisonPanel(QWidget):
         self.tbl_history.setRowCount(len(records))
         for i, r in enumerate(records):
             smr = r.metrics.get("SMR_dB")
-            scr = r.metrics.get("SCR_dB")
+            peak = r.metrics.get("peak_over_background_dB")
             cr = r.metrics.get("CR_linear")
             cnr = r.metrics.get("CNR_dB")
             fwhm = r.metrics.get("fwhm_x_m")
@@ -275,7 +275,7 @@ class ComparisonPanel(QWidget):
                 r.algorithm_id,
                 str(r.n_channels),
                 f"{smr:.2f}" if smr is not None else "-",
-                f"{scr:.2f}" if scr is not None else "-",
+                f"{peak:.2f}" if peak is not None else "-",
                 f"{cr:.2f}" if cr is not None else "-",
                 f"{cnr:.2f}" if cnr is not None else "-",
                 f"{fwhm*1e3:.2f}" if fwhm is not None else "-",
@@ -340,10 +340,10 @@ class ComparisonPanel(QWidget):
         self.plot_cr.clear_curves()
         for idx, (aid, grp) in enumerate(df.groupby("algorithm_id")):
             grp_s = grp.sort_values("channel_count")
-            if grp_s["SCR_dB"].notna().any():
+            if grp_s["peak_over_background_dB"].notna().any():
                 self.plot_cr.plot_curve(
                     grp_s["channel_count"].to_numpy(),
-                    grp_s["SCR_dB"].to_numpy(),
+                    grp_s["peak_over_background_dB"].to_numpy(),
                     str(aid),
                     color=CURVE_COLORS[idx % len(CURVE_COLORS)],
                     width=2.0,

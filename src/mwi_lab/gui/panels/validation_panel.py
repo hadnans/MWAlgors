@@ -94,29 +94,41 @@ class ValidationPanel(QWidget):
         self._body_stack.addWidget(main_page)
         root.addWidget(self._body_stack, 1)
 
-    def _plot_channel(self, ds: MWIDataset, ch: int = 0) -> None:
+    def _plot_channel(
+        self, ds: MWIDataset, ch: int = 0, pair: tuple[int, int] | None = None, spectrum: bool = False
+    ) -> None:
+        """Curve of one channel, by its row or by its antenna pair (from 0). `spectrum`: over frequency in any case."""
+        pairs = ds.tx_rx_pairs
+        if pair is None and pairs is not None and 0 <= ch < len(pairs):
+            pair = (int(pairs[ch, 0]), int(pairs[ch, 1]))
+        elif pair is not None and pairs is not None:
+            rows = np.flatnonzero((pairs == pair).all(axis=1))
+            ch = int(rows[0]) if rows.size else -1  # measured, but not in use
+        elif pair is not None:
+            ch = pair[0] * max(1, ds.n_rx) + pair[1]
+        name = f"antenna {pair[0] + 1} to {pair[1] + 1}" if pair is not None else f"channel {ch + 1}"
         self.plot_diag.clear_curves()
         self.plot_diag.remove_markers()
         self.plot_diag.set_velocity(ds.propagation_velocity)
-        if ds.time_signals is not None and ds.time is not None and ds.time_signals.shape[0] > 0:
+        if not spectrum and ch >= 0 and ds.time_signals is not None and ds.time is not None and ds.time_signals.shape[0] > 0:
             c = min(ch, ds.time_signals.shape[0] - 1)
             self.plot_diag.x_unit = "ns"
             self.plot_diag.y_unit = ""
-            self.plot_diag.setTitle(f"Time-Domain Envelope |s(t)| (Channel {c})")
+            self.plot_diag.setTitle(f"Time signal |s(t)|, {name}")
             self.plot_diag.setLabel("bottom", "Time", units="ns")
             self.plot_diag.setLabel("left", "Magnitude")
-            self.plot_diag.plot_curve(ds.time * 1e9, np.abs(ds.time_signals[c]), f"Ch {c} |s(t)|")
+            self.plot_diag.plot_curve(ds.time * 1e9, np.abs(ds.time_signals[c]), f"|s(t)|, {name}")
         elif ds.S is not None and ds.frequencies is not None and ds.frequencies.size > 0:
             ch_S = ds.get_channel_S()
             if ch_S is None or ch_S.shape[0] == 0:
                 return
-            c = min(ch, ch_S.shape[0] - 1)
+            curve = ds.S[pair] if pair is not None and ds.S.ndim == 3 else ch_S[min(max(ch, 0), ch_S.shape[0] - 1)]
             self.plot_diag.x_unit = "GHz"
             self.plot_diag.y_unit = ""
-            self.plot_diag.setTitle(f"Frequency Response |S(f)| (Channel {c})")
+            self.plot_diag.setTitle(f"Spectrum |S(f)|, {name}")
             self.plot_diag.setLabel("bottom", "Frequency", units="GHz")
             self.plot_diag.setLabel("left", "|S|")
-            self.plot_diag.plot_curve(ds.frequencies / 1e9, np.abs(ch_S[c]), f"Ch {c} |S(f)|")
+            self.plot_diag.plot_curve(ds.frequencies / 1e9, np.abs(curve), f"|S(f)|, {name}")
 
     def _on_row_clicked(self, item: Any) -> None:
         ds = self._dataset
@@ -139,8 +151,7 @@ class ValidationPanel(QWidget):
             bad = np.argwhere(~np.isfinite(ds.S))
             if bad.size > 0:
                 tx, rx, fi = int(bad[0, 0]), int(bad[0, 1]), int(bad[0, 2])
-                ch = tx * max(1, ds.n_rx) + rx
-                self._plot_channel(ds, ch)
+                self._plot_channel(ds, pair=(tx, rx), spectrum=True)
                 if fi < ds.frequencies.size:
                     self.plot_diag.add_marker(float(ds.frequencies[fi] / 1e9))
                 return
@@ -149,7 +160,7 @@ class ValidationPanel(QWidget):
             mag = np.abs(ds.S)
             if np.any(np.isfinite(mag)):
                 tx, rx, fi = np.unravel_index(int(np.nanargmax(mag)), mag.shape)
-                self._plot_channel(ds, int(tx * max(1, ds.n_rx) + rx))
+                self._plot_channel(ds, pair=(int(tx), int(rx)), spectrum=True)
                 self.plot_diag.add_marker(float(ds.frequencies[fi] / 1e9))
                 return
 
@@ -163,7 +174,7 @@ class ValidationPanel(QWidget):
                 return
 
         if "frequency" in name_l and ds.frequencies is not None and ds.frequencies.size >= 2:
-            self._plot_channel(ds, 0)
+            self._plot_channel(ds, 0, spectrum=True)
             diffs = np.diff(ds.frequencies)
             idx = int(np.argmin(diffs)) if np.any(diffs <= 0) else int(np.argmax(np.abs(diffs - np.mean(diffs))))
             self.plot_diag.add_marker(float(ds.frequencies[idx] / 1e9))

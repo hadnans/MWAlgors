@@ -324,11 +324,11 @@ def generate_lab_report(
                 v = flat.get(k)
                 return f"{float(v) * scale:.2f}" if isinstance(v, (int, float)) and np.isfinite(v) else "—"
 
-            rows.append((res.algorithm_name, _fmt("SCR_dB"), _fmt("CNR_dB"), _fmt("SMR_dB"), _fmt("fwhm_x_m", 1e3),
+            rows.append((res.algorithm_name, _fmt("peak_over_background_dB"), _fmt("CNR_dB"), _fmt("SMR_dB"), _fmt("fwhm_x_m", 1e3),
                          _fmt("fwhm_y_m", 1e3), _fmt("localization_error_m", 1e3), f"{res.runtime_s:.3f}"))
         rep.table(
             "Quantitative Metrics Summary",
-            ["Algorithm", "SCR (dB)", "CNR (dB)", "SMR (dB)", "FWHM x (mm)", "FWHM y (mm)", "Loc Err (mm)", "Runtime (s)"],
+            ["Algorithm", "Peak over background (dB)", "CNR (dB)", "SMR (dB)", "FWHM x (mm)", "FWHM y (mm)", "Loc Err (mm)", "Runtime (s)"],
             rows,
         )
 

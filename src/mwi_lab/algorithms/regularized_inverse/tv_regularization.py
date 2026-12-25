@@ -111,7 +111,7 @@ def run_tv_regularization(
         chi,
         ds,
         domain,
-        {"reg_lambda": reg_lambda, "n_iter": n_iter},
+        {"reg_lambda": reg_lambda, "n_iter": n_iter, "freq_index": freq_index, "n_freqs": n_freqs},
         history=hist,
     )
 

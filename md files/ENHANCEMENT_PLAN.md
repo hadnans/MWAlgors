@@ -79,7 +79,7 @@ No single algorithm wins on hard data, so choosing by simulating the user's own 
 
 ## Phase 0. Prepare
 
-**0.1 Settle the working tree** (user + Sonnet). Another session was changing the GUI in this folder on 25 Dec (last look 10:46). Wait until it is finished, let the user commit, then branch `enhance/phase-1`. Run the full suite once and save the result in `md files/CHANGELOG.md`.
+**0.1 Settle the working tree** (user + Sonnet). ✓ **done 25 Dec, see CHANGELOG.** Another session was changing the GUI in this folder on 25 Dec (last look 10:46). Wait until it is finished, let the user commit, then branch `enhance/phase-1`. Run the full suite once and save the result in `md files/CHANGELOG.md`.
 
 ## Phase 1. Measure honestly (first, because everything later is judged by it)
 
@@ -110,19 +110,19 @@ No single algorithm wins on hard data, so choosing by simulating the user's own 
 
 ## Phase 2. Fix the confirmed faults
 
-**2.1 DMAS family** (Opus). Default `complex_mode="phasor"` in dmas and f_dmas; add it to ds_dmas_cf; make micf_dmas independent of phase and order. Accept: error ≤ 2 mm at 12 signal phases on clean data.
+**2.1 DMAS family** (Opus). ✓ **done 25 Dec, see CHANGELOG.** Default `complex_mode="phasor"` in dmas and f_dmas; add it to ds_dmas_cf; make micf_dmas independent of phase and order. Accept: error ≤ 2 mm at 12 signal phases on clean data.
 
 **2.2 Order dependence** (Opus). mvdr, robust_capon, eibmv: subspace smoothing must run over neighbouring antennas from the geometry, or be replaced by diagonal loading when there is no regular aperture. Accept: 1.3 passes.
 
 **2.3 rytov and tv** (Opus). rytov: normalise by the incident field so phase and scale cancel, or refuse without a reference. tv: rotation-neutral gradient.
 
-**2.4 Never blank, never silent** (Sonnet).
+**2.4 Never blank, never silent** (Sonnet). ✓ **done 25 Dec, see CHANGELOG.**
 - One check in `algorithms/registry.py: execute_algorithm`: blank, non-finite or edge-only images get a warning and `metadata["failed_reason"]`.
 - Opus for the cause in level_set (start value) and mr_gni (start from the lowest frequency, warn when the data misfit stays high).
 
 **2.5 Scale of quantitative maps** (Opus). Calibrate measured data to the model with the empty scan: one complex factor per frequency from direct wave against modelled incident field. Without a reference label the map "relative, not εr". Warn when εr leaves 1–100. Accept: gain ×30 and ×0.01 give the same εr map within 5 %.
 
-**2.6 Small ones** (Sonnet).
+**2.6 Small ones** (Sonnet). ✓ **done 25 Dec, see CHANGELOG.**
 - `optimization/sweeps.py`: skip failed or NaN rows, no "best" when none is valid, one failing row must not stop the sweep.
 - `geometry/grid.py: suggest_domain`: cover the ring up to 90 % of its radius; warn when the strongest spot touches the mask.
 - `hann_apodized` DAS: ignore the taper below 8 paths (with 3 it keeps only the middle one).
@@ -194,7 +194,7 @@ So below 15 paths the text must say "a second target could be missed", never "on
 
 ## Phase 5. Better images
 
-**5.1 Robust image** (Opus). New algorithm `robust_image`: equal-energy channels, back-projection, times the coherence factor. Accept: beats DAS in the drifted cases of 1.4 and is nowhere more than 3 points worse.
+**5.1 Robust image** (Opus). ✓ **done 25 Dec, see CHANGELOG.** New algorithm `robust_image`: equal-energy channels, back-projection, times the coherence factor. Accept: beats DAS in the drifted cases of 1.4 and is nowhere more than 3 points worse.
 
 **5.2 εr search** (Sonnet, after 5.1). Rebuild `autofocus_velocity_sweep` on 3.1: choose the εr with the strongest coherent peak on equal-energy channels. Medium confirmed: no search. Medium picked from a list: ±25 % (not tested on its own). "Not sure": 0.5–2× the set value. Do not use sharpness or entropy (they fail on few paths). Warn when the best value lies at the end of the range or the curve is flat.
 

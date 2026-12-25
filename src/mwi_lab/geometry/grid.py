@@ -130,9 +130,10 @@ def suggest_domain(positions: np.ndarray, velocity: float, f_max: Optional[float
         ranges = [(0.0, 0.0), (0.0, 0.0)]
         ranges[along] = (float(xy[:, along].min()), float(xy[:, along].max()))
         ranges[1 - along] = (float(centre[1 - along]) + gap, float(centre[1 - along]) + length)
-        half = length / 2.0
+        half, mask = length / 2.0, 0.45 * length
     else:
-        half = 0.75 * float(np.min(np.linalg.norm(xy - centre, axis=1)))
+        # All of it counts. A larger share finds targets near the ring, but with few paths and drift it costs many hits.
+        half = mask = 0.75 * float(np.min(np.linalg.norm(xy - centre, axis=1)))
         ranges = [(float(c) - half, float(c) + half) for c in centre]
     if half <= 0:
         return None
@@ -148,6 +149,6 @@ def suggest_domain(positions: np.ndarray, velocity: float, f_max: Optional[float
         y_range=ranges[1],
         nx=pixels(ranges[0][1] - ranges[0][0]),
         ny=pixels(ranges[1][1] - ranges[1][0]),
-        phantom_radius_m=round(0.9 * half, 3),
+        phantom_radius_m=round(mask, 3),
         phantom_center=(round(sum(ranges[0]) / 2.0, 4), round(sum(ranges[1]) / 2.0, 4)),
     )
