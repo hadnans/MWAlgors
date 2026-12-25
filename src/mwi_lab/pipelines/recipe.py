@@ -39,7 +39,7 @@ StepData = Mapping[str, MWIDataset]
 SETUP, REFERENCE, SUBTRACT, MEDIUM, FREQUENCY, CONVERT, TIME = range(7)
 
 WINDOWS = ("none", "hann", "hamming", "blackman", "kaiser", "tukey")
-SUBTRACT_MODES = ("empty_reference", "spatial_average", "rotational_differential", "mean_rotation")
+SUBTRACT_MODES = ("empty_reference", "drift_aware", "spatial_average", "rotational_differential", "mean_rotation")
 
 
 @dataclass(frozen=True)

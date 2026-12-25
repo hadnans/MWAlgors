@@ -349,8 +349,12 @@ class AlgorithmsController:
         domain = self._current_domain()
         ctx = dict(self.context_flags)
 
-        def _task() -> Any:
-            return quick_image(ds, self.registry, self.experiment_mgr, domain, ctx)
+        def _task(task_context: Any = None) -> Any:
+            from mwi_lab.pipelines.auto_image import auto_image
+
+            auto = auto_image(ds, self.registry, self.experiment_mgr, domain, ctx, task_context=task_context)
+            notes = list(auto.reasons) + list(auto.advice)
+            return auto.dataset, auto.record, notes
 
         def _done(out: Any) -> None:
             self.algorithms_panel.btn_cancel.setEnabled(False)

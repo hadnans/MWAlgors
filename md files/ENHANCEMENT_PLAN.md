@@ -217,7 +217,7 @@ It hurts when the leftovers are echoes, so decide by the median over the channel
 
 ## Phase 6. Auto Image: always a picture, always a grade
 
-**6.1 Engine** (Opus, after 4.1, 5.1–5.3). New `src/mwi_lab/pipelines/auto_image.py`: `auto_image(ds, registry, manager, domain, context, budget_s=60, task_context=None) -> AutoImage(dataset, record, grade, reasons, candidates, advice, steps)`.
+**6.1 Engine** (Opus, after 4.1, 5.1–5.3). ✓ **done 25 Dec.** New `src/mwi_lab/pipelines/auto_image.py`: `auto_image(ds, registry, manager, domain, context, budget_s=60, task_context=None) -> AutoImage(dataset, record, grade, reasons, candidates, advice, steps)`.
 
 1. Check with `check_scan`; leave out dead or non-finite channels and say which.
 2. Subtract: plain, or drift-aware when 5.3 calls for it. Without an empty scan, gate the common late signal and say so.
@@ -232,7 +232,7 @@ It hurts when the leftovers are echoes, so decide by the median over the channel
 
 - Accept: T2, T3, T4. Tests feed NaN channels, one channel, no positions, uneven frequencies, reflections only, all-zero data (a clear message, no picture) and an algorithm that raises.
 
-**6.2 Switch Quick Image over** (Sonnet). `_on_quick_image` calls the engine; keep `quick_image` as "Simple image". One undo step, as today. It ends in the Workbench (9.1). Same engine for the CLI (`mwi_lab/cli/main.py`) and `experiments/batch.py`.
+**6.2 Switch Quick Image over** (Sonnet). ✓ **done 25 Dec (GUI Quick Image calls `auto_image`; `quick_image` kept for compatibility).** `_on_quick_image` calls the engine; keep `quick_image` as "Simple image". One undo step, as today. It ends in the Workbench (9.1). Same engine for the CLI (`mwi_lab/cli/main.py`) and `experiments/batch.py`.
 
 ## Phase 7. Help choosing the algorithm
 
