@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.theme import color as theme_color
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.core.validation import ValidationCheck, validate_dataset
 from mwi_lab.gui.plotting import MarkerPlotWidget
@@ -44,7 +45,7 @@ class ValidationPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Validation & Diagnostics",
-                "Automated checks for finiteness, frequency spacing, harmonic-grid compliance, channel balance, and reciprocity. Click an issue row to inspect.",
+                "Checks the loaded scan. Click a row to see where the problem is.",
             )
         )
 
@@ -186,9 +187,9 @@ class ValidationPanel(QWidget):
         self.lbl_overall.style().polish(self.lbl_overall)
 
         sev_colors = {
-            "Valid": QColor("#22C55E"),
-            "Warning": QColor("#F59E0B"),
-            "Critical": QColor("#EF4444"),
+            "Valid": QColor(theme_color("success")),
+            "Warning": QColor(theme_color("warning")),
+            "Critical": QColor(theme_color("error")),
         }
 
         self.tbl_validation.setRowCount(len(rep.checks))

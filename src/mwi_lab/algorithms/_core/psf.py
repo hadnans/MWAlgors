@@ -1,8 +1,10 @@
 """Point-spread-function (PSF) harness: the image of a point target, linked back to t and f.
 
 Basis (Qwen §0.6): S(f) --IFFT--> s(t) --beamform--> I(r); image a point -> PSF.
-- Axial mainlobe  ~ pulse duration ~ k_w / B  ->  delta_R = k_w v / (2 B)
-- Cross-range     ~ aperture: delta_x ~ lambda_c R / (2 L)
+- Both widths follow from where the antennas are and which frequencies are used. `ideal_width` adds up the waves
+  of all channels as perfect focusing would, for the real positions. Two limits have a formula:
+  straight array far away: range k_w v / (2 B), cross-range 0.886 lambda_c R / (2 L);
+  full ring: about 0.17 lambda_c if every antenna hears itself, 0.25 lambda_c with all pairs.
 - Sidelobes       ~ spectral window W(f) + aperture apodization
 - Grating lobes   ~ element spacing > lambda_min / 2
 - Unambiguous range R_max = v / (2 delta_f)
@@ -24,7 +26,7 @@ from scipy.ndimage import map_coordinates
 from scipy.signal import hilbert
 
 from mwi_lab import C0
-from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.geometry.grid import ImagingDomain
 
 #: -3 dB (half-power) mainlobe width of each window, in units of 1/B (amplitude response).
@@ -66,13 +68,18 @@ class PSFResult:
     theory: dict[str, float] = field(default_factory=dict)
     filter_factors: dict[str, np.ndarray] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    zoom_db: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))  # fine image around the target
+    zoom_x: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    zoom_y: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    sidelobe_xy: tuple[float, float] | None = None  # strongest false echo in the image
 
     def comparison_rows(self) -> list[tuple[str, float, float, str]]:
         """(quantity, theory, measured, unit) rows for the numbers table."""
         rows = [
-            ("Axial FWHM", self.theory.get("axial_fwhm_m", np.nan), self.measured.get("axial_fwhm_m", np.nan), "m"),
-            ("Cross-range FWHM", self.theory.get("cross_fwhm_m", np.nan), self.measured.get("cross_fwhm_m", np.nan), "m"),
-            ("Peak sidelobe (axial)", self.theory.get("psl_db", np.nan), self.measured.get("psl_axial_db", np.nan), "dB"),
+            ("Range width (-3 dB)", self.theory.get("axial_fwhm_m", np.nan), self.measured.get("axial_fwhm_m", np.nan), "m"),
+            ("Cross-range width (-3 dB)", self.theory.get("cross_fwhm_m", np.nan), self.measured.get("cross_fwhm_m", np.nan), "m"),
+            ("Strongest false echo", np.nan, self.measured.get("sidelobe_db", np.nan), "dB"),
+            ("Sidelobe along range", self.theory.get("psl_db", np.nan), self.measured.get("psl_axial_db", np.nan), "dB"),
             ("Pulse width (-3 dB)", self.theory.get("pulse_width_s", np.nan), self.measured.get("pulse_width_s", np.nan), "s"),
             ("Peak position error", 0.0, self.measured.get("peak_error_m", np.nan), "m"),
             ("Unambiguous range", self.theory.get("r_max_m", np.nan), np.nan, "m"),
@@ -143,6 +150,49 @@ def _axial_direction(ant: np.ndarray, r0: np.ndarray) -> np.ndarray:
     return u
 
 
+def _dense_ends(values: np.ndarray, most: int) -> np.ndarray:
+    """At most ``most`` evenly spread indices."""
+    return np.unique(np.linspace(0, values.size - 1, min(most, values.size)).round().astype(int))
+
+
+def ideal_width(ds: MWIDataset, r0: tuple[float, float], window: str, directions: np.ndarray, beta: float = 6.0,
+                most_channels: int = 200, most_freqs: int = 48) -> np.ndarray:
+    """-3 dB width of perfect focusing at ``r0`` along each unit vector, for the antennas and sweep of ``ds``.
+
+    |sum over channels and frequencies of W(f) exp(-jk (path(r) - path(r0)))|^2. NaN if the spot is wider than 1.5 m.
+    """
+    from mwi_lab.preprocessing.frequency import build_spectral_window
+
+    f = ds.frequencies
+    if f is None or f.size < 2 or ds.antenna_positions is None:
+        return np.full(len(directions), np.nan)
+    tx, rx = ds.get_tx_rx_positions()
+    ch = _dense_ends(np.arange(tx.shape[0]), most_channels)
+    tx, rx = tx[ch], rx[ch]
+    w = build_spectral_window(f.size, window=window, beta=beta)  # type: ignore[arg-type]
+    pick = _dense_ends(f, most_freqs)  # the paths differ by centimetres, so few frequencies are enough
+    k, w = 2 * np.pi * f[pick] / float(ds.propagation_velocity), w[pick]
+    p0 = np.array([r0[0], r0[1], 0.0])
+    path0 = np.linalg.norm(tx - p0, axis=1) + np.linalg.norm(rx - p0, axis=1)
+
+    def level(points: np.ndarray) -> np.ndarray:
+        extra = np.linalg.norm(points[:, None] - tx, axis=2) + np.linalg.norm(points[:, None] - rx, axis=2) - path0
+        return np.abs(np.einsum("f,pcf->p", w, np.exp(-1j * extra[:, :, None] * k))) ** 2
+
+    out = np.full(len(directions), np.nan)
+    for i, u in enumerate(np.asarray(directions, dtype=np.float64)):
+        half = 0.5 * float(ds.propagation_velocity) / float(np.mean(f))
+        for _ in range(6):
+            s = np.linspace(-half, half, 41)
+            y = level(p0 + s[:, None] * np.array([u[0], u[1], 0.0]))
+            width = _fwhm(s, 10 * np.log10(y / y[20] + 1e-12))
+            if np.isfinite(width) and width > 0.25 * half:
+                break
+            half = 2.0 * half if not np.isfinite(width) else 1.5 * width
+        out[i] = width if half < 1.5 else np.nan
+    return out
+
+
 def theory_values(ds: MWIDataset, r0: tuple[float, float], window: str) -> dict[str, float]:
     """Closed-form PSF expectations from the RF sweep (B, delta_f) and geometry (L, R, spacing)."""
     out: dict[str, float] = {}
@@ -158,6 +208,7 @@ def theory_values(ds: MWIDataset, r0: tuple[float, float], window: str) -> dict[
             center_freq_hz=fc,
             pulse_width_s=kw / bw,
             axial_fwhm_m=kw * v / (2.0 * bw),
+            band_fwhm_m=kw * v / (2.0 * bw),
             r_max_m=v / (2.0 * df),
             lambda_min_m=v / float(f[-1]),
             lambda_c_m=v / fc,
@@ -165,6 +216,7 @@ def theory_values(ds: MWIDataset, r0: tuple[float, float], window: str) -> dict[
         )
     if ds.antenna_positions is not None and ds.antenna_positions.shape[0] >= 2 and f.size >= 2:
         ant = ds.antenna_positions
+        r0 = (float(r0[0]), float(r0[1]))
         p0 = np.array([r0[0], r0[1]])
         u = _axial_direction(ant, np.array([r0[0], r0[1], 0.0]))
         perp = np.array([-u[1], u[0]])
@@ -179,6 +231,9 @@ def theory_values(ds: MWIDataset, r0: tuple[float, float], window: str) -> dict[
         out["max_spacing_m"] = float(spacing[-1]) if spacing.size else np.nan
         ang = np.unwrap(np.sort(np.arctan2(ant[:, 1] - p0[1], ant[:, 0] - p0[0])))
         gaps = np.diff(np.concatenate([ang, ang[:1] + 2 * np.pi]))
+        for name, width in zip(("axial_fwhm_m", "cross_fwhm_m"), ideal_width(ds, r0, window, np.stack([u, perp]))):
+            if np.isfinite(width):
+                out[name] = float(width)
         out["angular_coverage_deg"] = float(np.degrees(2 * np.pi - np.max(gaps)))
     return out
 
@@ -218,6 +273,30 @@ def born_point_dataset(template: MWIDataset, domain: ImagingDomain, r0: tuple[fl
 
 
 # ----------------------------------------------------------------------------- main entry
+def _image(registry: dict[str, Any], algorithm_id: str, ds: MWIDataset, domain: ImagingDomain, params: dict[str, Any] | None) -> np.ndarray:
+    from mwi_lab.algorithms.registry import execute_algorithm
+
+    inten = np.asarray(execute_algorithm(registry, algorithm_id, ds, domain, params).intensity, dtype=np.float64)
+    if inten.ndim != 2:
+        raise ValueError("PSF analysis supports 2D imaging domains only.")
+    return inten
+
+
+def _zoom_domain(center: tuple[float, float], half: float, n: int = 61) -> ImagingDomain:
+    x, y = float(center[0]), float(center[1])
+    return ImagingDomain(x_range=(x - half, x + half), y_range=(y - half, y + half), nx=n, ny=n)
+
+
+def _prepare(entry: Any, ds: MWIDataset, window: str, beta: float) -> MWIDataset:
+    """Point-target data in the form the algorithm reads (not for the matrix inverses)."""
+    from mwi_lab.preprocessing.frequency import apply_frequency_window
+    from mwi_lab.preprocessing.time_conversion import sparam_to_time
+
+    if entry.manifest.input_lane == "time_traces":
+        return sparam_to_time(ds, mode="bandpass", window=window, beta=beta, keep_complex=True)  # type: ignore[arg-type]
+    return apply_frequency_window(ds, window=window, beta=beta) if window != "none" else ds  # type: ignore[arg-type]
+
+
 def compute_psf(
     registry: dict[str, Any],
     algorithm_id: str,
@@ -229,8 +308,7 @@ def compute_psf(
     params: dict[str, Any] | None = None,
 ) -> PSFResult:
     """Image a point target at ``r0`` with ``algorithm_id`` and measure the PSF vs theory."""
-    from mwi_lab.algorithms.registry import execute_algorithm
-    from mwi_lab.preprocessing.frequency import apply_frequency_window, build_spectral_window
+    from mwi_lab.preprocessing.frequency import build_spectral_window
     from mwi_lab.preprocessing.time_conversion import sparam_to_time
 
     entry = registry[algorithm_id]
@@ -260,19 +338,12 @@ def compute_psf(
             notes.append("Regularized inverse: the PSF is the model-resolution kernel R = V F V^H at r0.")
     else:
         ds_pt = point_target_dataset(template, r0)
-        ds_w = apply_frequency_window(ds_pt, window=window, beta=beta) if window != "none" else ds_pt  # type: ignore[arg-type]
-        if m.input_lane == "time_traces":
-            ds_run = sparam_to_time(ds_pt, mode="bandpass", window=window, beta=beta, keep_complex=True)  # type: ignore[arg-type]
-        else:
-            ds_run = ds_w
+        ds_run = _prepare(entry, ds_pt, window, beta)
         ds_spec = ds_pt
     if m.psf_kind == "effective":
         notes.append("Effective PSF: this algorithm is nonlinear / data-adaptive, so its response depends on the data (not a true convolution kernel).")
 
-    res: ReconstructionResult = execute_algorithm(registry, algorithm_id, ds_run, domain, params)
-    inten = np.asarray(res.intensity, dtype=np.float64)
-    if inten.ndim != 2:
-        raise ValueError("PSF analysis supports 2D imaging domains only.")
+    inten = _image(registry, algorithm_id, ds_run, domain, params)
     norm = inten / (np.max(inten) + 1e-300)
     img_db = 10.0 * np.log10(np.maximum(norm, 1e-6))
 
@@ -294,12 +365,56 @@ def compute_psf(
         "islr_db": float(10 * np.log10((np.sum(norm) - np.sum(norm[norm >= 0.5])) / (np.sum(norm[norm >= 0.5]) + 1e-300) + 1e-300)),
     }
     theory = theory_values(ds_spec, r0, window)
+    zoom, zx, zy = np.zeros((0, 0)), np.zeros(0), np.zeros(0)
+    widths = [theory.get(q, np.nan) for q in ("axial_fwhm_m", "cross_fwhm_m")]
+    if m.input_lane != "multistatic_K" and np.any(np.isfinite(widths)):  # the inverses are tied to their own grid
+        # The picture's pixels are too coarse to measure a spot of a few pixels, so image its surroundings again.
+        spot = float(np.nanmax(widths))
+        for _ in range(2):
+            fine = _zoom_domain(r0, min(3.0 * spot, 0.5 * max(float(np.ptp(domain.x)), float(np.ptp(domain.y)))))
+            z = _image(registry, algorithm_id, ds_run, fine, params)
+            zy_i, zx_i = np.unravel_index(int(np.argmax(z)), z.shape)
+            top = np.array([fine.x[zx_i], fine.y[zy_i]])
+            z_db = 10.0 * np.log10(np.maximum(z / (np.max(z) + 1e-300), 1e-6))
+            zs, z_ax = _sample_cut(z_db, fine, top, u, 0.5 * float(np.ptp(fine.x)))
+            _, z_cr = _sample_cut(z_db, fine, top, perp, 0.5 * float(np.ptp(fine.x)))
+            got = _fwhm(zs, z_ax), _fwhm(zs, z_cr)
+            if not (np.all(np.isfinite(got)) and max(got) < 0.2 * spot):
+                break
+            spot = 2.0 * max(got)  # an adaptive method: a much smaller spot, look closer
+        reach = 0.5 * float(np.ptp(fine.x))
+        if np.max(np.abs(peak - top)) <= reach + max(domain.dx, domain.dy):  # else the highest point is a false echo
+            peak = top
+            measured.update(axial_fwhm_m=got[0], cross_fwhm_m=got[1], peak_error_m=float(np.hypot(*(top - np.array(r0)))))
+            inside = np.abs(s) <= reach * 0.99
+            _, wide_ax = _sample_cut(img_db, domain, peak, u, half)
+            _, wide_cr = _sample_cut(img_db, domain, peak, perp, half)
+            mid = s.size // 2
+            merged = np.unique(np.concatenate([s[~inside], zs]))
+            ax_db = np.where(np.abs(merged) <= reach, np.interp(merged, zs, z_ax), np.interp(merged, s, wide_ax - wide_ax[mid]))
+            cr_db = np.where(np.abs(merged) <= reach, np.interp(merged, zs, z_cr), np.interp(merged, s, wide_cr - wide_cr[mid]))
+            s = merged
+            zoom, zx, zy = z_db, fine.x, fine.y
+        else:
+            notes.append(f"The strongest point lies {1e3 * measured['peak_error_m']:.0f} mm from the target: this image would mislead.")
+    side_xy = None
+    a_w, c_w = measured["axial_fwhm_m"], measured["cross_fwhm_m"]
+    if np.isfinite(a_w) and np.isfinite(c_w):
+        gx, gy = np.meshgrid(domain.x - peak[0], domain.y - peak[1])
+        along, across = gx * u[0] + gy * u[1], gx * perp[0] + gy * perp[1]
+        # 1.5 widths is just outside the first zero for every window; one pixel more for the picture's own coarseness.
+        pixel = max(domain.dx, domain.dy)
+        outside = (along / (1.5 * a_w + pixel)) ** 2 + (across / (1.5 * c_w + pixel)) ** 2 > 1.0
+        if outside.any():
+            j = int(np.argmax(np.where(outside, img_db, -np.inf)))
+            measured["sidelobe_db"] = float(img_db.flat[j])
+            side_xy = (float(peak[0] + gx.flat[j]), float(peak[1] + gy.flat[j]))
     if entry.psf_theory is not None:  # optional per-algorithm override in the algorithm file
         theory.update(entry.psf_theory(ds_spec, domain, **{**entry.default_params, **(params or {})}))
     if theory.get("angular_coverage_deg", 0.0) >= 180.0:
         notes.append(
-            "Full-view aperture (>180 deg around r0): resolution is set by the wavelength, not only by the bandwidth, "
-            "so the axial FWHM can be smaller than v/(2B)."
+            "The antennas surround the target, so the wavelength sets the resolution and not only the bandwidth: "
+            "the range width can be smaller than v/(2B)."
         )
     if theory.get("max_spacing_m", 0.0) > 0.5 * theory.get("lambda_min_m", np.inf):
         notes.append("Element spacing exceeds lambda_min/2: grating lobes are possible.")
@@ -330,13 +445,7 @@ def compute_psf(
             env = np.abs(tr) if np.iscomplexobj(tr) else np.abs(hilbert(tr))
             if env.size:
                 i0 = int(np.argmax(env))
-                half_e = env[i0] / np.sqrt(2.0)
-                i, j = i0, i0
-                while i > 0 and env[i] >= half_e:
-                    i -= 1
-                while j < env.size - 1 and env[j] >= half_e:
-                    j += 1
-                measured["pulse_width_s"] = float(t[j] - t[i])
+                measured["pulse_width_s"] = _fwhm(t - t[i0], 20.0 * np.log10(env / (env[i0] + 1e-300) + 1e-9))
         except Exception as exc:  # noqa: BLE001 - t view is informative only
             notes.append(f"Time view unavailable: {exc}")
 
@@ -362,6 +471,10 @@ def compute_psf(
         theory=theory,
         filter_factors=filter_factors,
         notes=notes,
+        zoom_db=zoom,
+        zoom_x=zx,
+        zoom_y=zy,
+        sidelobe_xy=side_xy,
     )
 
 
@@ -408,4 +521,78 @@ def psf_vs_depth(
     return {"positions": np.asarray(positions), "axial_fwhm_m": np.asarray(ax), "cross_fwhm_m": np.asarray(cr)}
 
 
-__all__ = ["PSFResult", "compute_psf", "psf_vs_depth", "theory_values", "WINDOW_BROADENING", "C0"]
+@dataclass
+class SeparationResult:
+    """Two equal targets at growing distance, along the range (or cross-range) direction."""
+
+    separations_m: np.ndarray
+    dip_db: np.ndarray  # how far the level between them falls below the weaker one
+    smallest_m: float  # two peaks from here on (NaN: never)
+    profiles: list[tuple[np.ndarray, np.ndarray]]  # (offset, dB) along the line through both
+    direction: tuple[float, float]
+
+
+def separate_two_targets(
+    registry: dict[str, Any], algorithm_id: str, template: MWIDataset | None, r0: tuple[float, float] = (0.0, 0.0),
+    direction: str = "range", window: str = "hann", params: dict[str, Any] | None = None, n: int = 9, dip_db: float = 3.0,
+) -> SeparationResult:
+    """Smallest distance at which two equal point targets show as two, with ``dip_db`` between them.
+
+    A spot width alone does not tell: the echoes of the two add up as waves, and an adaptive method answers two
+    targets differently from one.
+    """
+    from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
+
+    entry = registry[algorithm_id]
+    if entry.manifest.input_lane == "multistatic_K" or entry.kind != "image" or entry.manifest.psf_kind == "none":
+        raise ValueError("The two-target test is for methods that focus time signals or S-parameters directly.")
+    base = point_target_dataset(template, r0)
+    u = _axial_direction(base.antenna_positions, np.array([r0[0], r0[1], 0.0]))  # type: ignore[arg-type]
+    if direction != "range":
+        u = np.array([-u[1], u[0]])
+    width = float(ideal_width(base, r0, window, u[None])[0])
+    if not np.isfinite(width):
+        raise ValueError("The antennas cannot focus in this direction.")
+    f = base.frequencies
+    assert f is not None
+    gaps = width * np.linspace(0.6, 2.6, n)
+    dips, profiles = [], []
+    fine = _zoom_domain(r0, 2.6 * width, 73)
+    for gap in gaps:
+        ends = [np.array(r0) - 0.5 * gap * u, np.array(r0) + 0.5 * gap * u]
+        ds = simulate_point_scatterers(
+            [PointScatterer(float(p[0]), float(p[1])) for p in ends], antenna_positions=base.antenna_positions,
+            f_min_hz=float(f[0]), f_max_hz=float(f[-1]), n_freq=f.size, permittivity_bg=float(base.permittivity_bg),
+            measurement_mode="multistatic" if base.is_multistatic else "monostatic",
+        )
+        img = _image(registry, algorithm_id, _prepare(entry, ds, window, 6.0), fine, params)
+        db = 10.0 * np.log10(np.maximum(img / (np.max(img) + 1e-300), 1e-6))
+        s, y = _sample_cut(db, fine, np.array(r0, dtype=np.float64), u, 2.5 * width)
+        near = [y[np.abs(s - sign * 0.5 * gap) <= 0.35 * gap] for sign in (-1, 1)]
+        between = y[np.abs(s) <= 0.25 * gap]
+        dips.append(float(min(np.max(v) for v in near) - np.min(between)))
+        profiles.append((s, y))
+    ok = np.asarray(dips) >= dip_db
+    first = next((i for i in range(n) if ok[i:].all()), None)
+    return SeparationResult(gaps, np.asarray(dips), float(gaps[first]) if first is not None else float("nan"), profiles, (float(u[0]), float(u[1])))
+
+
+def resolution_map(
+    ds: MWIDataset, domain: ImagingDomain, window: str = "hann", n: int = 11,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(x, y, width [ny, nx]): the widest -3 dB width over all directions, for perfect focusing."""
+    x, y = np.linspace(domain.x[0], domain.x[-1], n), np.linspace(domain.y[0], domain.y[-1], n)
+    ang = np.arange(4) * np.pi / 4
+    dirs = np.column_stack([np.cos(ang), np.sin(ang)])
+    out = np.full((n, n), np.nan)
+    for i, yy in enumerate(y):
+        for j, xx in enumerate(x):
+            w = ideal_width(ds, (float(xx), float(yy)), window, dirs, most_channels=100, most_freqs=20)
+            out[i, j] = np.nan if np.any(~np.isfinite(w)) else float(np.max(w))
+    return x, y, out
+
+
+__all__ = [
+    "C0", "PSFResult", "SeparationResult", "WINDOW_BROADENING", "compute_psf", "ideal_width", "psf_vs_depth", "resolution_map",
+    "separate_two_targets", "theory_values",
+]

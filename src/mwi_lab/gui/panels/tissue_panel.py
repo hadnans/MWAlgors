@@ -36,8 +36,10 @@ from PySide6.QtWidgets import (
 
 from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.gui.panels.setup_card import SetupCard
 from mwi_lab.gui.plotting import MarkerPlotWidget, MarkerTableWidget
 from mwi_lab.gui.state import AppState, BackgroundMedium
+from mwi_lab.gui.theme import set_icon
 from mwi_lab.gui.widgets import (
     constrain_input,
     make_card,
@@ -87,19 +89,22 @@ class TissuePanel(QWidget):
         state: AppState,
         on_use_background: Callable[[str, float], None],
         on_compensate: Callable[[float], None],
+        on_apply_setup: Optional[Callable[[str, list[Layer]], None]] = None,
+        on_measure_medium: Optional[Callable[[], str]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.state = state
         self._on_use_background = on_use_background
         self._on_compensate = on_compensate
+        self._on_apply_setup = on_apply_setup or (lambda _m, _l: None)
+        self._on_measure_medium = on_measure_medium or (lambda: "")
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(8)
         root.addWidget(make_page_header(
             "Tissue and Physics",
-            "Cole-Cole tissue models (Gabriel 1996, Lazebnik 2007), derived wave quantities, layered-media "
-            "reflection and echo timing, and the dispersive background medium used by every panel.",
+            "What the waves cross, and the medium around the object.",
         ))
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(make_scroll_column(self._build_controls()))
@@ -185,8 +190,9 @@ class TissuePanel(QWidget):
         )
         self.btn_compensate = make_secondary_button(
             "Apply Dispersion Compensation",
-            "Frequency-domain delay and loss correction H(f) = exp(+j(beta - w/v) L) exp(+alpha L) at a reference "
-            "path L (all beamformers benefit). Apply before frequency-to-time conversion.",
+            "Change the loaded data so that every algorithm sees one constant wave speed: f' = v beta(f) / 2 pi, right for "
+            "every distance. The frequency axis shifts slightly. Attach the empty scan first. "
+            "The switch on the Algorithms page does the same without changing the data.",
             self._compensate,
         )
         self.sp_maxgain = _dspin(0.0, 80.0, 40.0, 1, 5.0, " dB", "Cap on loss-compensation gain (noise guard).")
@@ -194,7 +200,8 @@ class TissuePanel(QWidget):
         f_bg.addRow("Max loss gain:", self.sp_maxgain)
         l_bg.addWidget(self.lbl_bg)
         l_bg.addLayout(f_bg)
-        l_bg.addLayout(right_aligned_row(self.btn_compensate, self.btn_use_bg))
+        l_bg.addWidget(self.btn_compensate)  # stacked: side by side they are wider than the column
+        l_bg.addWidget(self.btn_use_bg)
         lay.addWidget(c_bg)
 
         c_cus, l_cus = make_card("Custom Tissue / Coupling Medium")
@@ -218,9 +225,15 @@ class TissuePanel(QWidget):
         l_cus.addLayout(f_cus)
         self.btn_add_custom = make_secondary_button("Add Custom", "Register the custom model in this session's library.", self._add_custom)
         self.btn_import_csv = make_secondary_button(
-            "Import CSV…", "Import measured data: frequency column + eps_real + eps_imag or sigma.", self._import_csv)
+            "Import DAK / CSV…", "Import measured data: frequency, eps' and eps'', sigma or tan delta.", self._import_csv)
         l_cus.addLayout(right_aligned_row(self.btn_import_csv, self.btn_add_custom))
         lay.addWidget(c_cus)
+
+        self.btn_more = make_secondary_button(" More: mixtures, temperature", "Show tools that derive a new material.")
+        self.btn_more.setCheckable(True)
+        set_icon(self.btn_more, "chevron-right")
+        self.btn_more.toggled.connect(lambda on: set_icon(self.btn_more, "chevron-down" if on else "chevron-right"))
+        lay.addLayout(right_aligned_row(self.btn_more))
 
         c_mix, l_mix = make_card("Mixture Rule")
         f_mix = QFormLayout()
@@ -255,6 +268,12 @@ class TissuePanel(QWidget):
             "Add Temperature Copy", "eps'(T) = eps'(37 C)(1 + c_eps dT), sigma(T) = sigma(37 C)(1 + c_sigma dT).", self._add_temperature)
         l_tmp.addLayout(right_aligned_row(self.btn_add_temp))
         lay.addWidget(c_tmp)
+        for card in (c_mix, c_tmp):
+            card.setVisible(False)
+            self.btn_more.toggled.connect(card.setVisible)
+        self.setup = SetupCard(
+            lambda: self.sp_fref.value() * 1e9, self._on_apply_setup, self._on_measure_medium,
+            self._import_csv, self._show_setup_layers)
         lay.addStretch(1)
         return w
 
@@ -263,13 +282,14 @@ class TissuePanel(QWidget):
         spec = QWidget()
         g = QGridLayout(spec)
         g.setContentsMargins(4, 4, 4, 4)
-        self.plot_eps = MarkerPlotWidget(title="Relative permittivity eps'", x_label="Frequency", x_unit="Hz", y_label="eps'")
-        self.plot_sigma = MarkerPlotWidget(title="Conductivity sigma", x_label="Frequency", x_unit="Hz", y_label="sigma", y_unit="S/m")
-        self.plot_tand = MarkerPlotWidget(title="Loss tangent eps''/eps'", x_label="Frequency", x_unit="Hz", y_label="tan delta")
-        self.plot_len = MarkerPlotWidget(title="Wavelength and penetration depth (1/alpha)", x_label="Frequency", x_unit="Hz",
-                                         y_label="length", y_unit="m")
+        self.plot_eps = MarkerPlotWidget(title="Permittivity", x_label="Frequency", x_unit="Hz", y_label="ε′")
+        self.plot_sigma = MarkerPlotWidget(title="Conductivity", x_label="Frequency", x_unit="Hz", y_label="σ", y_unit="S/m")
+        self.plot_tand = MarkerPlotWidget(title="Loss tangent", x_label="Frequency", x_unit="Hz", y_label="tan δ")
+        self.plot_len = MarkerPlotWidget(title="λ and depth", x_label="Frequency", x_unit="Hz",
+                                         y_label="Length", y_unit="m")
         self.spectra_plots = [self.plot_eps, self.plot_sigma, self.plot_tand, self.plot_len]
         for i, p in enumerate(self.spectra_plots):
+            p.setMinimumHeight(190)  # the page scrolls before the legend covers the curves
             g.addWidget(p, i // 2, i % 2)
         self.tbl_markers = MarkerTableWidget()
         for p, n in zip(self.spectra_plots, ("eps'", "sigma", "tan d", "length")):
@@ -278,6 +298,11 @@ class TissuePanel(QWidget):
         g.addWidget(self.tbl_markers, 2, 0, 1, 2)
         self.btn_markers = make_secondary_button("Add Marker to All", "Drop a cursor at f ref on every spectrum plot.", self._markers_at_fref)
         g.addLayout(right_aligned_row(self.btn_markers), 3, 0, 1, 2)
+        page = QWidget()
+        lp = QVBoxLayout(page)
+        lp.addWidget(self.setup)
+        lp.addStretch(1)
+        self.tabs.addTab(make_scroll_column(page), "My Setup")
         self.tabs.addTab(spec, "Dielectric Spectra")
         self.tabs.addTab(self._build_layers_tab(), "Layered Media")
         return self.tabs
@@ -304,7 +329,8 @@ class TissuePanel(QWidget):
         f.addRow("Polarization:", self.cb_pol)
         ll.addLayout(f)
         self.tbl_layers = QTableWidget(0, 2)
-        self.tbl_layers.setHorizontalHeaderLabels(["Tissue", "Thickness (mm)"])
+        self.tbl_layers.setHorizontalHeaderLabels(["Tissue", "mm"])
+        self.tbl_layers.horizontalHeaderItem(1).setToolTip("Thickness in mm.")
         self.tbl_layers.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.tbl_layers.setToolTip("Layers from the incident side inward.")
         ll.addWidget(self.tbl_layers, 1)
@@ -319,10 +345,11 @@ class TissuePanel(QWidget):
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        self.plot_gamma = MarkerPlotWidget(title="|Gamma| (dB)", x_label="Frequency", x_unit="Hz", y_label="|Gamma|", y_unit="dB")
-        self.plot_gamma_ph = MarkerPlotWidget(title="Phase of Gamma", x_label="Frequency", x_unit="Hz", y_label="phase", y_unit="deg")
-        self.plot_echo = MarkerPlotWidget(title="Predicted time-domain echo (normal incidence)", x_label="Time", x_unit="s", y_label="r(t)")
+        self.plot_gamma = MarkerPlotWidget(title="Reflection", x_label="Frequency", x_unit="Hz", y_label="|Γ|", y_unit="dB")
+        self.plot_gamma_ph = MarkerPlotWidget(title="Phase", x_label="Frequency", x_unit="Hz", y_label="Phase", y_unit="deg")
+        self.plot_echo = MarkerPlotWidget(title="Echo", x_label="Time", x_unit="s", y_label="r(t)")
         for p in (self.plot_gamma, self.plot_gamma_ph, self.plot_echo):
+            p.setMinimumHeight(170)
             rl.addWidget(p)
         sp = QSplitter(Qt.Orientation.Horizontal)
         sp.addWidget(left)
@@ -430,18 +457,30 @@ class TissuePanel(QWidget):
             return
         self._after_library_change(name)
 
-    def _import_csv(self, path: Optional[str] = None) -> None:
+    def _import_csv(self, path: Optional[str] = None) -> Optional[str]:
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Import Dielectric CSV", start_dir("open"), "CSV / Text (*.csv *.txt)")
+            path, _ = QFileDialog.getOpenFileName(self, "Import Measured Permittivity", start_dir("open"),
+                "Measured permittivity (*.csv *.txt *.prn *.dat *.tsv);;All files (*)")
             remember_dir("open", path)
         if not path:
-            return
+            return None
         try:
             m = load_dielectric_csv(path)
         except Exception as exc:  # noqa: BLE001 - shown to the user
-            QMessageBox.warning(self, "CSV Import", str(exc))
-            return
+            QMessageBox.warning(self, "Import Measured Permittivity", str(exc))
+            return None
         self._after_library_change(m.name)
+        return m.name
+
+    def _show_setup_layers(self, medium: str, layers: list[Layer], target: str) -> None:
+        """Copy the setup to the Layered Media tab, which predicts the echoes."""
+        self._reload_tissue_list()
+        self.cb_incident.setCurrentText("air")
+        self.cb_substrate.setCurrentText(medium)
+        self.tbl_layers.setRowCount(0)
+        for la in layers:
+            self.add_layer(str(la.medium), la.thickness_m * 1e3)
+        self.compute_layers()
 
     def _add_mixture(self) -> None:
         host, incl = self.cb_mix_host.currentText(), self.cb_mix_incl.currentText()
@@ -465,6 +504,7 @@ class TissuePanel(QWidget):
     def _after_library_change(self, select: str) -> None:
         self.ed_search.clear()
         self._reload_tissue_list()
+        self.setup.reload_materials()
         for it in self.list_tissues.findItems(select, Qt.MatchFlag.MatchExactly):
             it.setSelected(True)
         self.replot()
@@ -498,6 +538,7 @@ class TissuePanel(QWidget):
         self.sp_fmin.setValue(max(f0, 0.001))
         self.sp_fmax.setValue(f1)
         self.sp_fref.setValue(0.5 * (f0 + f1))
+        self.setup.reload_materials()
         self.replot()
 
     # ------------------------------------------------------------- layers

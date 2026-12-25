@@ -54,3 +54,47 @@ def test_psf_refuses_algorithms_without_psf(setup):
     reg, tmpl, dom = setup
     with pytest.raises(ValueError, match="no meaningful PSF"):
         compute_psf(reg, "csi", dom, tmpl, (0.0, 0.0))
+
+
+# ---------------------------------------------------------------- widths from the real antenna positions
+def _ring(mode="monostatic", n=16):
+    return simulate_point_scatterers([PointScatterer(0.0, 0.0)], n_antennas=n, n_freq=51, measurement_mode=mode)
+
+
+@pytest.mark.parametrize("mode,theory", [("monostatic", 0.179), ("multistatic", 0.25)])
+def test_ring_width_follows_the_wavelength_and_not_the_straight_array_formula(setup, mode, theory):
+    reg = setup[0]
+    r = compute_psf(reg, "das", ImagingDomain(nx=41, ny=41), _ring(mode, 12), (0.0, 0.0), window="none")
+    lam = r.theory["lambda_c_m"]
+    assert r.theory["axial_fwhm_m"] / lam == pytest.approx(theory, rel=0.08)
+    for q in ("axial_fwhm_m", "cross_fwhm_m"):
+        assert r.measured[q] == pytest.approx(r.theory[q], rel=0.08)  # measured on the fine image, not in 4 mm pixels
+
+
+def test_expected_width_of_a_straight_array_is_the_textbook_one(setup):
+    _, tmpl, _ = setup
+    from mwi_lab.algorithms._core.psf import ideal_width
+
+    along, across = ideal_width(tmpl, (0.0, 0.0), "none", np.array([[0.0, 1.0], [1.0, 0.0]]))
+    v, bw = tmpl.propagation_velocity, np.ptp(tmpl.frequencies)
+    assert along == pytest.approx(0.886 * v / (2 * bw), rel=0.12)
+    assert across < 0.5 * v / np.mean(tmpl.frequencies)
+
+
+def test_two_targets_separate_only_beyond_the_spot_width(setup):
+    from mwi_lab.algorithms._core.psf import separate_two_targets
+
+    reg = setup[0]
+    out = separate_two_targets(reg, "das", _ring(), (0.0, 0.0), "cross")
+    spot = compute_psf(reg, "das", ImagingDomain(nx=41, ny=41), _ring(), (0.0, 0.0)).measured["cross_fwhm_m"]
+    assert out.dip_db[0] < 1.0 and out.dip_db[-1] > 10.0
+    assert spot < out.smallest_m < 2.5 * spot
+    with pytest.raises(ValueError, match="two-target"):
+        separate_two_targets(reg, "born_tikhonov", None)
+
+
+def test_resolution_map_is_best_inside_the_ring():
+    from mwi_lab.algorithms._core.psf import resolution_map
+
+    x, y, w = resolution_map(_ring(), ImagingDomain(), n=5)
+    assert w.shape == (5, 5) and w[2, 2] == np.min(w) and w[0, 0] > 1.5 * w[2, 2]

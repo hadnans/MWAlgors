@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from mwi_lab.algorithms._core.backprojection import backproject
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
@@ -81,10 +82,7 @@ def run_clean(
     )  # [P, M]
 
     def bp(s_mat: np.ndarray) -> np.ndarray:
-        acc = np.zeros(pts.shape[0], dtype=np.complex128)
-        for m_i in range(s_mat.shape[0]):
-            acc += np.exp(1j * r_tot[:, m_i : m_i + 1] * k[None, :]) @ s_mat[m_i, :]
-        return acc
+        return backproject(s_mat, ds.frequencies, r_tot / float(ds.propagation_velocity))
 
     clean_map = np.zeros(pts.shape[0], dtype=np.float64)
     n_f = k.size

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Pictures that say how far to trust them (`ENHANCEMENT_PLAN.md`: 1.1–1.4, 3.1, 4.1, 9.0, 9.2, 9.9)
+**Wrong results fixed**
+- The permittivity typed in the import window changed only the label: pictures were still made with the speed of air. It now sets the wave speed.
+- RMA took channel i for antenna i, so a scan stored in another order gave a wrong image without a warning. Channels are now sorted by the place of their antenna; a scan without the reflection of every antenna is refused.
+
+**New**
+- 1.1 `synthetic/hard_cases.py`: 12 hard scans (noise, wrong εr, drift, no empty scan, loss, 3 paths, two targets, empty …), made with the exact 2D wave instead of the ray model that the algorithms themselves use.
+- 1.2 Numbers that count: targets missed, false spots, the error of every target, peak over background. "SCR" stays in the comparison history, the lab report, the exports and the sweeps.
+- 1.3 `tests/test_image_invariance.py`: phase, gain, channel order and antenna numbers must not change a picture, and it must turn with the array. 35 algorithms × 5 changes: 157 pass; 18 known faults are listed in the file.
+- 1.4 `tools/run_benchmark.py` and `benchmarks/baseline.json` (1,929 pictures). das, bpa, clean and eight others find 51 of 60 targets, dmas 23, tr_music 4. On scans without a target das and bpa mark 5 spots per picture: that is what the grade is for.
+- 3.1 Fast back-projection for BPA, CLEAN and holography: 18 to 50 times faster, image equal to 0.001 %.
+- 4.1 Every Quick Image is graded *Supported*, *Weak* or *Not supported*, with the reason under the picture. Check: `tools/check_evidence.py`. Of 1,000 simulated empty scans 12 came out as supported; of 169 supported spots from 7 or more paths 98.8 % were right.
+- 9.0 `tools/gui_audit.py`: text check of the window in half a minute; today's list is `docs/gui_test/audit_baseline.txt`. The note under the picture no longer overlaps it.
+- 9.2 From files to a picture with one press and one window. The import window asks for radius, places on the ring and medium ("Same as last time", "search"), and Import stays off until they are given. What the scan check finds comes first in the next-step bar.
+- 9.9 The window no longer freezes: only the visible page is refreshed, the others when they are opened. Preprocessing, pages with markers and plots in their own window still follow at once. Two older tests that read a page without opening it now open it first. Quick Image blocks it for 169 ms on 256 channels × 801 points (before 1,560) and 45 ms on 64 × 51 (before 360). 20 undo steps of the large scan take 96 MB instead of 33 MB each.
+
+**Changed default**: BPA `chunk_size` 2048 -> 16384 (speed only).
+**Tests**: `test_hard_cases`, `test_truthful_metrics`, `test_image_invariance`, `test_benchmark`, `test_backprojection`, `test_evidence`, `test_one_press`, `test_gui_refresh`, `test_gui_audit`.
+
 ### Algorithms page rebuilt
 - One page: choose, settings, Run. It opens on six recommended algorithms with a line on when to use each; the task list and the search reach the rest.
 - The main settings are shown first with everyday names; "All settings" adds the others and the JSON. Algorithms that do not fit the data are hidden until asked for.

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import replace
-from typing import Literal
+from typing import Any, Literal
 import numpy as np
 from scipy.signal import hilbert
 
@@ -41,6 +43,21 @@ def check_harmonic_grid(frequencies: np.ndarray, tol: float = 1e-3) -> tuple[boo
     if abs(n0 - round(n0)) > tol:
         return False, df
     return True, df
+
+
+def remake_time_signals(ds: MWIDataset, original: MWIDataset) -> MWIDataset:
+    """Convert ``ds`` (changed S) to time signals the way ``original`` was converted."""
+    if original.time_signals is None:
+        return ds
+    last = original.processing_history[-1] if original.processing_history else ""
+    m = re.fullmatch(r"sparam_to_time\(mode=(\w+), pad=(\d+), window=(\w+)\)", last)
+    if m is None:
+        raise ValueError(
+            "The time signals were edited after the conversion (gate, filter…) or made with a zoom, and making them again "
+            "would lose that. Undo those time steps first."
+        )
+    ds = replace(ds, time_signals=None, time=None, time_signal_kind="none", reference_time_signals=None)
+    return sparam_to_time(ds, mode=m[1], pad_factor=int(m[2]), window=m[3])  # type: ignore[arg-type]
 
 
 def sparam_to_time(
@@ -84,7 +101,13 @@ def sparam_to_time(
 
     # Guard against accidental double windowing if already applied upstream
     if window != "none" and not any("apply_frequency_window" in h for h in ds.processing_history):
-        w = build_spectral_window(nf, window=window, beta=beta)
+        if mode == "bandpass":
+            w = build_spectral_window(nf, window=window, beta=beta)
+        else:
+            # The spectrum continues to negative frequencies, so its middle is DC: the window falls from there to
+            # the highest frequency. A window centred on the sweep would remove DC and with it every step level.
+            top = int(round(f[-1] / df))
+            w = build_spectral_window(2 * top + 1, window=window, beta=beta)[top + int(round(f[0] / df)):]
         Sw = ch_S * w[None, :]
     else:
         Sw = ch_S
@@ -156,6 +179,16 @@ def sparam_to_time(
         f"sparam_to_time(mode={mode}, pad={pad_factor}, window={window})"
     )
     return out
+
+
+#: The conversion used whenever the app has to make time signals by itself. One place, so that a single
+#: run, a comparison, a study, a batch run and a report all image the same traces.
+AUTO_TIME_SETTINGS: dict[str, Any] = {"mode": "bandpass", "pad_factor": 4, "window": "hann", "keep_complex": True}
+
+
+def auto_time(ds: MWIDataset) -> MWIDataset:
+    """S(f) -> s(t) with the app's standard settings (`AUTO_TIME_SETTINGS`)."""
+    return sparam_to_time(ds, **AUTO_TIME_SETTINGS)
 
 
 def iczt_to_time(

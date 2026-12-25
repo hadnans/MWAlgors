@@ -45,7 +45,9 @@ class StepState:
     page_id: str
 
 
-def compute_steps(state: "AppState", has_array: bool, n_runs: int, validation_worst: str) -> list[StepState]:
+def compute_steps(
+    state: "AppState", has_array: bool, n_runs: int, validation_worst: str, stale: bool = False
+) -> list[StepState]:
     """Derive the seven stepper states from application state.
 
     `state` only needs `.dataset`, `.last_result` and `.undo_stack` (duck-typed).
@@ -98,6 +100,8 @@ def compute_steps(state: "AppState", has_array: bool, n_runs: int, validation_wo
         raw["reconstruct"] = (STEP_BLOCKED, need_data)
     elif critical:
         raw["reconstruct"] = (STEP_BLOCKED, "Fix the critical validation failures before reconstructing.")
+    elif has_result and stale:
+        raw["reconstruct"] = (STEP_TODO, "The data changed after the image was made. Run the algorithm again.")
     elif has_result:
         raw["reconstruct"] = (STEP_DONE, "A reconstruction result is available.")
     elif not has_array:
@@ -163,7 +167,7 @@ class WorkflowStepper(QWidget):
         self.setObjectName("WorkflowStepper")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 4, 10, 4)
+        lay.setContentsMargins(4, 3, 4, 3)
         lay.setSpacing(6)
         self.chips: list[StepChip] = []
         for i, (sid, title, page_id, _desc) in enumerate(STEP_DEFS):

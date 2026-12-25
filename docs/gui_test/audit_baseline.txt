@@ -1,0 +1,361 @@
+default | NO_TAB | RailButton#ActivityButton() | on workbench.recipe, in ActivityBar
+default | RAW_NAME | radial_spreading | on workbench.recipe
+default | RAW_NAME | hann_apodized | on workbench.recipe
+default | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+default | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+default | RAW_NAME | assembled_multi_s2p | on workbench.recipe
+default | SQUASHED | QToolButton(Add step) | 79x30, needs 108x30
+default | NO_TAB | QToolButton(Run Selected Algorithm) | on workbench.recipe, in CommandBar
+default | NO_TAB | QToolButton(Quick Image) | on workbench.recipe, in CommandBar
+default | NO_TAB | QToolButton(Cancel Running Task) | on workbench.recipe, in CommandBar
+default | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+default | RAW_NAME | cf_das | on workbench.recipe
+default | RAW_NAME | born_tikhonov | on workbench.recipe
+default | SQUASHED | QLabel(Generate known-answer synthetic benchmarks or dr) | 749x17, needs 790x17
+default | TEXT_CUT | QLabel(Generate known-answer synthetic benchmarks or dr) | needs 788 px, has 749
+default | COUNTS_FROM_0 | QPlainTextEdit() | on data.import: ched Missing pairs (0-based): [(0, 0), (1, 0),
+default | SQUASHED | QLabel(Automated checks for finiteness, frequency spaci) | 783x17, needs 826x17
+default | TEXT_CUT | QLabel(Automated checks for finiteness, frequency spaci) | needs 824 px, has 783
+default | COUNTS_FROM_0 | MarkerPlotWidget() | on data.validation: Ch 0 |s(t)|
+default | RAW_NAME | time_signals | on data.validation
+default | RAW_NAME | antenna_positions | on data.validation
+default | RAW_NAME | harmonic_grid | on data.validation
+default | RAW_NAME | complex_analytic | on data.validation
+default | RAW_NAME | bone_cancellous | on signal.tissue
+default | RAW_NAME | bone_cortical | on signal.tissue
+default | RAW_NAME | brain_grey | on signal.tissue
+default | RAW_NAME | brain_white | on signal.tissue
+default | RAW_NAME | breast_adipose | on signal.tissue
+default | RAW_NAME | breast_fat | on signal.tissue
+default | RAW_NAME | breast_glandular | on signal.tissue
+default | RAW_NAME | breast_tumor | on signal.tissue
+default | RAW_NAME | glass_borosilicate | on signal.tissue
+default | RAW_NAME | glass_soda_lime | on signal.tissue
+default | RAW_NAME | lung_inflated | on signal.tissue
+default | RAW_NAME | skin_dry | on signal.tissue
+default | RAW_NAME | skin_wet | on signal.tissue
+default | SQUASHED | QDoubleSpinBox(20.000) | 62x29, needs 86x31
+default | SQUASHED | QDoubleSpinBox(0.5000) | 62x29, needs 93x31
+default | SQUASHED | QDoubleSpinBox(4.600) | 62x29, needs 86x31
+default | SQUASHED | QDoubleSpinBox(0.0040) | 62x29, needs 93x31
+default | SQUASHED | QDoubleSpinBox(3.00) | 62x29, needs 86x31
+default | RAW_NAME | v_p | on signal.tissue
+default | RAW_NAME | coupling_custom | on signal.tissue
+default | RAW_NAME | eps_r | on signal.tissue
+default | RAW_NAME | eps_inf | on signal.tissue
+default | RAW_NAME | d_eps | on signal.tissue
+default | RAW_NAME | lowpass_impulse | on signal.preprocessing
+default | RAW_NAME | lowpass_step | on signal.preprocessing
+default | SQUASHED | QLabel(Windowing, IFFT/ICZT/TDR, gating, phase/RFI cond) | 651x17, needs 794x17
+default | TEXT_CUT | QLabel(Windowing, IFFT/ICZT/TDR, gating, phase/RFI cond) | needs 792 px, has 651
+default | COUNTS_FROM_0 | QComboBox(T1_R2.s2p (0->1)) | on signal.dsp: T1_R2.s2p (0->1)
+default | RAW_NAME | f_min | on signal.dsp
+default | RAW_NAME | f_max | on signal.dsp
+default | RAW_NAME | tdr_impulse | on signal.dsp
+default | RAW_NAME | tdr_step | on signal.dsp
+default | SQUASHED | QLabel(Build 1D/2D/3D antenna arrays, configure domain ) | 768x17, needs 784x17
+default | RAW_NAME | lambda_min | on imaging.geometry
+default | FEW_ROWS | QTableWidget(Use, Antenna, X (m)) | on imaging.geometry: 3 of 8 rows in view
+default | RAW_NAME | sum_m | on imaging.algorithms
+default | RAW_NAME | w_m | on imaging.algorithms
+default | RAW_NAME | s_m | on imaging.algorithms
+default | RAW_NAME | tau_m | on imaging.algorithms
+default | PICTURE_SMALL | imaging.algorithms | 227x227 px = 4.1 % of the window, wanted 17 %
+default | RAW_NAME | micf_dmas | on imaging.psf
+default | RAW_NAME | ds_dmas_cf | on imaging.psf
+default | RAW_NAME | eibmv_rcb_auto | on imaging.psf
+default | RAW_NAME | f_dmas | on imaging.psf
+default | RAW_NAME | gcf_das | on imaging.psf
+default | RAW_NAME | pci_coherence_weighting | on imaging.psf
+default | RAW_NAME | robust_capon | on imaging.psf
+default | RAW_NAME | weighted_das | on imaging.psf
+default | RAW_NAME | bpa_dispersive | on imaging.psf
+default | RAW_NAME | tr_music | on imaging.psf
+default | RAW_NAME | tv_regularization | on imaging.psf
+default | RAW_NAME | wiener_deconvolution | on imaging.psf
+default | SQUASHED | QDoubleSpinBox(0.0 mm) | 120x28, needs 113x31
+default | EMPTY_PLOT | MarkerPlotWidget(Level over Offset from peak) | on imaging.psf: axes without data and without a hint
+default | SQUASHED | QLabel(Compare reconstruction images (synced zoom + dif) | 662x17, needs 791x17
+default | TEXT_CUT | QLabel(Compare reconstruction images (synced zoom + dif) | needs 789 px, has 662
+default | SQUASHED | QLabel(Cursor: x=26.25 mm, y=-18.75 mm, val=0.000) | 152x22, needs 259x22
+default | TEXT_CUT | QLabel(Cursor: x=26.25 mm, y=-18.75 mm, val=0.000) | needs 233 px, has 152
+default | SQUASHED | QLabel(Cursor: x=71.25 mm, y=-71.25 mm, val=0.000) | 152x22, needs 259x22
+default | TEXT_CUT | QLabel(Cursor: x=71.25 mm, y=-71.25 mm, val=0.000) | needs 233 px, has 152
+default | FEW_ROWS | QTableWidget(Run ID, Algorithm, Channels) | on studies.comparison: 2 of 6 rows in view
+default | SIDEWAYS | QTableWidget(Run ID, Algorithm, Channels) | on studies.comparison: scrolls sideways
+default | PICTURE_HIDDEN | picture 61x61 | on studies.comparison: 0 % in view
+default | PICTURE_HIDDEN | picture 320x480 | on studies.comparison: 0 % in view
+default | SQUASHED | QLabel(Sweep algorithm hyperparameters via grid, random) | 683x17, needs 708x17
+default | TEXT_CUT | QLabel(Sweep algorithm hyperparameters via grid, random) | needs 706 px, has 683
+default | RAW_NAME | bayesian_gp | on studies.optimization
+default | RAW_NAME | diagonal_loading | on studies.optimization
+default | EMPTY_PLOT | MarkerPlotWidget(SCR over Trial #) | on studies.optimization: axes without data and without a hint
+default | EMPTY_PLOT | MarkerPlotWidget(Value over Channel) | on ml.mldl: axes without data and without a hint
+default | RAW_NAME | localize_target | on studies.recommender
+default | RAW_NAME | quantify_permittivity | on studies.recommender
+default | RAW_NAME | suppress_clutter | on studies.recommender
+default | RAW_NAME | classify_signal | on studies.recommender
+default | RAW_NAME | metrology_calibration | on studies.recommender
+default | RAW_NAME | real_time | on studies.recommender
+default | RAW_NAME | offline_high_accuracy | on studies.recommender
+default | SQUASHED | QLabel(Export signals and publication-ready figures, bu) | 674x17, needs 714x17
+default | TEXT_CUT | QLabel(Export signals and publication-ready figures, bu) | needs 712 px, has 674
+min | NO_TAB | RailButton#ActivityButton() | on workbench.recipe, in ActivityBar
+min | RAW_NAME | radial_spreading | on workbench.recipe
+min | RAW_NAME | hann_apodized | on workbench.recipe
+min | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+min | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+min | RAW_NAME | assembled_multi_s2p | on workbench.recipe
+min | SQUASHED | QToolButton(Add step) | 79x30, needs 108x30
+min | NO_TAB | QToolButton(Run Selected Algorithm) | on workbench.recipe, in CommandBar
+min | NO_TAB | QToolButton(Quick Image) | on workbench.recipe, in CommandBar
+min | NO_TAB | QToolButton(Cancel Running Task) | on workbench.recipe, in CommandBar
+min | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+min | RAW_NAME | cf_das | on workbench.recipe
+min | RAW_NAME | born_tikhonov | on workbench.recipe
+min | SQUASHED | QLabel(Generate known-answer synthetic benchmarks or dr) | 609x17, needs 790x17
+min | TEXT_CUT | QLabel(Generate known-answer synthetic benchmarks or dr) | needs 788 px, has 609
+min | COUNTS_FROM_0 | QPlainTextEdit() | on data.import: ched Missing pairs (0-based): [(0, 0), (1, 0),
+min | FEW_ROWS | QTableWidget(File, Reflection, Transmission) | on data.import: 1 of 28 rows in view
+min | SQUASHED | QLabel(Automated checks for finiteness, frequency spaci) | 643x17, needs 826x17
+min | TEXT_CUT | QLabel(Automated checks for finiteness, frequency spaci) | needs 824 px, has 643
+min | COUNTS_FROM_0 | MarkerPlotWidget() | on data.validation: Ch 0 |s(t)|
+min | RAW_NAME | time_signals | on data.validation
+min | RAW_NAME | antenna_positions | on data.validation
+min | RAW_NAME | harmonic_grid | on data.validation
+min | RAW_NAME | complex_analytic | on data.validation
+min | FEW_ROWS | QTableWidget(Check, Severity, Details) | on data.validation: 2 of 10 rows in view
+min | SQUASHED | QLabel(Describe your setup: what the waves cross, and t) | 688x17, needs 800x17
+min | TEXT_CUT | QLabel(Describe your setup: what the waves cross, and t) | needs 798 px, has 688
+min | RAW_NAME | bone_cancellous | on signal.tissue
+min | RAW_NAME | bone_cortical | on signal.tissue
+min | RAW_NAME | brain_grey | on signal.tissue
+min | RAW_NAME | brain_white | on signal.tissue
+min | RAW_NAME | breast_adipose | on signal.tissue
+min | RAW_NAME | breast_fat | on signal.tissue
+min | RAW_NAME | breast_glandular | on signal.tissue
+min | RAW_NAME | breast_tumor | on signal.tissue
+min | RAW_NAME | glass_borosilicate | on signal.tissue
+min | RAW_NAME | glass_soda_lime | on signal.tissue
+min | RAW_NAME | lung_inflated | on signal.tissue
+min | RAW_NAME | skin_dry | on signal.tissue
+min | RAW_NAME | skin_wet | on signal.tissue
+min | SQUASHED | QDoubleSpinBox(20.000) | 62x29, needs 86x31
+min | SQUASHED | QDoubleSpinBox(0.5000) | 62x29, needs 93x31
+min | SQUASHED | QDoubleSpinBox(4.600) | 62x29, needs 86x31
+min | SQUASHED | QDoubleSpinBox(0.0040) | 62x29, needs 93x31
+min | SQUASHED | QDoubleSpinBox(3.00) | 62x29, needs 86x31
+min | RAW_NAME | v_p | on signal.tissue
+min | RAW_NAME | coupling_custom | on signal.tissue
+min | RAW_NAME | eps_r | on signal.tissue
+min | RAW_NAME | eps_inf | on signal.tissue
+min | RAW_NAME | d_eps | on signal.tissue
+min | SQUASHED | QLabel(Configure background medium, spectral windowing,) | 617x17, needs 761x17
+min | TEXT_CUT | QLabel(Configure background medium, spectral windowing,) | needs 759 px, has 617
+min | RAW_NAME | lowpass_impulse | on signal.preprocessing
+min | RAW_NAME | lowpass_step | on signal.preprocessing
+min | SQUASHED | QLabel(Windowing, IFFT/ICZT/TDR, gating, phase/RFI cond) | 511x17, needs 794x17
+min | TEXT_CUT | QLabel(Windowing, IFFT/ICZT/TDR, gating, phase/RFI cond) | needs 792 px, has 511
+min | COUNTS_FROM_0 | QComboBox(T1_R2.s2p (0->1)) | on signal.dsp: T1_R2.s2p (0->1)
+min | RAW_NAME | f_min | on signal.dsp
+min | RAW_NAME | f_max | on signal.dsp
+min | RAW_NAME | tdr_impulse | on signal.dsp
+min | RAW_NAME | tdr_step | on signal.dsp
+min | SQUASHED | QLabel(Build 1D/2D/3D antenna arrays, configure domain ) | 616x17, needs 784x17
+min | TEXT_CUT | QLabel(Build 1D/2D/3D antenna arrays, configure domain ) | needs 768 px, has 616
+min | RAW_NAME | lambda_min | on imaging.geometry
+min | FEW_ROWS | QTableWidget(X (m), Y (m), Z (m)) | on imaging.geometry: 2 of 8 rows in view
+min | RAW_NAME | sum_m | on imaging.algorithms
+min | RAW_NAME | w_m | on imaging.algorithms
+min | RAW_NAME | s_m | on imaging.algorithms
+min | RAW_NAME | tau_m | on imaging.algorithms
+min | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+min | PICTURE_HIDDEN | imaging.algorithms | 57 % in view
+min | TEXT_CUT | QComboBox(Delay-and-Sum (DAS) Beamforming (das) · Time tra) | needs 370 px, has 260
+min | RAW_NAME | micf_dmas | on imaging.psf
+min | RAW_NAME | ds_dmas_cf | on imaging.psf
+min | RAW_NAME | eibmv_rcb_auto | on imaging.psf
+min | RAW_NAME | f_dmas | on imaging.psf
+min | RAW_NAME | gcf_das | on imaging.psf
+min | RAW_NAME | pci_coherence_weighting | on imaging.psf
+min | RAW_NAME | robust_capon | on imaging.psf
+min | RAW_NAME | weighted_das | on imaging.psf
+min | RAW_NAME | bpa_dispersive | on imaging.psf
+min | RAW_NAME | tr_music | on imaging.psf
+min | RAW_NAME | tv_regularization | on imaging.psf
+min | RAW_NAME | wiener_deconvolution | on imaging.psf
+min | SQUASHED | QDoubleSpinBox(0.0 mm) | 120x28, needs 113x31
+min | EMPTY_PLOT | MarkerPlotWidget(Level over Offset from peak) | on imaging.psf: axes without data and without a hint
+min | SQUASHED | QLabel(Compare reconstruction images (synced zoom + dif) | 510x17, needs 791x17
+min | TEXT_CUT | QLabel(Compare reconstruction images (synced zoom + dif) | needs 789 px, has 510
+min | SQUASHED | QLabel(Cursor: x=26.25 mm, y=-18.75 mm, val=0.000) | 152x22, needs 259x22
+min | TEXT_CUT | QLabel(Cursor: x=26.25 mm, y=-18.75 mm, val=0.000) | needs 233 px, has 152
+min | SQUASHED | QLabel(Cursor: x=71.25 mm, y=-71.25 mm, val=0.000) | 152x22, needs 259x22
+min | TEXT_CUT | QLabel(Cursor: x=71.25 mm, y=-71.25 mm, val=0.000) | needs 233 px, has 152
+min | FEW_ROWS | QTableWidget(Run ID, Algorithm, Channels) | on studies.comparison: 0 of 6 rows in view
+min | SIDEWAYS | QTableWidget(Run ID, Algorithm, Channels) | on studies.comparison: scrolls sideways
+min | PICTURE_HIDDEN | picture 61x61 | on studies.comparison: 0 % in view
+min | PICTURE_HIDDEN | picture 320x480 | on studies.comparison: 0 % in view
+min | SQUASHED | QLabel(Sweep algorithm hyperparameters via grid, random) | 543x17, needs 708x17
+min | TEXT_CUT | QLabel(Sweep algorithm hyperparameters via grid, random) | needs 706 px, has 543
+min | RAW_NAME | bayesian_gp | on studies.optimization
+min | RAW_NAME | diagonal_loading | on studies.optimization
+min | EMPTY_PLOT | MarkerPlotWidget(SCR over Trial #) | on studies.optimization: axes without data and without a hint
+min | EMPTY_PLOT | MarkerPlotWidget(Value over Channel) | on ml.mldl: axes without data and without a hint
+min | SQUASHED | QLabel(Select your imaging goal and compute budget to r) | 625x17, needs 656x17
+min | TEXT_CUT | QLabel(Select your imaging goal and compute budget to r) | needs 654 px, has 625
+min | RAW_NAME | localize_target | on studies.recommender
+min | RAW_NAME | quantify_permittivity | on studies.recommender
+min | RAW_NAME | suppress_clutter | on studies.recommender
+min | RAW_NAME | classify_signal | on studies.recommender
+min | RAW_NAME | metrology_calibration | on studies.recommender
+min | RAW_NAME | real_time | on studies.recommender
+min | RAW_NAME | offline_high_accuracy | on studies.recommender
+min | SQUASHED | QLabel(Export signals and publication-ready figures, bu) | 534x17, needs 714x17
+min | TEXT_CUT | QLabel(Export signals and publication-ready figures, bu) | needs 712 px, has 534
+console_toggled | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+console_toggled | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+console_toggled | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+console_toggled | RAW_NAME | radial_spreading | on imaging.algorithms
+console_toggled | RAW_NAME | hann_apodized | on imaging.algorithms
+console_toggled | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+console_toggled | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+console_toggled | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+console_toggled | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+console_toggled | RAW_NAME | sum_m | on imaging.algorithms
+console_toggled | RAW_NAME | w_m | on imaging.algorithms
+console_toggled | RAW_NAME | s_m | on imaging.algorithms
+console_toggled | RAW_NAME | tau_m | on imaging.algorithms
+console_toggled | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+console_toggled | RAW_NAME | cf_das | on imaging.algorithms
+console_toggled | RAW_NAME | born_tikhonov | on imaging.algorithms
+console_toggled | PICTURE_SMALL | imaging.algorithms | 227x227 px = 4.1 % of the window, wanted 17 %
+console_toggled | PICTURE_HIDDEN | imaging.algorithms | 66 % in view
+console_action | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+console_action | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+console_action | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+console_action | RAW_NAME | radial_spreading | on imaging.algorithms
+console_action | RAW_NAME | hann_apodized | on imaging.algorithms
+console_action | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+console_action | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+console_action | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+console_action | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+console_action | RAW_NAME | sum_m | on imaging.algorithms
+console_action | RAW_NAME | w_m | on imaging.algorithms
+console_action | RAW_NAME | s_m | on imaging.algorithms
+console_action | RAW_NAME | tau_m | on imaging.algorithms
+console_action | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+console_action | RAW_NAME | cf_das | on imaging.algorithms
+console_action | RAW_NAME | born_tikhonov | on imaging.algorithms
+console_action | PICTURE_SMALL | imaging.algorithms | 227x227 px = 4.1 % of the window, wanted 17 %
+console_action | PICTURE_HIDDEN | imaging.algorithms | 66 % in view
+dark/comfortable | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+dark/comfortable | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+dark/comfortable | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+dark/comfortable | RAW_NAME | radial_spreading | on imaging.algorithms
+dark/comfortable | RAW_NAME | hann_apodized | on imaging.algorithms
+dark/comfortable | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+dark/comfortable | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+dark/comfortable | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+dark/comfortable | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+dark/comfortable | RAW_NAME | sum_m | on imaging.algorithms
+dark/comfortable | RAW_NAME | w_m | on imaging.algorithms
+dark/comfortable | RAW_NAME | s_m | on imaging.algorithms
+dark/comfortable | RAW_NAME | tau_m | on imaging.algorithms
+dark/comfortable | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+dark/comfortable | RAW_NAME | cf_das | on imaging.algorithms
+dark/comfortable | RAW_NAME | born_tikhonov | on imaging.algorithms
+dark/comfortable | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+dark/comfortable | PICTURE_HIDDEN | imaging.algorithms | 57 % in view
+dark/compact | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+dark/compact | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+dark/compact | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+dark/compact | RAW_NAME | radial_spreading | on imaging.algorithms
+dark/compact | RAW_NAME | hann_apodized | on imaging.algorithms
+dark/compact | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+dark/compact | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+dark/compact | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+dark/compact | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+dark/compact | RAW_NAME | sum_m | on imaging.algorithms
+dark/compact | RAW_NAME | w_m | on imaging.algorithms
+dark/compact | RAW_NAME | s_m | on imaging.algorithms
+dark/compact | RAW_NAME | tau_m | on imaging.algorithms
+dark/compact | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+dark/compact | RAW_NAME | cf_das | on imaging.algorithms
+dark/compact | RAW_NAME | born_tikhonov | on imaging.algorithms
+dark/compact | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+dark/compact | PICTURE_HIDDEN | imaging.algorithms | 59 % in view
+light/comfortable | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+light/comfortable | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+light/comfortable | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+light/comfortable | RAW_NAME | radial_spreading | on imaging.algorithms
+light/comfortable | RAW_NAME | hann_apodized | on imaging.algorithms
+light/comfortable | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+light/comfortable | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+light/comfortable | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+light/comfortable | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+light/comfortable | RAW_NAME | sum_m | on imaging.algorithms
+light/comfortable | RAW_NAME | w_m | on imaging.algorithms
+light/comfortable | RAW_NAME | s_m | on imaging.algorithms
+light/comfortable | RAW_NAME | tau_m | on imaging.algorithms
+light/comfortable | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+light/comfortable | RAW_NAME | cf_das | on imaging.algorithms
+light/comfortable | RAW_NAME | born_tikhonov | on imaging.algorithms
+light/comfortable | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+light/comfortable | PICTURE_HIDDEN | imaging.algorithms | 58 % in view
+light/compact | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+light/compact | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+light/compact | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+light/compact | RAW_NAME | radial_spreading | on imaging.algorithms
+light/compact | RAW_NAME | hann_apodized | on imaging.algorithms
+light/compact | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+light/compact | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+light/compact | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+light/compact | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+light/compact | RAW_NAME | sum_m | on imaging.algorithms
+light/compact | RAW_NAME | w_m | on imaging.algorithms
+light/compact | RAW_NAME | s_m | on imaging.algorithms
+light/compact | RAW_NAME | tau_m | on imaging.algorithms
+light/compact | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+light/compact | RAW_NAME | cf_das | on imaging.algorithms
+light/compact | RAW_NAME | born_tikhonov | on imaging.algorithms
+light/compact | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+light/compact | PICTURE_HIDDEN | imaging.algorithms | 59 % in view
+high_contrast/comfortable | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+high_contrast/comfortable | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+high_contrast/comfortable | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+high_contrast/comfortable | RAW_NAME | radial_spreading | on imaging.algorithms
+high_contrast/comfortable | RAW_NAME | hann_apodized | on imaging.algorithms
+high_contrast/comfortable | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+high_contrast/comfortable | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+high_contrast/comfortable | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+high_contrast/comfortable | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+high_contrast/comfortable | RAW_NAME | sum_m | on imaging.algorithms
+high_contrast/comfortable | RAW_NAME | w_m | on imaging.algorithms
+high_contrast/comfortable | RAW_NAME | s_m | on imaging.algorithms
+high_contrast/comfortable | RAW_NAME | tau_m | on imaging.algorithms
+high_contrast/comfortable | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+high_contrast/comfortable | RAW_NAME | cf_das | on imaging.algorithms
+high_contrast/comfortable | RAW_NAME | born_tikhonov | on imaging.algorithms
+high_contrast/comfortable | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+high_contrast/comfortable | PICTURE_HIDDEN | imaging.algorithms | 58 % in view
+high_contrast/compact | NO_TAB | RailButton#ActivityButton() | on imaging.algorithms, in ActivityBar
+high_contrast/compact | SQUASHED | _DragDetachButton#PlotCornerBtn() | 24x22, needs 31x21
+high_contrast/compact | SQUASHED | QToolButton#PlotCornerBtn() | 24x22, needs 31x21
+high_contrast/compact | RAW_NAME | radial_spreading | on imaging.algorithms
+high_contrast/compact | RAW_NAME | hann_apodized | on imaging.algorithms
+high_contrast/compact | RAW_NAME | assembled_multi_s2p | on imaging.algorithms
+high_contrast/compact | NO_TAB | QToolButton(Run Selected Algorithm) | on imaging.algorithms, in CommandBar
+high_contrast/compact | NO_TAB | QToolButton(Quick Image) | on imaging.algorithms, in CommandBar
+high_contrast/compact | NO_TAB | QToolButton(Cancel Running Task) | on imaging.algorithms, in CommandBar
+high_contrast/compact | RAW_NAME | sum_m | on imaging.algorithms
+high_contrast/compact | RAW_NAME | w_m | on imaging.algorithms
+high_contrast/compact | RAW_NAME | s_m | on imaging.algorithms
+high_contrast/compact | RAW_NAME | tau_m | on imaging.algorithms
+high_contrast/compact | SQUASHED | QLabel#StatusLed() | 12x12, needs 12x17
+high_contrast/compact | RAW_NAME | cf_das | on imaging.algorithms
+high_contrast/compact | RAW_NAME | born_tikhonov | on imaging.algorithms
+high_contrast/compact | PICTURE_SMALL | imaging.algorithms | 227x227 px = 6.0 % of the window, wanted 8 %
+high_contrast/compact | PICTURE_HIDDEN | imaging.algorithms | 59 % in view
+SQUASHED 65  TEXT_CUT 21  PICTURE_SMALL 10  PICTURE_HIDDEN 13  RAW_NAME 190  COUNTS_FROM_0 6  FEW_ROWS 6  SIDEWAYS 2  EMPTY_PLOT 6  NO_TAB 40
+TOTAL 359

@@ -23,13 +23,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from mwi_lab.gui.theme import color as theme_color, readable
 from mwi_lab.gui.paths import remember_dir, start_dir, start_path
 from mwi_lab.core.setup_ops import antenna_labels
 from mwi_lab.gui.controllers._common import os_headless
@@ -44,6 +44,7 @@ from mwi_lab.geometry.arrays import (
 from mwi_lab.geometry.grid import ImagingDomain, check_aperture_and_sampling, suggest_domain
 from mwi_lab.gui.plotting import make_plot_detachable
 from mwi_lab.gui.widgets import (
+    PageTabs,
     add_form_row,
     constrain_input,
     make_card,
@@ -95,7 +96,7 @@ class GeometryPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Geometry & Imaging Grid",
-                "Build 1D/2D/3D antenna arrays, configure domain bounds & phantom ROI mask, and check Nyquist spatial sampling (lambda_min / 2).",
+                "Where the antennas are, and which area is imaged.",
             )
         )
 
@@ -158,15 +159,11 @@ class GeometryPanel(QWidget):
         self.tbl_coords.itemChanged.connect(self._on_coord_cell_changed)
         l_coords.addWidget(self.tbl_coords)
 
-        coord_row1 = QHBoxLayout()
-        coord_row1.setSpacing(6)
         self.btn_add_coord = make_secondary_button("+ Add", "Add a new antenna coordinate row.", self._on_add_coord_row)
         self.btn_del_coord = make_secondary_button("- Remove", "Remove selected antenna coordinate row(s).", self._on_remove_coord_rows)
         self.btn_import_csv = make_secondary_button("Import CSV...", "Load antenna coordinates (x, y[, z]) from a CSV file.", self._on_import_coords_csv)
         self.btn_export_csv = make_secondary_button("Export CSV...", "Save antenna coordinates to a CSV file.", self._on_export_coords_csv)
-        for _b in (self.btn_add_coord, self.btn_del_coord, self.btn_import_csv, self.btn_export_csv):
-            coord_row1.addWidget(_b)
-        l_coords.addLayout(coord_row1)
+        l_coords.addLayout(right_aligned_row(self.btn_add_coord, self.btn_del_coord, self.btn_import_csv, self.btn_export_csv))
 
         self.btn_apply_coords = make_secondary_button(
             "Apply Coordinates to Dataset",
@@ -286,8 +283,9 @@ class GeometryPanel(QWidget):
         l_chk.addWidget(self.txt_geom_checks)
 
         card_plot, l_plot = make_card("Antenna Aperture & Imaging Domain View")
-        self.plot_geom = pg.PlotWidget(title="Antenna Positions & Domain (m)")
+        self.plot_geom = pg.PlotWidget()
         self.plot_geom.setAspectLocked(True)
+        self.plot_geom.getViewBox().setDefaultPadding(0.12)  # room for the numbers above the antennas
         self.plot_geom.showGrid(x=True, y=True, alpha=0.25)
         self.plot_geom.setLabel("bottom", "X", units="m")
         self.plot_geom.setLabel("left", "Y", units="m")
@@ -313,7 +311,7 @@ class GeometryPanel(QWidget):
         left_lay.addStretch(1)
         self._props = make_scroll_column(left_inner, 320)
         # Bottom tabbed workspace: Active Antennas (Illumination), File <-> Tx/Rx Mapping (.sXp), Aperture Checks
-        self.geom_tabs = QTabWidget()
+        self.geom_tabs = PageTabs()
 
         # Tab 1: Active Antennas & Illumination Subset
         tab_ant = QWidget()
@@ -321,8 +319,10 @@ class GeometryPanel(QWidget):
         ant_lay.setContentsMargins(6, 6, 6, 6)
         ant_lay.setSpacing(6)
         ant_top = QHBoxLayout()
-        self.lbl_ant_subset = QLabel("Select which antennas illuminate the image (e.g. 1, 3, 5, 7):")
+        self.lbl_ant_subset = QLabel("Load a dataset to choose its antennas.")
         self.lbl_ant_subset.setProperty("role", "muted")
+        self.lbl_ant_subset.setWordWrap(True)
+        self.lbl_ant_subset.setMinimumWidth(120)
         btn_all = make_secondary_button("All", "Select all antennas.", lambda: self._select_antenna_pattern("all"))
         btn_odd = make_secondary_button("Odd (1,3,5…)", "Select odd-numbered antennas.", lambda: self._select_antenna_pattern("odd"))
         btn_even = make_secondary_button("Even (2,4,6…)", "Select even-numbered antennas.", lambda: self._select_antenna_pattern("even"))
@@ -332,8 +332,7 @@ class GeometryPanel(QWidget):
             self._on_commit_antenna_subset,
         )
         ant_top.addWidget(self.lbl_ant_subset, 1)
-        for _b in (btn_all, btn_odd, btn_even, self.btn_apply_subset):
-            ant_top.addWidget(_b)
+        ant_top.addLayout(right_aligned_row(btn_all, btn_odd, btn_even, self.btn_apply_subset))
         ant_lay.addLayout(ant_top)
 
         self.tbl_active_ant = QTableWidget(0, 5)
@@ -354,8 +353,10 @@ class GeometryPanel(QWidget):
         files_lay.setContentsMargins(6, 6, 6, 6)
         files_lay.setSpacing(6)
         f_top = QHBoxLayout()
-        self.lbl_file_map = QLabel("Loaded .sXp files and their Transmitter (Tx) / Receiver (Rx) antenna mapping (1-based):")
+        self.lbl_file_map = QLabel("Which antenna sends (Tx) and which receives (Rx) in each file, counted from 1.")
         self.lbl_file_map.setProperty("role", "muted")
+        self.lbl_file_map.setWordWrap(True)
+        self.lbl_file_map.setMinimumWidth(120)
         self.btn_apply_remap = make_primary_button(
             "Apply Tx/Rx Mapping",
             "Re-orient the S-matrix using the edited Tx/Rx antenna numbers below (Ctrl+Z to undo).",
@@ -372,9 +373,7 @@ class GeometryPanel(QWidget):
             self._on_load_setup_json,
         )
         f_top.addWidget(self.lbl_file_map, 1)
-        f_top.addWidget(self.btn_save_setup)
-        f_top.addWidget(self.btn_load_setup)
-        f_top.addWidget(self.btn_apply_remap)
+        f_top.addLayout(right_aligned_row(self.btn_save_setup, self.btn_load_setup, self.btn_apply_remap))
         files_lay.addLayout(f_top)
         self.btn_expand = make_secondary_button(
             "Use S11/S22/S12 as extra channels",
@@ -395,7 +394,7 @@ class GeometryPanel(QWidget):
 
         self.geom_tabs.addTab(tab_ant, "Active Antennas (Illumination)")
         self.geom_tabs.addTab(tab_files, "File ↔ Tx/Rx Mapping (.sXp)")
-        self.geom_tabs.addTab(c_chk, "Aperture & Sampling Checks")
+        self.geom_tabs.addTab(c_chk, safe_text("Aperture & Sampling Checks"))
 
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(card_plot)
@@ -654,14 +653,14 @@ class GeometryPanel(QWidget):
             xs_l.extend([x0, x1, np.nan])
             ys_l.extend([y0, y1, np.nan])
             ang_deg = float(np.degrees(np.arctan2(y1 - y0, x1 - x0)))
-            arr_it = pg.ArrowItem(angle=180.0 - ang_deg, tipAngle=30, headLen=9, brush="#F59E0B", pen=None)
+            arr_it = pg.ArrowItem(angle=180.0 - ang_deg, tipAngle=30, headLen=9, brush=readable("#F59E0B"), pen=None)
             arr_it.setPos(x0 + 0.65 * (x1 - x0), y0 + 0.65 * (y1 - y0))
             self.plot_geom.addItem(arr_it)
         if xs_l:
             self.plot_geom.plot(
                 np.asarray(xs_l, dtype=np.float64),
                 np.asarray(ys_l, dtype=np.float64),
-                pen=pg.mkPen("#F59E0B", width=1.1, style=Qt.PenStyle.DashLine),
+                pen=pg.mkPen(readable("#F59E0B"), width=1.1, style=Qt.PenStyle.DashLine),
                 connect="finite",
                 name="Tx → Rx Links",
             )
@@ -704,7 +703,7 @@ class GeometryPanel(QWidget):
             for idx_a in range(0, pos.shape[0], label_step):
                 if not finite[idx_a]:
                     continue
-                txt = pg.TextItem(f"{labels[idx_a]}", color="#E2E8F0", anchor=(0.5, 1.25))
+                txt = pg.TextItem(f"{labels[idx_a]}", color=theme_color("text"), anchor=(0.5, 1.25))
                 self.plot_geom.addItem(txt)
                 txt.setPos(float(pos[idx_a, 0]), float(pos[idx_a, 1]))
         if self.chk_links.isChecked():
@@ -715,13 +714,13 @@ class GeometryPanel(QWidget):
         y0, y1 = sorted((self.sp_ymin.value(), self.sp_ymax.value()))
         self.plot_geom.plot(
             [x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0],
-            pen=pg.mkPen("#38BDF8", width=1.4, style=Qt.PenStyle.DashLine),
+            pen=pg.mkPen(readable("#38BDF8"), width=1.4, style=Qt.PenStyle.DashLine),
             name="Imaging Domain",
         )
         th = np.linspace(0.0, 2.0 * np.pi, 121)
         r = self.sp_prad.value()
         cx, cy = self._phantom_center
-        self.plot_geom.plot(cx + r * np.cos(th), cy + r * np.sin(th), pen=pg.mkPen("#F59E0B", width=1.2, style=Qt.PenStyle.DotLine), name="Phantom ROI")
+        self.plot_geom.plot(cx + r * np.cos(th), cy + r * np.sin(th), pen=pg.mkPen(readable("#F59E0B"), width=1.2, style=Qt.PenStyle.DotLine), name="Phantom ROI")
 
         if ground_truth and isinstance(ground_truth.get("targets"), list):
             txs = [t["x"] for t in ground_truth["targets"] if "x" in t and "y" in t]
@@ -748,6 +747,10 @@ class GeometryPanel(QWidget):
         self.lbl_sampling_warn.style().polish(self.lbl_sampling_warn)
 
         self.txt_geom_checks.setPlainText(json.dumps(_sanitize_json(info), indent=2))
+
+    def adopt(self, ds: MWIDataset | None) -> None:
+        """Know the new data at once; tables and drawing follow with `refresh` when the page is shown."""
+        self._last_dataset = ds
 
     def refresh(self, ds: MWIDataset | None) -> None:
         self._last_dataset = ds
@@ -794,7 +797,7 @@ class GeometryPanel(QWidget):
                     it = QTableWidgetItem(f"{val:.5f}")
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     self.tbl_active_ant.setItem(i, j + 2, it)
-            self.lbl_ant_subset.setText(f"Active antennas: {n} / {n} selected (check/uncheck to choose illumination subset)")
+            self.lbl_ant_subset.setText(f"All {n} antennas are used.")
         finally:
             self._syncing_active_ant = False
 
@@ -831,7 +834,7 @@ class GeometryPanel(QWidget):
         total = self.tbl_active_ant.rowCount()
         labels = self._labels(total)
         shown = ", ".join(str(labels[i]) for i in sel[:12]) + ("…" if len(sel) > 12 else "")
-        self.lbl_ant_subset.setText(f"Active antennas: {len(sel)} / {total} ({shown or 'none'})")
+        self.lbl_ant_subset.setText(f"{len(sel)} of {total} antennas chosen: {shown or 'none'}")
         if self._last_dataset is not None and self._last_dataset.antenna_positions is not None:
             pos = np.asarray(self._last_dataset.antenna_positions, dtype=np.float64)
             self._render_geometry(pos, self._last_dataset.frequencies, self._last_dataset.propagation_velocity, ground_truth=self._last_dataset.ground_truth)
@@ -887,9 +890,9 @@ class GeometryPanel(QWidget):
             it_cab = QTableWidgetItem(cable_s)
             it_cab.setFlags(it_cab.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if cable_s.startswith("WARN"):
-                it_cab.setForeground(pg.mkColor("#F59E0B"))
+                it_cab.setForeground(pg.mkColor(theme_color("warning")))
             else:
-                it_cab.setForeground(pg.mkColor("#22C55E"))
+                it_cab.setForeground(pg.mkColor(theme_color("success")))
             self.tbl_file_map.setItem(i, 0, fn)
             self.tbl_file_map.setItem(i, 1, tx_it)
             self.tbl_file_map.setItem(i, 2, rx_it)

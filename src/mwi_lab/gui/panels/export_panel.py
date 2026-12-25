@@ -54,7 +54,7 @@ class ExportPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Export, Batch Run & Validation Suite",
-                "Export signals and publication-ready figures, build Markdown/PDF reports with markers, batch-run folders, and run pytest.",
+                "Save data, images and reports, or run many files at once.",
             )
         )
 
@@ -137,7 +137,8 @@ class ExportPanel(QWidget):
         self.btn_lab_report.setEnabled(on_lab_report is not None)
         self.dataset_buttons.append(self.btn_lab_report)
         self.result_buttons.extend([self.btn_exp, self.btn_report])
-        l_exp.addLayout(right_aligned_row(self.btn_lab_report, self.btn_report, self.btn_exp))
+        l_exp.addLayout(right_aligned_row(self.btn_lab_report))
+        l_exp.addLayout(right_aligned_row(self.btn_report, self.btn_exp))
         left_lay.addWidget(c_exp)
 
         # Card 4: Batch-Run over folder of files
@@ -189,7 +190,7 @@ class ExportPanel(QWidget):
         self.txt_export_log.setReadOnly(True)
         l_log.addWidget(self.txt_export_log, 1)
 
-        splitter.addWidget(make_scroll_column(left_inner))
+        splitter.addWidget(make_scroll_column(left_inner, fit=True))
         splitter.addWidget(c_log)
         splitter.setSizes([470, 620])
         root.addWidget(splitter, 1)

@@ -5,7 +5,7 @@ class, and `MWILabMainWindow` inherits from all of them:
 
 ```python
 class MWILabMainWindow(DataController, PreprocessingController, AlgorithmsController,
-                       StudiesController, ExportController, QMainWindow): ...
+                       StudiesController, ExportController, WorkbenchController, QMainWindow): ...
 ```
 
 So `self` inside a handler is the main window. Handlers use its panels (`self.algorithms_panel`),
@@ -20,6 +20,7 @@ handler keeps its old name (`win._on_run_algorithm()` still works), and the sign
 | `algorithms.py` | selection, compatibility badge, Run for every algorithm KIND, cancel, image redraw, jump to the PSF tab, hybrid pipelines |
 | `studies.py` | comparison, channel-reduction study, parameter optimization, ML / DL lab, recommender |
 | `export.py` | dataset / image / bundle export, report builder, batch run of a folder, pytest runner |
+| `workbench.py` | recipe edits, signal previews, "Update by itself", the algorithm choice shared with the Algorithms page |
 | `_common.py` | `os_headless()` (never open modal dialogs offscreen) and the shared `gui.app` logger |
 
 `app.py` keeps the window's own work: building pages, menus, docks and the status bar, the theme,

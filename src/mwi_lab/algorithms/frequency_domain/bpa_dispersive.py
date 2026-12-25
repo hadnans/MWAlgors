@@ -21,6 +21,7 @@ from typing import Any, Optional
 import numpy as np
 
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
+from mwi_lab import C0
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.algorithms._core.results import make_result
@@ -72,14 +73,18 @@ def run_bpa_dispersive(
 ) -> ReconstructionResult:
     """Exact per-pixel dispersion- and loss-aware BPA. ``medium`` defaults to the dataset background."""
     from mwi_lab.physics.tissue import complex_wavenumber, get_tissue
-    from mwi_lab.preprocessing.propagation import background_model_of
+    from mwi_lab.preprocessing.propagation import background_model_of, is_dispersion_corrected, medium_permittivity
 
     if ds.S is None or ds.frequencies is None:
         raise ValueError("Dispersive BPA requires complex frequency-domain S and frequencies.")
     model = get_tissue(medium) if medium else background_model_of(ds)
     warnings: list[str] = []
-    if model is not None:
-        eps = model.complex_permittivity(ds.frequencies)
+    if is_dispersion_corrected(ds):
+        # The data already behave as in a loss-free medium with the background velocity.
+        eps = np.full(ds.frequencies.size, complex((C0 / ds.propagation_velocity) ** 2))
+        warnings.append("The data were already corrected for dispersion, so a constant wave speed was used.")
+    elif model is not None:
+        eps = medium_permittivity(model, ds.frequencies)
     else:
         eps = np.full(ds.frequencies.size, complex(ds.permittivity_bg))
         warnings.append(

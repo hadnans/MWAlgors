@@ -12,35 +12,11 @@ from typing import Any
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from mwi_lab.gui.paths import remember_dir, start_dir
-from mwi_lab.core.setup_ops import remap_pairs, set_positions, subset_antennas
-from mwi_lab.core.channels import expand_channels
 from mwi_lab.gui.dialogs import CalibrationDialog, MultiFilePairDialog
-from mwi_lab.preprocessing.reference import attach_reference, subtract_background
 from mwi_lab.gui.state import BackgroundMedium
-from mwi_lab.preprocessing.calibration import apply_reference_plane_extension
-from mwi_lab.preprocessing.frequency import (
-    apply_frequency_window,
-    crop_frequency_band,
-    detrend_linear_phase,
-    normalize_channel_amplitudes,
-    remove_frequency_outliers,
-    resample_uniform_frequency,
-)
-from mwi_lab.preprocessing.propagation import (
-    compensate_dispersion,
-    set_propagation_medium,
-    set_propagation_medium_from_tissue,
-)
-from mwi_lab.preprocessing.time_conversion import (
-    check_harmonic_grid,
-    compute_hilbert_envelope,
-    iczt_to_time,
-    sparam_to_time,
-)
-from mwi_lab.preprocessing.time_domain import (
-    apply_time_gate,
-    pulse_compression_matched_filter,
-)
+from mwi_lab.pipelines.recipe import CONVERT, Step, insert_position
+from mwi_lab.preprocessing.propagation import background_model_of, is_dispersion_corrected, set_propagation_medium_from_tissue
+from mwi_lab.preprocessing.time_conversion import check_harmonic_grid
 
 from mwi_lab.gui.controllers._common import os_headless, _log
 
@@ -53,22 +29,19 @@ class PreprocessingController:
         if self.dataset is None:
             return
         try:
-            out = set_positions(self.dataset, pos)
+            self._apply_steps(Step("positions", {"positions": np.asarray(pos, dtype=float).tolist()}))
         except ValueError as exc:
             self._show_error("Array Size Mismatch", str(exc))
-            return
-        self._push_dataset_step(out)
 
     def _on_apply_antenna_subset(self, indices: list[int]) -> None:
         """Filter the active dataset to a user-chosen subset of antennas (undoable via Ctrl+Z)."""
         if self.dataset is None or not indices:
             return
         try:
-            out = subset_antennas(self.dataset, indices)
+            out = self._apply_steps(Step("subset", {"indices": [int(i) for i in indices]}))
         except ValueError as exc:
             self._show_error("Antenna Selection", str(exc))
             return
-        self._push_dataset_step(out)
         self.state.status_message.emit(
             f"Active antennas filtered to {out.metadata['antenna_labels']} (press Ctrl+Z to undo)."
         )
@@ -78,11 +51,10 @@ class PreprocessingController:
         if self.dataset is None or self.dataset.S is None:
             return
         try:
-            out = remap_pairs(self.dataset, updated_records)
+            self._apply_steps(Step("remap", {"records": [dict(r) for r in updated_records]}))
         except ValueError as exc:
             self._show_error("Tx/Rx Mapping", str(exc))
             return
-        self._push_dataset_step(out)
         self.state.status_message.emit("Updated file Tx/Rx mapping (press Ctrl+Z to undo).")
 
     def _on_apply_setup_preset(self, out: Any, notes: list[str]) -> None:
@@ -96,15 +68,74 @@ class PreprocessingController:
     def _on_set_medium(self) -> None:
         if self.dataset is None:
             return
-        self._push_dataset_step(set_propagation_medium(self.dataset, self.preprocessing_panel.sp_er_bg.value()))
+        if is_dispersion_corrected(self.dataset):
+            self._show_error("Background medium", "This data is already corrected for dispersion with the earlier medium. Undo that step first.")
+            return
+        self._apply_steps(Step("medium", {"er": self.preprocessing_panel.sp_er_bg.value()}))
+
+    def _on_apply_measurement_setup(self, medium: str, layers: list[Any]) -> None:
+        """Medium first (it sets the velocity), then the delay of the layers in front of it."""
+        from mwi_lab.physics.measurement_setup import correct_cover_layers
+
+        ds = self.dataset
+        if ds is None:
+            self.tissue_panel.setup.lbl.setText("Load a dataset first.")
+            return
+        if is_dispersion_corrected(ds):
+            self.tissue_panel.setup.lbl.setText(
+                "Not applied. This data is already corrected for dispersion with the earlier medium; undo that step first.")
+            return
+        try:  # both steps must work before either is kept
+            f = ds.frequencies
+            f_ref = float(0.5 * (f[0] + f[-1])) if f is not None and f.size else 3e9
+            corrected = correct_cover_layers(set_propagation_medium_from_tissue(ds, medium, f_ref), layers)
+        except ValueError as exc:
+            self.tissue_panel.setup.lbl.setText(f"Not applied. {exc}")
+            return
+        self._on_use_background_medium(medium, f_ref)
+        if any(la.thickness_m > 0 for la in layers):
+            named = all(isinstance(la.medium, str) for la in layers)
+            step = Step("cover_layers", {"layers": [[la.medium, la.thickness_m] for la in layers]})
+            self._push_dataset_step(corrected, [step] if named else None)
+        self.tissue_panel.setup.lbl.setText("Applied: " + "; ".join(corrected.processing_history[len(ds.processing_history):]))
+
+    def _on_measure_medium(self) -> str:
+        """Plain-words comparison of the chosen medium with the direct signals in the data."""
+        from mwi_lab.physics.measurement_setup import estimate_medium
+        from mwi_lab.physics.tissue import tissue_properties
+
+        ds = self.dataset
+        if ds is None:
+            return "Load a dataset first."
+        try:
+            est = estimate_medium(ds)
+        except ValueError as exc:
+            return str(exc)
+        if not est["reliable"]:
+            return (f"No clear answer: arrival time does not follow antenna distance (fit R² {est['r2']:.2f}). "
+                    "Check the antenna positions and the Tx/Rx file mapping, or use an empty-phantom scan.")
+        assert ds.frequencies is not None
+        f = float(0.5 * (ds.frequencies[0] + ds.frequencies[-1]))
+        name = self.tissue_panel.setup.medium.material()
+        expected = float((299792458.0 / tissue_properties(name, f).phase_velocity_m_s[0]) ** 2)
+        off = abs(est["eps_eff"] / expected - 1.0)
+        verdict = "They agree." if off < 0.15 else "They differ: check the medium, the antenna positions and the file mapping."
+        return (f"Your data gives ε′ ≈ {est['eps_eff']:.1f} (fit R² {est['r2']:.2f}, {est['n_pairs']} antenna pairs); "
+                f"{name} is {expected:.1f}. {verdict}")
 
     def _on_use_background_medium(self, tissue: str, f_ref_hz: float) -> None:
         from mwi_lab.physics.tissue import get_tissue, tissue_properties
 
         ds = self.dataset
+        if ds is not None and is_dispersion_corrected(ds):
+            self._show_error("Background medium", "This data is already corrected for dispersion with the earlier medium. Undo that step first.")
+            return
         if ds is not None and ds.frequencies is not None and ds.frequencies.size:
             f_ref_hz = float(0.5 * (ds.frequencies[0] + ds.frequencies[-1]))
         p = tissue_properties(tissue, f_ref_hz)
+        if not np.isfinite(p.eps_real[0]):
+            self._show_error("Background medium", f"{tissue} has no measured value at {f_ref_hz/1e9:.3g} GHz.")
+            return
         medium = BackgroundMedium(
             name=tissue,
             eps_r=float(p.eps_real[0]),
@@ -116,7 +147,7 @@ class PreprocessingController:
         self.state.set_background_medium(medium)
         self.preprocessing_panel.sp_er_bg.setValue(medium.eps_r)
         if ds is not None:
-            self._push_dataset_step(set_propagation_medium_from_tissue(ds, tissue, f_ref_hz))
+            self._apply_steps(Step("medium_tissue", {"tissue": tissue, "f_ref_hz": f_ref_hz}))
         self.state.status_message.emit(
             f"Background medium: {tissue} (eps' {medium.eps_r:.2f}, v {medium.velocity_m_s/1e8:.3f}e8 m/s)"
         )
@@ -125,9 +156,15 @@ class PreprocessingController:
     def _on_compensate_dispersion(self, max_gain_db: float = 40.0) -> None:
         if self.dataset is None:
             return
-        medium = self.state.background_medium.name if self.state.background_medium else None
         try:
-            self._push_dataset_step(compensate_dispersion(self.dataset, medium=medium, max_gain_db=max_gain_db))
+            ds = self.dataset
+            if is_dispersion_corrected(ds):
+                raise ValueError("This data is already corrected for dispersion. Undo that step to correct it again.")
+            steps = [Step("dispersion", {"max_gain_db": max_gain_db})]
+            if background_model_of(ds) is None and self.state.background_medium is not None:
+                steps.insert(0, Step("medium_tissue", {"tissue": self.state.background_medium.name}))
+            self._apply_steps(*steps)
+            self.state.status_message.emit("Dispersion corrected for every distance (press Ctrl+Z to undo).")
         except Exception as exc:  # noqa: BLE001
             _log.warning("Dispersion compensation refused: %s", exc)
             if not os_headless():
@@ -138,10 +175,10 @@ class PreprocessingController:
             return
         try:
             win_name = self.preprocessing_panel.cb_win.currentText()
-            self._push_dataset_step(apply_frequency_window(self.dataset, window=win_name))  # type: ignore[arg-type]
+            self._apply_steps(Step("window", {"window": win_name}))
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Preprocessing Guard", str(exc))
+                QMessageBox.warning(self, "This step cannot be applied", str(exc))
 
     def _on_load_empty_reference_s2p(self, paths: list[str] | str | None = None) -> None:
         """Load an empty-phantom scan (files, folder or .zip) and attach it as reference_S."""
@@ -158,11 +195,14 @@ class PreprocessingController:
             ref_ds = self._assemble_reference(paths)
             if ref_ds is None:
                 return
-            out = attach_reference(self.dataset, ref_ds)
+            step = Step("attach_empty")
+            if self._on_workbench():
+                self._insert_recipe_step(step, {step.uid: ref_ds})
+                return
+            out = self._apply_steps(step, data={step.uid: ref_ds})
         except Exception as exc:  # noqa: BLE001
             self._show_error("Empty Reference Load Error", str(exc))
             return
-        self._push_dataset_step(out)
         self.preprocessing_panel.set_bg_mode("empty_reference")
         info = out.metadata["reference_info"]
         msg = f"Loaded empty reference scan ({info['files']} files). Click Subtract Empty."
@@ -203,11 +243,10 @@ class PreprocessingController:
         mode = self.preprocessing_panel.bg_mode()
         shift = int(self.preprocessing_panel.sp_rot_shift.value())
         try:
-            ds = subtract_background(self.dataset, mode, shift)
+            ds = self._apply_steps(Step("subtract", {"mode": mode, "step_shift": shift}))
         except Exception as exc:  # noqa: BLE001
             self._show_error("Background Subtraction", str(exc))
             return
-        self._push_dataset_step(ds)
         report = ds.metadata.get("subtraction_report", {})
         parts = [f"Subtracted background ({mode})."]
         if report.get("dropped"):
@@ -221,11 +260,10 @@ class PreprocessingController:
         if self.dataset is None:
             return
         try:
-            out = expand_channels(self.dataset)
+            out = self._apply_steps(Step("expand"))
         except ValueError as exc:
             self._show_error("Extra Channels", str(exc))
             return
-        self._push_dataset_step(out)
         self.state.status_message.emit(f"{out.processing_history[-1]} (press Ctrl+Z to undo).")
 
     def _on_freq_to_time(self) -> None:
@@ -235,58 +273,98 @@ class PreprocessingController:
             p = self.preprocessing_panel
             tmode = p.cb_tmode.currentText()
             if tmode == "iczt":
-                ds = iczt_to_time(self.dataset, 0.0, 5e-9, n_time=512, window=p.cb_win.currentText())  # type: ignore[arg-type]
+                step = Step("zoom_time", {"t_start_ns": 0.0, "t_stop_ns": 5.0, "window": p.cb_win.currentText()})
             else:
-                ds = sparam_to_time(
-                    self.dataset,
-                    mode=tmode,  # type: ignore[arg-type]
-                    pad_factor=p.sp_pad.value(),
-                    window=p.cb_win.currentText(),  # type: ignore[arg-type]
-                    keep_complex=p.chk_complex.isChecked(),
-                )
-            self._push_dataset_step(ds)
+                step = Step("to_time", {
+                    "mode": tmode, "pad_factor": p.sp_pad.value(), "window": p.cb_win.currentText(),
+                    "keep_complex": p.chk_complex.isChecked(),
+                })
+            self._apply_steps(step)
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Frequency-to-Time Error", str(exc))
+                QMessageBox.warning(self, "The conversion to time did not work", str(exc))
 
     def _on_time_gate(self) -> None:
         if self.dataset is None:
             return
         try:
             p = self.preprocessing_panel
-            ds = apply_time_gate(self.dataset, p.sp_gate0.value() * 1e-9, p.sp_gate1.value() * 1e-9)
-            self._push_dataset_step(ds)
+            self._apply_steps(Step("gate", {"t_start_ns": p.sp_gate0.value(), "t_stop_ns": p.sp_gate1.value()}))
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Time Gate Error", str(exc))
+                QMessageBox.warning(self, "The time gate cannot be applied", str(exc))
 
     def _on_extra_preproc_op(self, op_name: str) -> None:
         if self.dataset is None:
             return
         try:
-            ds = self.dataset
-            if op_name == "remove_frequency_outliers":
-                out = remove_frequency_outliers(ds)
-            elif op_name == "resample_uniform_frequency":
-                out, _ = resample_uniform_frequency(ds)
-            elif op_name == "detrend_linear_phase":
-                out = detrend_linear_phase(ds)
-            elif op_name == "normalize_channel_amplitudes":
-                out = normalize_channel_amplitudes(ds)
-            elif op_name == "compute_hilbert_envelope":
-                out = compute_hilbert_envelope(ds)
-            elif op_name == "pulse_compression_matched_filter":
-                out = pulse_compression_matched_filter(ds)
-            elif op_name == "wavelet_denoise_dataset":
-                from mwi_lab.algorithms.signal.features import wavelet_denoise_dataset
-
-                out = wavelet_denoise_dataset(ds)
-            else:
-                return
-            self._push_dataset_step(out)
+            op = {
+                "remove_frequency_outliers": "outliers",
+                "resample_uniform_frequency": "resample",
+                "detrend_linear_phase": "detrend",
+                "normalize_channel_amplitudes": "normalize",
+                "compute_hilbert_envelope": "envelope",
+                "pulse_compression_matched_filter": "pulse",
+                "wavelet_denoise_dataset": "wavelet",
+            }.get(op_name)
+            if op is not None:
+                self._apply_steps(Step(op))
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Conditioning Operator Guard", str(exc))
+                QMessageBox.warning(self, "This step cannot be applied", str(exc))
+
+    def _on_conditioning_update(self, ds: Any, known: Any = None) -> None:
+        """Suggestions for `ds` (unless the page has them) and the data after the ticked ones, in the background."""
+        from mwi_lab.gui.panels.conditioning_view import ConditioningResult
+        from mwi_lab.preprocessing.conditioning import suggest_steps
+
+        view = self.preprocessing_panel.conditioning
+        self._conditioning_no = number = getattr(self, "_conditioning_no", 0) + 1
+
+        def _task() -> Any:
+            try:
+                steps = suggest_steps(ds) if known is None else known
+            except ValueError as exc:
+                return str(exc)
+            out, errors = ds, []
+            for s in steps:
+                if not (s.on and s.possible):
+                    continue
+                try:
+                    out = self.recipe_runner.apply(out, Step(s.op, s.params))
+                except ValueError as exc:
+                    errors.append(f"{s.title}: {exc}")
+            return ConditioningResult(steps, ds, out, errors)
+
+        def _done(res: Any) -> None:
+            if number != self._conditioning_no or view.dataset is not ds:
+                return  # another scan or other ticks meanwhile
+            if isinstance(res, str):
+                view.show_error(res)
+            else:
+                view.show_result(res)
+
+        self._run_async(_task, _done, "Checking the S-parameters...", guard_dataset=False)
+
+    def _on_conditioning_apply(self, chosen: list[Any]) -> None:
+        """Add the steps where they belong: before a time conversion that is already there, else at the end."""
+        if self.dataset is None:
+            return
+        steps = [Step(s.op, dict(s.params)) for s in chosen]
+        recipe = self.state.recipe()
+        ops = self.recipe_runner.ops
+        if any(s.op in ops and ops[s.op].rank >= CONVERT for s in recipe):
+            for step in steps:
+                at = insert_position(recipe, step.op, ops)
+                recipe = [*recipe[:at], step, *recipe[at:]]
+            self._on_recipe_edit(recipe, steps[-1].uid)
+            return
+        try:
+            self._apply_steps(*steps)
+        except ValueError as exc:
+            self._show_error("Clean and Calibrate", str(exc))
+            return
+        self.state.status_message.emit(f"{len(steps)} step(s) applied to the S-parameters (press Ctrl+Z to undo).")
 
     def _on_open_calibration_dialog(self) -> None:
         if self.dataset is None:
@@ -307,65 +385,50 @@ class PreprocessingController:
         if self.dataset is None:
             return
         try:
-            ds = self.dataset.copy()
-            if params.get("fmin_hz") is not None or params.get("fmax_hz") is not None:
-                ds = crop_frequency_band(ds, f_min_hz=params.get("fmin_hz"), f_max_hz=params.get("fmax_hz"))
+            steps: list[Step] = []
+            lo, hi = params.get("fmin_hz"), params.get("fmax_hz")
+            if lo is not None or hi is not None:
+                steps.append(Step("crop", {
+                    "f_min_ghz": None if lo is None else round(lo / 1e9, 9), "f_max_ghz": None if hi is None else round(hi / 1e9, 9),
+                }))
             if params.get("remove_rfi"):
-                ds = remove_frequency_outliers(ds)
+                steps.append(Step("outliers"))
             if params.get("detrend_phase"):
-                ds = detrend_linear_phase(ds)
+                steps.append(Step("detrend"))
             delay_ps = float(params.get("delay_ps", 0.0) or 0.0)
             if abs(delay_ps) > 1e-6:
-                ds = apply_reference_plane_extension(ds, delay_ps * 1e-12)
+                steps.append(Step("ref_plane", {"delay_ps": delay_ps}))
 
             mode = params.get("mode", "bandpass")
             if mode == "iczt":
                 t0 = params["gate_start_s"]
                 t1 = max(t0 + 0.5e-9, params["gate_stop_s"])
-                ds = iczt_to_time(ds, t0, t1, n_time=512, window=params["window"], beta=params["beta"])
-            elif mode in ("tdr_impulse", "tdr_step"):
-                is_harm, _ = check_harmonic_grid(ds.frequencies) if ds.frequencies is not None else (False, 0.0)
-                tmode = "lowpass_step" if mode == "tdr_step" else ("lowpass_impulse" if is_harm else "bandpass")
-                ds = sparam_to_time(
-                    ds,
-                    mode=tmode,  # type: ignore[arg-type]
-                    pad_factor=params["pad_factor"],
-                    window=params["window"],
-                    beta=params["beta"],
-                    keep_complex=True,
-                )
+                steps.append(Step("zoom_time", {
+                    "t_start_ns": t0 * 1e9, "t_stop_ns": t1 * 1e9, "window": params["window"], "beta": params["beta"],
+                }))
             elif mode != "time_only":
-                ds = sparam_to_time(
-                    ds,
-                    mode=mode,
-                    pad_factor=params["pad_factor"],
-                    window=params["window"],
-                    beta=params["beta"],
-                    keep_complex=True,
-                )
+                if mode in ("tdr_impulse", "tdr_step"):
+                    f = self.dataset.frequencies
+                    is_harm = check_harmonic_grid(f)[0] if f is not None else False
+                    mode = "lowpass_step" if mode == "tdr_step" else ("lowpass_impulse" if is_harm else "bandpass")
+                steps.append(Step("to_time", {
+                    "mode": mode, "pad_factor": params["pad_factor"], "window": params["window"], "beta": params["beta"],
+                }))
 
             if params.get("apply_gate"):
-                ds = apply_time_gate(
-                    ds,
-                    t_start_s=params["gate_start_s"],
-                    t_stop_s=params["gate_stop_s"],
-                    gate_type=params["gate_type"],
-                    shape=params.get("gate_shape", "tukey"),
-                )
-
-            post_op = str(params.get("post_dsp", "none"))
-            if post_op == "DWT Wavelet Denoise (#27)":
-                from mwi_lab.algorithms.signal.features import wavelet_denoise_dataset
-
-                ds = wavelet_denoise_dataset(ds)
-            elif post_op == "Pulse Compression Matched Filter (#19)":
-                ds = pulse_compression_matched_filter(ds)
-            elif post_op == "SVD Clutter Removal (Rank-1)":
-                from mwi_lab.algorithms.preprocessing.svd_clutter import svd_clutter_projection
-
-                ds = svd_clutter_projection(ds, n_clutter_components=1)
-
-            self._push_dataset_step(ds)
+                steps.append(Step("gate", {
+                    "t_start_ns": params["gate_start_s"] * 1e9, "t_stop_ns": params["gate_stop_s"] * 1e9,
+                    "gate_type": params["gate_type"], "shape": params.get("gate_shape", "tukey"),
+                }))
+            post = {
+                "DWT Wavelet Denoise (#27)": "wavelet",
+                "Pulse Compression Matched Filter (#19)": "pulse",
+                "SVD Clutter Removal (Rank-1)": "svd",
+            }.get(str(params.get("post_dsp", "none")))
+            if post is not None:
+                steps.append(Step(post))
+            if steps:
+                self._apply_steps(*steps)
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "DSP Apply Error", str(exc))
+                QMessageBox.warning(self, "The signal cannot be applied", str(exc))

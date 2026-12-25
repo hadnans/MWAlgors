@@ -20,7 +20,7 @@ from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.metrics.evaluation import evaluate_reconstruction
 from mwi_lab.postprocessing.blobs import detect_targets
 from mwi_lab.preprocessing.frequency import apply_frequency_window, subtract_frequency_reference
-from mwi_lab.preprocessing.time_conversion import compute_hilbert_envelope, sparam_to_time
+from mwi_lab.preprocessing.time_conversion import AUTO_TIME_SETTINGS, compute_hilbert_envelope, sparam_to_time
 from mwi_lab.preprocessing.time_domain import (
     apply_time_gate,
     pulse_compression_matched_filter,
@@ -126,7 +126,7 @@ def with_auto_ifft(
     if first_time is None and not branch_needs:
         return pipeline, False
     auto = PipelineStage(
-        "preprocessing", "sparam_to_time", {"mode": "bandpass", "pad_factor": 4, "keep_complex": True}
+        "preprocessing", "sparam_to_time", dict(AUTO_TIME_SETTINGS)
     )
     stages.insert(len(stages) if first_time is None else first_time, auto)
     return dataclasses.replace(pipeline, preprocess_stages=stages), True

@@ -95,10 +95,10 @@ def _time_traces(ds: MWIDataset) -> tuple[np.ndarray, np.ndarray, list[str]] | N
     """(time_s, real traces [n_channels, n_t], channel names) of the measured channels."""
     ds_t = ds
     if ds_t.time_signals is None and ds_t.S is not None and ds_t.frequencies is not None and ds_t.n_freq >= 4:
-        from mwi_lab.preprocessing.time_conversion import sparam_to_time
+        from mwi_lab.preprocessing.time_conversion import auto_time
 
         try:
-            ds_t = sparam_to_time(ds_t, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+            ds_t = auto_time(ds_t)
         except ValueError:
             return None
     if ds_t.time_signals is None or ds_t.time is None:

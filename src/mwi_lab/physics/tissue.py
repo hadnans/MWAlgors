@@ -29,6 +29,7 @@ verification status of each table.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Optional, Protocol, Sequence, runtime_checkable
@@ -259,6 +260,13 @@ def _build_library() -> dict[str, DielectricModel]:
         citation="Kaatze, J. Chem. Eng. Data 34 (1989) 371 (single Debye, 25 C)", valid_range_hz=(1e6, 50e9),
         description="Pure water, Debye, 25 C (coupling medium)",
     )
+    # --- container walls: typical handbook values near 3 GHz, not measured ones ---
+    for name, er, sig, desc in (
+        ("glass_borosilicate", 4.6, 0.004, "Borosilicate (lab) glass, typical value"),
+        ("glass_soda_lime", 6.9, 0.014, "Soda-lime (window) glass, typical value"),
+        ("acrylic", 2.6, 0.003, "Acrylic / PMMA, typical value"),
+    ):
+        lib[name] = ConstantModel(name, er, sig, citation="typical value, unverified: measure your own part", description=desc)
     lib["air"] = ConstantModel("air", 1.0, 0.0, citation="vacuum approximation", description="Air / vacuum")
     return lib
 
@@ -292,45 +300,117 @@ def resolve_model(model_or_name: DielectricModel | str) -> DielectricModel:
     return get_tissue(model_or_name) if isinstance(model_or_name, str) else model_or_name
 
 
+def _column_kind(label: str) -> str:
+    """'f', 're', 'im', 'sigma', 'tand' or '' for one header cell."""
+    t = label.lower().replace("\u03b5", "e").replace("\u03c3", "sigma").replace("\u03b4", "d")
+    for a in ("\u2032\u2032", "\u2033", "\u2019\u2019", '"'):
+        t = t.replace(a, "''")
+    t = t.replace("\u2032", "'").replace("\u2019", "'").strip()
+    base = re.split(r"[\[(/]", t)[0].strip() if not t.startswith("tan") else t
+    if not base.startswith("tan") and re.search(r"\bstd|\bunc|error|delta|target", t):
+        return ""
+    if base.startswith(("freq", "f_", "f ")) or base in ("f", "fghz", "fmhz"):
+        return "f"
+    if base.startswith(("sigma", "cond")):
+        return "sigma"
+    if base.startswith("tan") or "loss tan" in base:
+        return "tand"
+    if "''" in base or base in ("epsi", "ei", "loss") or re.search(r"imag|loss factor", base):
+        return "im"
+    if base.startswith(("eps", "er", "e'", "e_r", "perm", "rel", "real", "dielectric")) or base == "e":
+        return "re"
+    return ""
+
+
+def _read_dielectric_table(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+    """Return (f [Hz], eps', eps'', note) from a delimited text export."""
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+    def split(line: str) -> list[str]:
+        for sep in ("\t", ";", ","):
+            if sep in line:
+                cells = line.split(sep)
+                break
+        else:
+            cells = re.sub(r"\s+([\[(])", r"\1", line).split()
+        while cells and not cells[-1].strip():
+            cells.pop()
+        return [c.strip() for c in cells]
+
+    def number(cell: str) -> float:
+        try:
+            return float(cell.replace(",", "."))
+        except ValueError:
+            return float("nan")
+
+    header: list[str] = []
+    rows: list[list[float]] = []
+    for ln in lines:
+        cells = split(ln.lstrip("#!% "))
+        kinds = [_column_kind(c) for c in cells]
+        if not rows and "f" in kinds and "re" in kinds:
+            header = cells
+            continue
+        vals = [number(c) for c in cells]
+        if len(vals) >= 3 and np.isfinite(vals[0]) and (not header or len(vals) >= len(header)):
+            rows.append(vals)
+    note = ""
+    kinds = [_column_kind(c) for c in header]
+    if not header:
+        kinds, note = ["f", "re", "im"], " (no header: read as frequency, eps', eps'')"
+    third = next((k for k in ("im", "sigma", "tand") if k in kinds), None)
+    if not rows or third is None:
+        raise ValueError(
+            "No permittivity table found. The file needs frequency, eps' and one of eps'', sigma or tan delta "
+            f"columns; found {header or 'no header'}."
+        )
+    width = max(kinds.index(k) for k in ("f", "re", third)) + 1
+    arr = np.array([r[:width] for r in rows if len(r) >= width], dtype=np.float64)
+    arr = arr[np.all(np.isfinite(arr[:, [kinds.index(k) for k in ("f", "re", third)]]), axis=1)]
+    if not arr.size:
+        raise ValueError("The permittivity table has no complete rows.")
+    f, er, x = (arr[:, kinds.index(k)] for k in ("f", "re", third))
+    fl = header[kinds.index("f")].lower() if header else ""
+    scale = 1e9 if "ghz" in fl else 1e6 if "mhz" in fl else 1e3 if "khz" in fl else 0.0
+    if not scale:  # no unit written: a microwave table cannot be below 1 MHz
+        top = float(np.max(f))
+        scale = 1.0 if "hz" in fl or top >= 1e6 else 1e9 if top <= 200 else 1e6
+        if scale != 1.0:
+            note += f" (frequency read as {'GHz' if scale == 1e9 else 'MHz'})"
+    f = f * scale
+    if third == "im":
+        ei = np.abs(x)
+    elif third == "tand":
+        ei = np.abs(x) * er
+    else:
+        ei = x / (2.0 * np.pi * f * EPS0)
+    return f, er, ei, note
+
+
 def load_dielectric_csv(path: str | Path, name: Optional[str] = None, register: bool = True) -> TabulatedModel:
     """Import measured dielectric data.
 
     Accepted headers (case-insensitive): a frequency column (``f``/``freq``/``frequency``,
     unit inferred from a ``ghz``/``mhz``/``hz`` suffix, default Hz) and either
     ``eps_real``/``eps'`` + ``eps_imag``/``eps''`` or ``eps_real`` + ``sigma`` (S/m).
+    Probe-kit exports (DAK and similar) also work: text above the table, tab / semicolon / space
+    separators, decimal commas, loss tangent, or no header (frequency, eps', eps'').
     """
-    import pandas as pd
-
-    df = pd.read_csv(path, sep=None, engine="python", comment="#")
-    cols = {c.lower().strip(): c for c in df.columns}
-
-    def find(*keys: str) -> Optional[str]:
-        for k, orig in cols.items():
-            if any(k == key or k.startswith(key) for key in keys):
-                return orig
-        return None
-
-    fcol = find("frequency", "freq", "f")
-    rcol = find("eps_real", "eps'", "epsr", "er", "permittivity")
-    icol = next((orig for k, orig in cols.items() if k in ("eps_imag", "eps''", "epsi", "ei", "loss")), None)
-    scol = find("sigma", "conductivity")
-    if fcol is None or rcol is None or (icol is None and scol is None):
-        raise ValueError(f"CSV needs frequency, eps_real and eps_imag or sigma columns; found {list(df.columns)}")
-    fl = fcol.lower()
-    scale = 1e9 if "ghz" in fl else 1e6 if "mhz" in fl else 1e3 if "khz" in fl else 1.0
-    f = df[fcol].to_numpy(dtype=np.float64) * scale
+    f, er, ei, note = _read_dielectric_table(Path(path))
     order = np.argsort(f)
-    f = f[order]
-    er = df[rcol].to_numpy(dtype=np.float64)[order]
-    if icol is not None:
-        ei = np.abs(df[icol].to_numpy(dtype=np.float64)[order])
-    else:
-        sig = df[scol].to_numpy(dtype=np.float64)[order]  # type: ignore[index]
-        ei = sig / (2.0 * np.pi * f * EPS0)
+    f, er, ei = f[order], er[order], ei[order]
     if np.any(f <= 0) or np.any(np.diff(f) <= 0):
         raise ValueError("Frequencies must be positive and unique.")
     model = TabulatedModel(name=name or Path(path).stem, f_hz=f, eps_real=er, eps_imag=ei,
-                           description=f"Imported from {Path(path).name}")
+                           description=f"Imported from {Path(path).name}{note}")
     if register:
         register_tissue(model, overwrite=True)
     return model

@@ -70,8 +70,17 @@ def run_supervised_classifier(
             "Group-based splitting requires at least 2 distinct subject/phantom/session groups to prevent leakage."
         )
 
-    splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
-    train_idx, test_idx = next(splitter.split(X_2d, y_arr, grp_arr))
+    # Take the first random split whose two sides both hold every class; a model cannot learn or be
+    # scored on a class it is not given.
+    classes = np.unique(y_arr)
+    splitter = GroupShuffleSplit(n_splits=50, test_size=test_size, random_state=seed)
+    for train_idx, test_idx in splitter.split(X_2d, y_arr, grp_arr):
+        if all(np.unique(y_arr[side]).size == classes.size for side in (train_idx, test_idx)):
+            break
+    else:
+        raise ValueError(
+            "No group split puts every class in both training and testing. Each class needs scans from at least 2 groups."
+        )
 
     # Strict leakage prevention: fit scaler ONLY on training fold
     scaler = StandardScaler()
@@ -80,7 +89,7 @@ def run_supervised_classifier(
     y_train, y_test = y_arr[train_idx], y_arr[test_idx]
 
     if model_type == "svm":
-        clf: Any = SVC(kernel="rbf", probability=True, random_state=seed)
+        clf: Any = SVC(kernel="rbf")
     elif model_type == "random_forest":
         clf = RandomForestClassifier(n_estimators=100, random_state=seed)
     elif model_type == "xgboost":
@@ -94,9 +103,9 @@ def run_supervised_classifier(
     clf.fit(X_train, y_train)
     y_pred = clf.predict(X_test)
     roc: Optional[float] = None
-    if hasattr(clf, "predict_proba") and np.unique(y_test).size == 2:
-        probs = clf.predict_proba(X_test)[:, 1]
-        roc = float(roc_auc_score(y_test, probs))
+    if classes.size == 2:
+        score = clf.decision_function(X_test) if hasattr(clf, "decision_function") else clf.predict_proba(X_test)[:, 1]
+        roc = float(roc_auc_score(y_test, score))
 
     return SupervisedEvalResult(
         model_name=model_type,
@@ -107,7 +116,7 @@ def run_supervised_classifier(
         roc_auc=roc,
         confusion_matrix=confusion_matrix(y_test, y_pred),
         classification_report_text=classification_report(y_test, y_pred, zero_division=0),
-        split_mode="GroupShuffleSplit (leakage-free)",
+        split_mode="GroupShuffleSplit (one split; use studies.cross_validate for a score with its uncertainty)",
         n_train=int(train_idx.size),
         n_test=int(test_idx.size),
         trained_model=clf,

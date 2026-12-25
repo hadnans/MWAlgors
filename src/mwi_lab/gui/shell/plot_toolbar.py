@@ -11,9 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import Qt
-
-from mwi_lab.gui.paths import remember_dir, start_path
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -24,8 +22,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
+from mwi_lab.gui.theme import set_icon
+
 # Width reserved at the right edge for PlotDetachController's own corner buttons.
 _CORNER_RESERVED_PX = 66
+
+
+#: Hidden first when the plot is too narrow for the whole strip; all of them are in the right-click menu or have a key.
+_HIDE_ORDER = ("linkx", "region", "copy", "freeze", "refresh", "peak", "legend", "marker", "crosshair", "export")
+
+
+def dress_plot_button(btn: QToolButton, icon_name: str, tip: str) -> None:
+    """The one look of every small button on a plot."""
+    btn.setObjectName("PlotCornerBtn")
+    set_icon(btn, icon_name, "text_muted", "accent_fg")
+    btn.setIconSize(QSize(14, 14))
+    btn.setToolTip(tip)
+    btn.setAccessibleName(tip)
+    btn.setFixedSize(24, 22)
 
 
 class PlotToolbar(QFrame):
@@ -49,21 +64,21 @@ class PlotToolbar(QFrame):
         lay.setSpacing(2)
 
         is_marker = hasattr(plot, "add_marker")
-        self._add("refresh", "↻", "Refresh graph from latest data/settings (without re-running)", self._refresh_plot)
-        self._add("autorange", "⤢", "Auto-range (reset zoom)", self._auto_range)
+        self._add("refresh", "refresh-cw", "Refresh graph from latest data/settings (without re-running)", self._refresh_plot)
+        self._add("autorange", "scan", "Auto-range (reset zoom)", self._auto_range)
         if is_marker:
-            self._add("crosshair", "✛", "Crosshair (C)", self._toggle_crosshair, checkable=True)
-            self._add("marker", "⚑", "Add marker (M)", lambda: plot.add_marker(snap=plot.snap_to_samples))
-            self._add("freeze", "🔒", "Freeze / lock markers (L)", self._toggle_freeze_markers, checkable=True)
-            self._add("peak", "▲", "Peak search (max 3)", lambda: plot.auto_peak_search(3, kind="max"))
-            self._add("region", "▭", "Shaded region selector", self._toggle_region, checkable=True)
-            self._add("linkx", "⇄", "Sync markers with linked plots", self._toggle_link, checkable=True)
+            self._add("crosshair", "crosshair", "Crosshair (C)", self._toggle_crosshair, checkable=True)
+            self._add("marker", "map-pin", "Add marker (M)", lambda: plot.add_marker(snap=plot.snap_to_samples))
+            self._add("freeze", "lock", "Freeze / lock markers (L)", self._toggle_freeze_markers, checkable=True)
+            self._add("peak", "mountain", "Peak search (max 3)", lambda: plot.auto_peak_search(3, kind="max"))
+            self._add("region", "region", "Shaded region selector", self._toggle_region, checkable=True)
+            self._add("linkx", "link-2", "Sync markers with linked plots", self._toggle_link, checkable=True)
             self._add_legend_button()
-        self._add("copy", "⧉", "Copy plot image to clipboard", self.copy_image)
+        self._add("copy", "copy", "Copy plot image to clipboard", self.copy_image)
         self._add_export_button(is_marker)
         if not overlay:
-            self._add("pop", "↗", "Pop out plot", lambda: self._detach_call("toggle_detach"))
-            self._add("fullscreen", "⛶", "Fullscreen plot (F11)", lambda: self._detach_call("toggle_fullscreen"))
+            self._add("pop", "external-link", "Pop out plot", lambda: self._detach_call("toggle_detach"))
+            self._add("fullscreen", "maximize", "Fullscreen plot (F11)", lambda: self._detach_call("toggle_fullscreen"))
 
         self._stashed_links: list[Any] = []
         self.sync_state()
@@ -73,13 +88,10 @@ class PlotToolbar(QFrame):
 
     # ---- construction helpers ----
     def _add(
-        self, key: str, glyph: str, tip: str, fn: Callable[[], None], checkable: bool = False
+        self, key: str, icon_name: str, tip: str, fn: Callable[[], None], checkable: bool = False
     ) -> QToolButton:
         btn = QToolButton(self)
-        btn.setObjectName("PlotCornerBtn")
-        btn.setText(glyph)
-        btn.setToolTip(tip)
-        btn.setFixedSize(22, 20)
+        dress_plot_button(btn, icon_name, tip)
         btn.setCheckable(checkable)
         btn.setAutoRaise(False)
         btn.clicked.connect(lambda _checked=False, f=fn: f())
@@ -89,14 +101,12 @@ class PlotToolbar(QFrame):
 
     def _add_legend_button(self) -> None:
         btn = QToolButton(self)
-        btn.setObjectName("PlotCornerBtn")
-        btn.setText("☰")
-        btn.setToolTip("Legend position / float independent legend window")
-        btn.setFixedSize(22, 20)
+        dress_plot_button(btn, "list", "Legend: place it, float it or hide it")
         btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(btn)
         menu.addAction("Float Legend (Independent Window)", lambda: self.plot.float_legend())
         menu.addSeparator()
+        menu.addAction("Where it covers least", lambda: self.plot.set_legend_position("auto"))
         menu.addAction("Dock Top-Right", lambda: self.plot.set_legend_position("top-right"))
         menu.addAction("Dock Top-Left", lambda: self.plot.set_legend_position("top-left"))
         menu.addAction("Dock Bottom-Right", lambda: self.plot.set_legend_position("bottom-right"))
@@ -109,10 +119,7 @@ class PlotToolbar(QFrame):
 
     def _add_export_button(self, with_csv: bool) -> None:
         btn = QToolButton(self)
-        btn.setObjectName("PlotCornerBtn")
-        btn.setText("⭳")
-        btn.setToolTip("Export plot (PNG / SVG" + (" / CSV)" if with_csv else ")"))
-        btn.setFixedSize(22, 20)
+        dress_plot_button(btn, "download", "Export plot (PNG / SVG" + (" / CSV)" if with_csv else ")"))
         btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(btn)
         menu.addAction("Export PNG...", lambda: self.export_to("png"))
@@ -128,17 +135,28 @@ class PlotToolbar(QFrame):
         """Dock the strip left of the detach controller's corner buttons."""
         if not self._overlay:
             return
-        self.adjustSize()
         w = self.plot.width()
         if w < 120:
             return
-        self.move(max(0, w - _CORNER_RESERVED_PX - self.width() - 4), 2)
-        try:
-            pi = getattr(self.plot, "plotItem", None)
-            if pi is not None and getattr(pi, "titleLabel", None) is not None:
-                pi.titleLabel.setAttr("justify", "left")
-        except Exception:
-            pass
+        pi = getattr(self.plot, "plotItem", None)
+        title = getattr(pi, "titleLabel", None)
+        titled = title is not None and title.isVisible()
+        if titled:
+            title.setAttr("justify", "left")
+        room = w - _CORNER_RESERVED_PX - 8 - (min(w // 2, int(title.boundingRect().width()) + 50) if titled else 0)
+        step = 24 + self.layout().spacing()
+        fits = max(1, room // step)
+        extra = len(self.buttons) - fits
+        hidden = set([k for k in _HIDE_ORDER if k in self.buttons][:extra]) if extra > 0 else set()
+        for key, btn in self.buttons.items():
+            btn.setVisible(key not in hidden)
+        if pi is not None:  # a row of its own above the curves, unless a title gives one
+            top = 1 if titled else 25
+            margins = pi.layout.getContentsMargins()
+            if margins[1] != top:
+                pi.layout.setContentsMargins(margins[0], top, margins[2], margins[3])
+        self.adjustSize()
+        self.move(max(0, w - _CORNER_RESERVED_PX - self.width() - 2), 2)
         self.raise_()
 
     # ---- state sync ----
@@ -155,7 +173,7 @@ class PlotToolbar(QFrame):
             self.buttons["linkx"].setChecked(bool(getattr(p, "_linked_plots", [])))
 
     def set_refresh_callback(self, fn: Optional[Callable[[], None]]) -> None:
-        """Register a callback invoked when the user clicks the ↻ Refresh button."""
+        """Register a callback invoked when the user clicks Refresh."""
         self._refresh_cb = fn
 
     # ---- actions (delegate to existing widget methods) ----

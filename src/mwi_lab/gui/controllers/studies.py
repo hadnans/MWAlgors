@@ -12,7 +12,8 @@ import json
 from PySide6.QtWidgets import QMessageBox
 
 from mwi_lab.experiments.manager import run_channel_reduction_study
-from mwi_lab.preprocessing.time_conversion import sparam_to_time
+from mwi_lab.pipelines.recipe import Step
+from mwi_lab.preprocessing.time_conversion import AUTO_TIME_SETTINGS, auto_time
 from mwi_lab.recommender.assistant import RecommenderQuery, recommend_algorithms
 
 from mwi_lab.gui.controllers._common import os_headless
@@ -35,8 +36,8 @@ class StudiesController:
         ds = self.dataset
         if ds.time_signals is None and ds.S is not None and ds.frequencies is not None:
             # Same step a single run takes, so the recorded images match the active data.
-            ds = sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
-            self._push_dataset_step(ds)
+            ds = auto_time(ds)
+            self._push_dataset_step(ds, [Step("to_time", dict(AUTO_TIME_SETTINGS))])
         domain = self._current_domain()
         ctx = dict(self.context_flags)
         algos = [a for a in algos if a in self.registry]
@@ -83,7 +84,7 @@ class StudiesController:
             return
         ds = self.dataset
         if ds.time_signals is None:
-            ds = sparam_to_time(ds, mode="bandpass", pad_factor=8, keep_complex=True)
+            ds = auto_time(ds)
         domain = self._current_domain()
         n = ds.n_channels
         counts = sorted({n, max(4, n // 2), max(4, n // 4)}, reverse=True)
@@ -121,7 +122,7 @@ class StudiesController:
         ds = self.dataset
         aid = self.optimization_panel.cb_opt_algo.currentText()
         if self.registry[aid].manifest.requires_domain == "time" and ds.time_signals is None:
-            ds = sparam_to_time(ds, mode="bandpass", pad_factor=8, keep_complex=True)
+            ds = auto_time(ds)
         domain = self._current_domain()
         strat = self.optimization_panel.cb_opt_strat.currentText()
         self.optimization_panel.btn_stop.setEnabled(True)
@@ -158,84 +159,58 @@ class StudiesController:
 
     # ---- ML / DL Lab Actions ----
     def _on_run_ml_demo(self) -> None:
-        if self.dataset is None:
-            if not os_headless():
-                QMessageBox.information(self, "No Dataset", "Load or generate a dataset first.")
-            return
-        import numpy as np
-        from mwi_lab.algorithms.ml.lab import run_supervised_classifier, run_unsupervised_learning
-        from mwi_lab.algorithms.signal.features import (
-            extract_kpca_features,
-            extract_pca_features,
-            extract_statistical_features,
-            wavelet_scattering_1d,
-        )
+        """Run the question selected on the Machine Learning page."""
+        from mwi_lab.algorithms.ml import studies
 
-        ds = self.dataset
-        sig = ds.time_signals if ds.time_signals is not None else ds.get_channel_S()
-        if sig is None:
-            return
-        feats = extract_statistical_features(sig)
-        mode = self.mldl_panel.cb_ml_mode.currentText()
-
-        if "IsolationForest" in mode:
-            res = run_unsupervised_learning(feats, method="isolation_forest")
-            _, pca = extract_pca_features(feats, n_components=min(3, feats.shape[0], feats.shape[1]))
-            self.mldl_panel.txt_ml_out.setPlainText(
-                f"Unsupervised Isolation Forest + PCA (leakage-free):\n"
-                f"  Channel feature matrix: {feats.shape}\n"
-                f"  Anomaly flags (-1 outlier, +1 normal): {res['labels'].tolist()}\n"
-                f"  PCA explained variance ratio: {pca.explained_variance_ratio_.tolist()}"
-            )
-            evr = pca.explained_variance_ratio_
-            self.mldl_panel.plot_series(np.arange(1, evr.size + 1), evr * 100.0, "PCA Variance %", "PCA Explained Variance", "Component", "% Variance")
-        elif "KMeans" in mode:
-            k_res = run_unsupervised_learning(feats, method="kmeans", n_clusters=min(2, feats.shape[0]))
-            g_res = run_unsupervised_learning(feats, method="gmm", n_clusters=min(2, feats.shape[0]))
-            self.mldl_panel.txt_ml_out.setPlainText(
-                f"Unsupervised Clustering on Channel Features {feats.shape}:\n"
-                f"  KMeans labels: {k_res['labels'].tolist()}\n"
-                f"  GMM labels:    {g_res['labels'].tolist()}"
-            )
-            lbls = k_res["labels"].astype(float)
-            self.mldl_panel.plot_series(np.arange(lbls.size), lbls, "KMeans Cluster", "Channel Cluster Assignment", "Channel", "Cluster")
-        elif "Feature Spectrum" in mode:
-            z_pca, pca = extract_pca_features(feats, n_components=min(4, feats.shape[0], feats.shape[1]))
-            z_kpca, _ = extract_kpca_features(feats, n_components=min(4, feats.shape[0], feats.shape[1]))
-            ws = wavelet_scattering_1d(np.abs(sig[0]))
-            self.mldl_panel.txt_ml_out.setPlainText(
-                f"Feature Extraction Summary:\n"
-                f"  PCA shape: {z_pca.shape}, KPCA shape: {z_kpca.shape}\n"
-                f"  1D Wavelet Scattering vector length (Ch 0): {ws.size}"
-            )
-            self.mldl_panel.plot_series(np.arange(ws.size), ws, "Wavelet Scattering", "1D Wavelet Scattering Coeffs (Ch 0)", "Index", "log(1+|S|)")
-        elif "GroupShuffleSplit" in mode:
-            if feats.shape[0] < 4:
-                self.mldl_panel.txt_ml_out.setPlainText("Need at least 4 channels to demonstrate GroupShuffleSplit CV.")
+        panel, ds = self.mldl_panel, self.dataset
+        task = panel.task
+        if task == "train":
+            paths, labels, groups = panel.scan_table()
+            model = panel.cb_model.currentData()
+            if len(paths) < 4 or not all(labels) or not all(groups):
+                panel.show_message("note", "Add at least 4 scans and give each one a label and a phantom name.")
                 return
-            y = np.array([1 if i % 2 == 0 else 0 for i in range(feats.shape[0])])
-            groups = np.repeat(np.arange(max(2, feats.shape[0] // 2)), 2)[: feats.shape[0]]
-            out = run_supervised_classifier(feats, y, groups, model_type="random_forest")
-            self.mldl_panel.txt_ml_out.setPlainText(
-                f"Leakage-Free Supervised Demo ({out.split_mode}, 0 shared groups):\n"
-                f"  Train samples: {out.n_train} | Test samples: {out.n_test}\n"
-                f"  Accuracy: {out.accuracy:.3f} | F1: {out.f1:.3f} | ROC AUC: {out.roc_auc}\n\n"
-                f"{out.classification_report_text}"
-            )
-            self.mldl_panel.plot_series(
-                np.arange(4),
-                np.array([out.accuracy, out.precision, out.recall, out.f1], dtype=np.float64),
-                "Metrics",
-                "Supervised Group-Split Metrics",
-                "Metric Index (Acc/Prec/Rec/F1)",
-                "Score",
-            )
-        else:
-            self.mldl_panel.txt_ml_out.setPlainText(
-                "Optional extra dependency not installed in this CPU environment.\n"
-                "Install with `pip install -e .[dl]` or use `notebooks/Colab_Engine_Bridge.ipynb`."
-            )
 
+            def _train() -> Any:
+                table, notes = studies.load_scan_table(paths)
+                rounds = 100 if model in ("logistic", "svm") else 30
+                return studies.cross_validate(table.to_numpy(), labels, groups, model=model, n_permutations=rounds), notes
+
+            self._run_ml(_train, lambda res: panel.show_training(*res), "Training on your scans...", needs_dataset=False)
+            return
+        if ds is None:
+            panel.show_message("note", "Load a scan first.")
+            return
+        if task == "detect":
+            clutter = panel.cb_clutter.currentData()
+            self._run_ml(lambda: studies.detectability_study(ds, clutter_db=clutter), panel.show_detectability, "Simulating phantoms...")
+        elif task == "groups":
+            self._run_ml(lambda: studies.group_channels(ds), panel.show_groups, "Looking for channel groups...")
+        else:
+            self._run_ml(lambda: studies.check_channels(ds), panel.show_check, "Checking the channels...")
+
+    def _run_ml(self, fn: Any, show: Any, label: str, needs_dataset: bool = True) -> None:
+        """Run in the background; a reason why it cannot run goes on the page, not into an error window."""
+        panel = self.mldl_panel
+        panel.show_message("note", label)
+        task = panel.task
+
+        def _safe() -> Any:
+            try:
+                return fn(), ""
+            except (ValueError, ImportError) as exc:
+                return None, str(exc)
+
+        def _done(res: Any) -> None:
+            value, reason = res
+            if panel.task != task:
+                return
+            if reason:
+                panel.show_message("warn", reason)
+            else:
+                show(value)
+
+        self._run_async(_safe, _done, label, trigger_widgets=[panel.btn_ml], guard_dataset=needs_dataset)
 
     # ---- Recommender Actions ----
     def _on_recommend(self) -> None:

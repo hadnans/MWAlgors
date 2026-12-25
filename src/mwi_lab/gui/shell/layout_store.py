@@ -5,22 +5,17 @@ the last active workspace (Phase 3). Restore is skipped under
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QMainWindow
 
+from mwi_lab.gui.paths import os_headless as _os_headless
+from mwi_lab.gui.theme.tokens import PALETTES
+
 _ORG = "mwi_lab"
 _APP = "mwi_lab"
 STATE_VERSION = 3  # raise it when the default layout changes: older saved dock layouts are then ignored
-
-
-def _os_headless() -> bool:
-    """True for offscreen / minimal Qt platforms (tests, CI). Duplicated from
-    `controllers._common.os_headless` to avoid importing the controllers
-    package (and its panel/dialog imports) from `gui/shell`."""
-    return os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal")
 
 
 class LayoutStore:
@@ -28,6 +23,11 @@ class LayoutStore:
 
     def __init__(self) -> None:
         self._settings = QSettings(_ORG, _APP)
+
+    def theme(self) -> str:
+        """Theme of the last session; dark when there is none, and always dark when headless."""
+        saved = "" if _os_headless() else str(self._settings.value("theme", "") or "")
+        return saved if saved in PALETTES else "dark"
 
     def save(self, win: QMainWindow, theme: str, density: str, workspace_id: str) -> None:
         s = self._settings

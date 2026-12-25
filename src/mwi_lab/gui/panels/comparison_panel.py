@@ -10,7 +10,6 @@ import html
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QGridLayout,
     QAbstractItemView,
     QCheckBox,
     QComboBox,
@@ -37,6 +36,7 @@ from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.experiments.manager import ExperimentRecord
 from mwi_lab.gui.plotting import CURVE_COLORS, MarkerPlotWidget, make_plot_detachable
 from mwi_lab.gui.widgets import (
+    ReflowGrid,
     constrain_input,
     make_card,
     make_page_header,
@@ -77,7 +77,7 @@ class ComparisonPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Comparison & Channel Reduction Lab",
-                "Compare reconstruction images (synced zoom + difference), sort quantitative metrics, check Fairness Guard, and sweep channel counts.",
+                "Compare algorithms on the same scan, and see how few channels are enough.",
             )
         )
 
@@ -131,7 +131,7 @@ class ComparisonPanel(QWidget):
         l_txt.addWidget(self.txt_comp_out)
 
         c_plt, l_plt = make_card("SCR vs Channel Count")
-        self.plot_cr = MarkerPlotWidget(title="Channel Reduction Curve", x_label="Channels", y_label="SCR", y_unit="dB")
+        self.plot_cr = MarkerPlotWidget(name="Channel Reduction Curve", x_label="Channels", y_label="SCR", y_unit="dB")
         l_plt.addWidget(self.plot_cr)
 
         bot_split.addWidget(c_txt)
@@ -197,27 +197,25 @@ class ComparisonPanel(QWidget):
         m_lay.setContentsMargins(6, 6, 6, 6)
         m_lay.setSpacing(6)
         sel_bar = QHBoxLayout()
-        sel_bar.addWidget(QLabel("Select 2–5 algorithms:"))
+        self.lbl_multi_count = QLabel("")
+        self.lbl_multi_count.setProperty("role", "muted")
+        sel_bar.addWidget(self.lbl_multi_count)
         self._multi_checks: dict[str, QCheckBox] = {}
-        checks_host = QWidget()
-        grid = QGridLayout(checks_host)
-        grid.setContentsMargins(2, 2, 2, 2)
         first = [("das", "DAS"), ("dmas", "DMAS"), ("cf_das", "CF-DAS"), ("gcf_das", "GCF-DAS"), ("bpa", "BPA"),
                  ("born_tikhonov", "Tikhonov"), ("tv_regularization", "TV Reg"), ("csi", "CSI")]
         known = {a for a, _ in first}
         first += [(a, e.manifest.name) for a, e in self._registry.items() if e.kind == "image" and a not in known]
         default_checked = {"das", "dmas", "cf_das", "born_tikhonov", "csi"}
-        for n, (aid, lbl) in enumerate(first):
+        for aid, lbl in first:
             chk = QCheckBox(safe_text(lbl if len(lbl) <= 34 else lbl[:33] + "…"))
             chk.setToolTip(lbl)
             chk.setChecked(aid in default_checked)
             chk.toggled.connect(lambda *_: self._update_multi_button())
             self._multi_checks[aid] = chk
-            grid.addWidget(chk, n // 4, n % 4)
         scroll_checks = QScrollArea()
         scroll_checks.setWidgetResizable(True)
-        scroll_checks.setWidget(checks_host)
-        scroll_checks.setMaximumHeight(92)
+        scroll_checks.setWidget(ReflowGrid(list(self._multi_checks.values()), 260))
+        scroll_checks.setMaximumHeight(112)
         m_lay.addWidget(scroll_checks)
         sel_bar.addStretch(1)
         self.btn_multi_cmp = make_primary_button(
@@ -243,7 +241,7 @@ class ComparisonPanel(QWidget):
         self.multi_cards_lay = QHBoxLayout(self.multi_cards_host)
         self.multi_cards_lay.setContentsMargins(4, 4, 4, 4)
         self.multi_cards_lay.setSpacing(10)
-        self.multi_cards_lay.addWidget(QLabel("Select 2–5 algorithms above and click 'Run 1-Click Comparison'."))
+        self.multi_cards_lay.addWidget(QLabel("The images appear here side by side, with their quality numbers."))
         scroll_m = QScrollArea()
         scroll_m.setWidgetResizable(True)
         scroll_m.setWidget(self.multi_cards_host)
@@ -358,6 +356,7 @@ class ComparisonPanel(QWidget):
         if not hasattr(self, "btn_multi_cmp"):
             return
         n = len(self.selected_multi_algorithms())
+        self.lbl_multi_count.setText(f"{n} chosen" if 2 <= n <= 5 else f"{n} chosen. Choose 2 to 5.")
         self.btn_multi_cmp.setEnabled(self._has_dataset and 2 <= n <= 5)
 
     def refresh_compatibility(self, ds: Optional[MWIDataset], context: dict[str, Any]) -> None:
@@ -401,7 +400,7 @@ class ComparisonPanel(QWidget):
             card.setFrameShape(QFrame.Shape.StyledPanel)
             card.setMinimumWidth(340)
             cl = QVBoxLayout(card)
-            title = QLabel(f"<b>{safe_text(res.algorithm_name)}</b>")
+            title = QLabel(f"<b>{html.escape(res.algorithm_name)}</b>")
             title.setWordWrap(True)
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cl.addWidget(title)
@@ -434,7 +433,7 @@ class ComparisonPanel(QWidget):
             if "slice_z_m" in m and res.grid_z is not None and slice_z is not None:
                 tags.append(f"slice z={float(res.grid_z[min(slice_z, len(res.grid_z) - 1)]) * 1e3:+.1f} mm")
             kpi = QLabel(
-                f"SCR: <b>{_f('SCR_dB', 1.0, ' dB')}</b> | CNR: <b>{_f('CNR_dB', 1.0, ' dB')}</b> | "
+                f"Peak over background: <b>{_f('peak_over_background_dB', 1.0, ' dB')}</b> | CNR: <b>{_f('CNR_dB', 1.0, ' dB')}</b> | "
                 f"SMR: <b>{_f('SMR_dB', 1.0, ' dB')}</b><br>"
                 f"FWHM x: <b>{_f('fwhm_x_m', 1e3, ' mm')}</b> | FWHM y: <b>{_f('fwhm_y_m', 1e3, ' mm')}</b><br>"
                 f"Runtime: <b>{res.runtime_s:.3f} s</b><br><i>{', '.join(tags)}</i>"
@@ -456,7 +455,7 @@ class ComparisonPanel(QWidget):
             cl = QVBoxLayout(card)
             entry = self._registry.get(aid)
             name = entry.manifest.name if entry is not None else aid
-            text = QLabel(f"<b>{safe_text(name)}</b><br><br>Not run: {html.escape(reason)}")
+            text = QLabel(f"<b>{html.escape(name)}</b><br><br>Not run: {html.escape(reason)}")
             text.setWordWrap(True)
             cl.addWidget(text)
             cl.addStretch(1)

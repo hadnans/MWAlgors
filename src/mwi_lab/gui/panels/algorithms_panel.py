@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QTabWidget,
+    QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
     QMenu,
@@ -50,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab import HAS_TORCH
 from mwi_lab.gui.errors import explain_error
 from mwi_lab.algorithms._core.spec import (
     KINDS,
@@ -63,10 +65,17 @@ from mwi_lab.algorithms._core.spec import (
 )
 from mwi_lab.algorithms.registry import RegisteredAlgorithm
 from mwi_lab.gui.volume_viewer import peak_indices
-from mwi_lab.core.compatibility import check_algorithm_compatibility
+from mwi_lab.core.compatibility import AlgorithmManifest, check_algorithm_compatibility, is_planar_grid
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.gui.theme import color as theme_color, readable, set_icon
+from mwi_lab.gui.param_form import make_param_widget, param_type, read_param_widget
 from mwi_lab.gui.plotting import ImageMarkerWidget, MarkerPlotWidget, format_si
+from mwi_lab.gui.bandwidth_bar import BandwidthBar
+from mwi_lab.pipelines.chain import grouped_options
+from mwi_lab.metrics.evaluation import PEAK_NOTE
 from mwi_lab.gui.widgets import (
+    FindingsList,
+    WrappedLabel,
     constrain_input,
     make_card,
     make_danger_button,
@@ -74,6 +83,7 @@ from mwi_lab.gui.widgets import (
     make_page_header,
     make_primary_button,
     make_scroll_column,
+    make_secondary_button,
     safe_text,
 )
 
@@ -149,7 +159,7 @@ def _dot_icon(color: str, size: int = 10) -> QIcon:
 def _badge(text: str, color: str, tooltip: str = "") -> str:
     """Coloured-dot label that reads well on dark and light themes (Qt rich text has no rgba borders)."""
     del tooltip  # QLabel rich text ignores per-span tooltips; the widget tooltip carries the detail
-    return f'<span style="color:{color}; font-weight:600;">●</span>&nbsp;{text}'
+    return f'<span style="color:{readable(color)}; font-weight:600;">●</span>&nbsp;{text}'
 
 
 #: The "Recommended" list: id -> (short name, when to use it, what it does in plain words).
@@ -161,6 +171,71 @@ RECOMMENDED = {
     "fista": ("FISTA", "few small targets", "Looks for the smallest number of points that explain the data. Underestimates their strength."),
     "born_tikhonov": ("Born-Tikhonov", "contrast", "Estimates how much each point differs from the background. Best for weak targets."),
 }
+
+
+def requirement_list(m: AlgorithmManifest, ds: MWIDataset | None, context: dict[str, Any]) -> list[tuple[str, str]]:
+    """What the algorithm needs, each marked as there ("good"), missing ("warn") or worth knowing ("note").
+
+    Uses the same conditions as ``check_algorithm_compatibility``; without a scan everything is a "note".
+    """
+    out: list[tuple[str, str]] = []
+
+    def need(there: bool, yes: str, no: str) -> None:
+        out.append(("note", yes) if ds is None else ("good", yes) if there else ("warn", no))
+
+    has_f = ds is not None and ds.S is not None and ds.frequencies is not None
+    if m.requires_domain == "time":
+        if has_f and ds is not None and ds.time_signals is None:
+            out.append(("good", "Echoes over time. Run makes them from the S-parameters."))
+        else:
+            need(ds is not None and ds.time_signals is not None, "Echoes over time.", "Echoes over time are missing.")
+    elif m.requires_domain in ("frequency", "multistatic"):
+        need(has_f, "S-parameters over frequency.", "S-parameters over frequency are missing.")
+    elif m.requires_domain == "image":
+        out.append(("note", "An image that another algorithm made. Run that one first."))
+    if m.requires_complex_phase:
+        # Run converts S-parameters itself, and then the phase is there.
+        phase = ds is not None and (ds.has_phase or (m.requires_domain == "time" and ds.time_signals is None and has_f))
+        need(phase, "The phase of the signals, not only their size.", "The phase is missing: only the size of the signals is there.")
+    if m.requires_geometry:
+        need(ds is not None and ds.antenna_positions is not None, "Antenna positions.",
+             "Antenna positions are missing. Set them on the Geometry page.")
+    if m.requires_multistatic:
+        need(ds is not None and ds.is_multistatic, "Signals between different antennas.",
+             "Signals between different antennas are missing: here every antenna only hears itself.")
+    if m.min_ports > 1:
+        n = (1, 1) if ds is None or ds.S is None else ds.S.shape[:2]
+        need(ds is None or ds.S is None or (n[0] == n[1] and n[0] >= m.min_ports),
+             f"At least {m.min_ports} antennas that all send and receive.",
+             f"At least {m.min_ports} antennas must all send and receive; here {n[0]} send and {n[1]} receive.")
+    if m.min_channels > 1:
+        n_ch = 0 if ds is None else ds.n_channels
+        need(n_ch >= m.min_channels, f"At least {m.min_channels} antenna pairs.",
+             f"At least {m.min_channels} antenna pairs are needed; here there are {n_ch}.")
+    if m.min_frequencies > 1:
+        n_f = 0 if ds is None else ds.n_freq
+        need(n_f == 0 or n_f >= m.min_frequencies, f"At least {m.min_frequencies} frequencies.",
+             f"At least {m.min_frequencies} frequencies are needed; here there are {n_f}.")
+    if m.requires_uniform_planar_grid:
+        need(ds is not None and ds.antenna_positions is not None and is_planar_grid(ds.antenna_positions),
+             "Antennas on a flat, regular grid, as from a scanning table.",
+             "The antennas must stand on a flat, regular grid, as from a scanning table. Here they do not.")
+    if m.requires_uniform_frequency_grid:
+        out.append(("note", "Evenly spaced frequencies."))
+    if m.requires_forward_model:
+        need(bool(context.get("has_forward_model")),
+             "A model of how waves travel. It assumes the same material everywhere; set its εr in Preprocessing.",
+             "A model of how waves travel is missing. It needs antenna positions and the background εr.")
+    if m.requires_calibration_standards:
+        out.append(("note", "Measurements of calibration standards. Run asks for the files."))
+    if m.requires_training_data:
+        need(bool(context.get("has_training_data") or context.get("has_pretrained_model")),
+             "A trained network.", "A trained network is missing.")
+    if m.requires_torch:
+        need(HAS_TORCH, "The PyTorch package.", "The PyTorch package is not installed.")
+    if m.requires_nonnegative_data:
+        out.append(("note", "Works with the size of the echoes, so their sign is dropped."))
+    return out or [("good", "Nothing special.")]
 
 
 class MetricCard(QFrame):
@@ -188,10 +263,17 @@ class MetricCard(QFrame):
         self.setToolTip(tooltip)
 
 
+METRIC_HINTS: dict[str, str] = {
+    "missed": "True targets without a bright spot within 10 mm.",
+    "false_spots": "Bright spots (above 40 % of the brightest) that belong to no true target.",
+    "peak_over_background_dB": "Brightest point against the middle value of the picture outside its spot. " + PEAK_NOTE,
+}
 #: (metrics key, card title, unit, scale)
 METRIC_CARDS: list[tuple[str, str, str, float]] = [
     ("localization_error_m", "Position error", "m", 1.0),
-    ("SCR_dB", "Target/clutter", "dB", 1.0),
+    ("missed", "Targets missed", "", 1.0),
+    ("false_spots", "False spots", "", 1.0),
+    ("peak_over_background_dB", "Peak over background", "dB", 1.0),
     ("CNR_dB", "Contrast", "dB", 1.0),
     ("SMR_dB", "Target/background", "dB", 1.0),
     ("fwhm_x_m", "Spot width x", "m", 1.0),
@@ -207,6 +289,7 @@ class AlgorithmsPanel(QWidget):
     psf_requested = Signal(str)
     fix_requested = Signal(str)  # page id or window handler that removes what blocks the run
     details_requested = Signal()  # show the explanation in the properties dock
+    image_drawn = Signal()  # `drawn_image` holds what is on screen, so the Workbench can show the same
     properties_changed = Signal()  # ProvidesProperties: the inspector must re-fetch the form
 
     def __init__(
@@ -230,6 +313,7 @@ class AlgorithmsPanel(QWidget):
         self._syncing_params = False
         self._extra_rows: list[int] = []
         self._last_result: ReconstructionResult | None = None
+        self.drawn_image: tuple[Any, Any] = (None, None)  # arguments of the last ImageMarkerWidget.set_image call
         self._last_gt: list[tuple[float, float]] = []
         self._compat: dict[str, tuple[str, str]] = {}
 
@@ -250,7 +334,8 @@ class AlgorithmsPanel(QWidget):
         rb = QHBoxLayout(run_bar)
         rb.setContentsMargins(8, 6, 8, 6)
         rb.setSpacing(8)
-        self.btn_run_main = make_primary_button("▶  Run", "Run the selected algorithm (F5).", on_run_algorithm)
+        self.btn_run_main = make_primary_button("  Run", "Run the selected algorithm (F5).", on_run_algorithm)
+        set_icon(self.btn_run_main, "play", "accent_text")
         self.btn_run_main.setEnabled(False)  # set_run_state decides
         self.btn_run_main.setMinimumSize(130, 36)
         self.btn_cancel_main = make_danger_button("Cancel", "Stop the running algorithm.", on_cancel_algorithm)
@@ -277,6 +362,8 @@ class AlgorithmsPanel(QWidget):
         rb.addLayout(texts, 1)
         rb.addWidget(self.btn_run_fix)
         root.addWidget(run_bar)
+        self.bandwidth = BandwidthBar()
+        root.addWidget(self.bandwidth)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
@@ -426,21 +513,16 @@ class AlgorithmsPanel(QWidget):
         self.lbl_badges.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_badges.setWordWrap(True)
         l_ins.addWidget(self.lbl_badges)
-        self.lbl_principle = QLabel("")
-        self.lbl_principle.setWordWrap(True)
-        self.lbl_principle.setProperty("role", "muted")
-        l_ins.addWidget(self.lbl_principle)
-        self.lbl_compat = QLabel("Compatibility: Load a dataset first")
+        self.lbl_compat = QLabel("Load a dataset first.")
         self.lbl_compat.setProperty("role", "status_pill")
         self.lbl_compat.setWordWrap(True)
         l_ins.addWidget(self.lbl_compat)
         self.inspector = QTabWidget()
-        self.txt_edu = QPlainTextEdit()
-        self.txt_edu.setReadOnly(True)
-        self.inspector.addTab(self.txt_edu, "Principle")
-        self.txt_req = QPlainTextEdit()
-        self.txt_req.setReadOnly(True)
-        self.inspector.addTab(self.txt_req, "Requirements")
+        self.txt_edu = QTextBrowser()
+        self.txt_edu.setObjectName("ReadingText")
+        self.inspector.addTab(self.txt_edu, "How it works")
+        self.req_list = FindingsList()
+        self.inspector.addTab(self.req_list, "Needs")
         tab_psf = QWidget()
         lpsf = QVBoxLayout(tab_psf)
         self.lbl_psf = QLabel("")
@@ -473,7 +555,10 @@ class AlgorithmsPanel(QWidget):
         self.lbl_result_title.setMinimumWidth(1)  # a long name is cut, it does not widen the page
         head.addWidget(self.lbl_result_title, 1)
         self.btn_next_step = QToolButton()
-        self.btn_next_step.setText("Next step ▸")
+        self.btn_next_step.setText("Next step ")
+        self.btn_next_step.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_next_step.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # the arrow comes after the text
+        set_icon(self.btn_next_step, "chevron-down")
         self.btn_next_step.setToolTip("Continue from this image: algorithms that can use it.")
         self.btn_next_step.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_next_step.setMenu(QMenu(self.btn_next_step))
@@ -487,6 +572,12 @@ class AlgorithmsPanel(QWidget):
         self.btn_display.setCheckable(True)
         head.addWidget(self.btn_display)
         l_img.addLayout(head)
+        self.lbl_stale = QLabel("Out of date: the data changed after this image was made. Press Run to update it.")
+        self.lbl_stale.setProperty("role", "status_pill")
+        self.lbl_stale.setProperty("severity", "Warning")
+        self.lbl_stale.setWordWrap(True)
+        self.lbl_stale.setVisible(False)
+        l_img.addWidget(self.lbl_stale)
 
         self.display_bar = QWidget()
         disp = QGridLayout(self.display_bar)  # two rows: one row does not fit beside the list on a laptop screen
@@ -511,9 +602,10 @@ class AlgorithmsPanel(QWidget):
         self.cb_cmap.currentIndexChanged.connect(lambda *_: self.redraw_image(self._last_result, self._last_gt))
         self.chk_multi_window = QCheckBox("New window per run")
         self.chk_multi_window.setToolTip("Automatically open each completed algorithm run in its own independent result window.")
-        self.btn_refresh_result = QPushButton("↻ Refresh")
-        self.btn_refresh_result.setToolTip("Re-read current display settings and dataset overlays without re-running the algorithm.")
-        self.btn_refresh_result.clicked.connect(lambda: self.redraw_image(self._last_result, self._last_gt))
+        self.btn_refresh_result = make_secondary_button(
+            " Refresh", "Draw the image again with these settings. The algorithm does not run again.",
+            lambda: self.redraw_image(self._last_result, self._last_gt))
+        set_icon(self.btn_refresh_result, "refresh-cw")
         disp.addWidget(QLabel("Scale:"), 0, 0)
         disp.addWidget(self.cb_scale, 0, 1)
         disp.addWidget(QLabel("Weakest shown:"), 0, 2)
@@ -522,6 +614,9 @@ class AlgorithmsPanel(QWidget):
         disp.addWidget(self.cb_cmap, 1, 1)
         disp.addWidget(self.chk_multi_window, 1, 2)
         disp.addWidget(self.btn_refresh_result, 1, 3)
+        self.chk_profiles = QCheckBox("Line profiles")
+        self.chk_profiles.setToolTip("Show the X and Y cuts through the marker beside the image.")
+        disp.addWidget(self.chk_profiles, 2, 0, 1, 2)
         disp.setColumnStretch(4, 1)
         self.display_bar.setVisible(False)
         self.btn_display.toggled.connect(self.display_bar.setVisible)
@@ -547,19 +642,19 @@ class AlgorithmsPanel(QWidget):
         self.lbl_slice_pos.setProperty("role", "muted")
         self.lbl_slice_pos.setMinimumWidth(115)
         sb_lay.addWidget(self.lbl_slice_pos)
-        self.btn_montage = QPushButton("2D Montage")
-        self.btn_montage.setToolTip("View multiple 2D slices across Z, Y, or X in a single grid and export PNG.")
-        self.btn_montage.clicked.connect(self._on_open_montage)
+        self.btn_montage = make_secondary_button(" All slices", "Several slices side by side, to save as a picture.", self._on_open_montage)
+        set_icon(self.btn_montage, "grid")
         sb_lay.addWidget(self.btn_montage)
-        self.btn_open_3d = QPushButton("3D View (Plotly)")
-        self.btn_open_3d.setToolTip("Open interactive 3D volume with XY/XZ/YZ slices & spherical ROI in browser.")
-        self.btn_open_3d.clicked.connect(self._on_open_3d_view)
+        self.btn_open_3d = make_secondary_button(" 3D view", "The volume in the browser, to turn and cut.", self._on_open_3d_view)
+        set_icon(self.btn_open_3d, "layers")
         sb_lay.addWidget(self.btn_open_3d)
         self.slice_bar.setVisible(False)
         l_img.addWidget(self.slice_bar)
 
         self.result_stack = QStackedWidget()
         self.img_view = ImageMarkerWidget()
+        self.img_view.show_profiles(False)  # a large image first
+        self.chk_profiles.toggled.connect(self.img_view.show_profiles)
         self.plot_analysis = MarkerPlotWidget(title="Analysis")
         self.result_stack.addWidget(self.img_view)
         self.result_stack.addWidget(self.plot_analysis)
@@ -569,10 +664,9 @@ class AlgorithmsPanel(QWidget):
         self.empty_result.setProperty("role", "muted")
         self.result_stack.addWidget(self.empty_result)
         self.result_stack.setCurrentWidget(self.empty_result)
-        self.result_stack.setMinimumHeight(260)
+        self.result_stack.setMinimumHeight(340)
         l_img.addWidget(self.result_stack, 1)
-        self.lbl_run_notes = QLabel("")
-        self.lbl_run_notes.setWordWrap(True)
+        self.lbl_run_notes = WrappedLabel()
         self.lbl_run_notes.setProperty("role", "muted")
         self.lbl_run_notes.setVisible(False)
         l_img.addWidget(self.lbl_run_notes)
@@ -605,7 +699,7 @@ class AlgorithmsPanel(QWidget):
         right.addWidget(right_vsplit, 1)
 
         # Each column scrolls on its own when the page is small, and neither can be dragged out of view.
-        splitter.addWidget(make_scroll_column(left_inner, 300))
+        splitter.addWidget(make_scroll_column(left_inner, 300, fit=True))
         splitter.addWidget(make_scroll_column(right_w, 320))
         splitter.setChildrenCollapsible(False)
         right_vsplit.setChildrenCollapsible(False)
@@ -629,9 +723,9 @@ class AlgorithmsPanel(QWidget):
     # ------------------------------------------------------------------ run bar
     def set_run_state(self, name: str, text: str, can_run: bool, severity: str, fix: str = "", fix_text: str = "") -> None:
         """Show what the Run button will do, or in plain words why it cannot run and how to fix that."""
-        self.lbl_run_name.setText(safe_text(name))
+        self.lbl_run_name.setText(name)
         self.lbl_run_name.setToolTip(name)
-        self.lbl_run_state.setText(safe_text(text))
+        self.lbl_run_state.setText(text)
         self.lbl_run_state.setProperty("severity", severity)
         self.lbl_run_state.style().unpolish(self.lbl_run_state)
         self.lbl_run_state.style().polish(self.lbl_run_state)
@@ -658,7 +752,7 @@ class AlgorithmsPanel(QWidget):
         for aid, entry in registry.items():
             m = entry.manifest
             qnum = f"#{m.original_number} " if m.original_number else ""
-            self.cb_algo.addItem(_dot_icon(lane_color(m.input_lane)), safe_text(f"{qnum}{m.name}  ({aid})"), userData=aid)
+            self.cb_algo.addItem(_dot_icon(lane_color(m.input_lane)), f"{qnum}{m.name}  ({aid})", userData=aid)
         self.cb_algo.setCurrentIndex(max(0, self.cb_algo.findData("das")))
         self.cb_algo.blockSignals(False)
         self._filter_list()
@@ -712,12 +806,12 @@ class AlgorithmsPanel(QWidget):
             it.setData(1, Qt.ItemDataRole.UserRole, LANE_CODES.get(m.input_lane, ""))
             it.setToolTip(1, lane_label(m.input_lane))
             it.setData(0, Qt.ItemDataRole.UserRole, aid)
-            it.setIcon(0, _dot_icon(STATUS_COLORS[status]))
+            it.setIcon(0, _dot_icon(readable(STATUS_COLORS[status])))
             it.setToolTip(0, f"{m.name} ({aid})\n{tip}")
-            it.setForeground(1, QBrush(QColor(lane_color(m.input_lane))))
+            it.setForeground(1, QBrush(QColor(readable(lane_color(m.input_lane), 4.5))))
             it.setToolTip(1, LANES.get(m.input_lane, ("", "", ""))[2])
             if status == "blocked":
-                it.setForeground(0, QBrush(QColor(STATUS_COLORS["blocked"])))
+                it.setForeground(0, QBrush(QColor(theme_color("text_muted"))))
             if roles is None:
                 it.setText(0, ": ".join(RECOMMENDED[aid][:2]))
                 recommended[aid] = it
@@ -769,6 +863,14 @@ class AlgorithmsPanel(QWidget):
             self.btn_auto_ifft.setVisible(needs_ifft)
         self._filter_list()
 
+    def refresh_theme(self) -> None:
+        """Recolour the list and the badges, whose colours are set per item."""
+        self._filter_list()
+        entry = self._registry.get(self.current_id())
+        if entry is not None:
+            self.lbl_badges.setText(self._badges_html(entry.manifest))
+            self.txt_edu.setHtml(self._reading_html(entry))
+
     def _on_tree_selected(self, current: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None) -> None:
         if current is None:
             return
@@ -814,13 +916,8 @@ class AlgorithmsPanel(QWidget):
             self._on_run_algorithm()
 
     # ------------------------------------------------------------------ inspector
-    def show_algorithm(self, aid: str) -> None:
-        """Fill header strip, parameters, principle, requirements and PSF tabs from the algorithm file."""
-        entry = self._registry.get(aid)
-        if entry is None:
-            return
-        m = entry.manifest
-        doc = m.documentation or {}
+    @staticmethod
+    def _badges_html(m: Any) -> str:
         badges = [
             _badge("Input: " + lane_label(m.input_lane), lane_color(m.input_lane), LANES.get(m.input_lane, ("", "", ""))[2]),
             _badge(role_label(m.role), "#0EA5E9", ROLES.get(m.role, ("", 0, ""))[2]),
@@ -834,7 +931,16 @@ class AlgorithmsPanel(QWidget):
         badges.append(_badge("PSF: " + m.psf_kind.replace("_", " "), "#F472B6", PSF_TEXT.get(m.psf_kind, "")))
         if m.original_number:
             badges.append(_badge(f"Algorithm #{m.original_number}", "#64748B"))
-        self.lbl_badges.setText(" &nbsp;&nbsp; ".join(badges))
+        return " &nbsp;&nbsp; ".join(badges)
+
+    def show_algorithm(self, aid: str) -> None:
+        """Fill header strip, parameters, principle, requirements and PSF tabs from the algorithm file."""
+        entry = self._registry.get(aid)
+        if entry is None:
+            return
+        m = entry.manifest
+        doc = m.documentation or {}
+        self.lbl_badges.setText(self._badges_html(m))
         self.lbl_badges.setToolTip(
             "\n".join([
                 LANES.get(m.input_lane, ("", "", ""))[2],
@@ -842,7 +948,6 @@ class AlgorithmsPanel(QWidget):
                 PSF_TEXT.get(m.psf_kind, ""),
             ])
         )
-        self.lbl_principle.setText(safe_text(m.principle or doc.get("physical_intuition", "")))
         self.lbl_kind.setText(KINDS.get(entry.kind, entry.kind))
         _, _, watch_out = str(doc.get("pros_cons", "")).partition("Cons:")
         if aid in RECOMMENDED:
@@ -856,50 +961,61 @@ class AlgorithmsPanel(QWidget):
         self.build_param_form(entry.default_params, getattr(entry, "params", []) or [])
         self.txt_params.setPlainText(json.dumps(entry.default_params, indent=2, default=str))
 
-        lines = [
-            f"Name: {m.name}",
-            f"Algorithm #: {m.original_number or 'Extension'} | Status: {m.implementation_status}",
-            f"File: {entry.module or '—'}",
-            "",
-            f"Physical Intuition: {doc.get('physical_intuition', '')}",
-            f"Math: {doc.get('math_summary', '')}",
-            f"Symbols: {doc.get('symbols', '')}",
-            f"Assumptions: {doc.get('assumptions', '')}",
-            f"Pros/Cons: {doc.get('pros_cons', '')}",
-            f"Complexity: {doc.get('complexity', '')}",
-            f"Failure Modes: {doc.get('failure_modes', '')}",
-        ]
-        self.txt_edu.setPlainText("\n".join(lines))
-
-        req = [
-            f"Reads: {lane_label(m.input_lane)} — {LANES.get(m.input_lane, ('', '', ''))[2]}",
-            f"Needs complex phase: {'yes' if m.requires_complex_phase else 'no'}",
-            f"Needs imaging domain: {'yes' if m.requires_domain else 'no'}",
-            f"Needs geometry: {'yes' if m.requires_geometry else 'no'} | multistatic: {'yes' if m.requires_multistatic else 'no'}",
-            f"Needs background reference: {'yes' if m.requires_background_reference else 'no'}",
-            f"Needs forward model: {'yes' if m.requires_forward_model else 'no'}",
-            f"Needs calibration standards: {'yes' if m.requires_calibration_standards else 'no'}",
-            f"Needs training data: {'yes' if m.requires_training_data else 'no'}",
-            f"Min channels / frequencies: {m.min_channels} / {m.min_frequencies}",
-            f"Compute cost: {m.compute_cost}",
-        ]
-        how = ""
-        if entry.module:
-            import importlib
-
-            try:
-                how = str(getattr(importlib.import_module(entry.module), "HOW_TO_RUN", "") or "")
-            except Exception:  # noqa: BLE001
-                how = ""
-        if entry.kind == "unavailable":
-            req += ["", f"Not runnable here: {m.implementation_status}.", how]
-        self.txt_req.setPlainText("\n".join(r for r in req if r is not None))
+        self.txt_edu.setHtml(self._reading_html(entry))
+        self.show_requirements(None, {})
 
         self.lbl_psf.setText(
             f"<b>{m.psf_kind.replace('_', ' ').capitalize()}</b><br>{PSF_TEXT.get(m.psf_kind, '')}"
         )
         self.btn_psf.setEnabled(m.psf_kind != "none" and entry.kind == "image")
         self.properties_changed.emit()
+
+    @staticmethod
+    def _reading_html(entry: RegisteredAlgorithm) -> str:
+        """The documentation of the algorithm file as a short readable page."""
+        m, doc = entry.manifest, entry.manifest.documentation or {}
+        good, _, weak = str(doc.get("pros_cons", "")).partition("Cons:")
+        muted = theme_color("text_muted")
+        parts = []
+        for title, text, small in (
+            ("How it works", doc.get("physical_intuition"), ""),
+            ("Formula", doc.get("math_summary") or m.principle, doc.get("symbols")),
+            ("Good at", good.replace("Pros:", "").strip(), ""),
+            ("Weak at", weak.strip(), ""),
+            ("Assumes", doc.get("assumptions"), ""),
+            ("Goes wrong when", doc.get("failure_modes"), ""),
+            ("Work per image", doc.get("complexity"), f"Computing time: {m.compute_cost.replace('_', ' ')}"),
+        ):
+            if not text:
+                continue
+            body = escape(str(text))
+            if title == "Formula":
+                body = f"<span style='font-family:Consolas,monospace'>{body}</span>"
+            elif body[:1].islower():
+                body = body[0].upper() + body[1:]
+            note = f"<br><span style='color:{muted}'>{escape(str(small))}</span>" if small else ""
+            parts.append(f"<p style='margin:0 0 9px 0'><b>{title}</b><br>{body}{note}</p>")
+        number = f"Algorithm {m.original_number}" if m.original_number else "Extension"
+        parts.append(f"<p style='margin:0; color:{muted}'>{number}, {escape(m.implementation_status.replace('_', ' '))}<br>{escape(entry.module or '')}</p>")
+        return "".join(parts)
+
+    def show_requirements(self, ds: MWIDataset | None, context: dict[str, Any]) -> None:
+        """Mark each need of the selected algorithm as there or missing in the current scan."""
+        entry = self._registry.get(self.current_id())
+        if entry is None:
+            return
+        items = requirement_list(entry.manifest, ds, context)
+        if entry.kind == "unavailable":
+            how = ""
+            if entry.module:
+                import importlib
+
+                try:
+                    how = str(getattr(importlib.import_module(entry.module), "HOW_TO_RUN", "") or "")
+                except Exception:  # noqa: BLE001
+                    how = ""
+            items.insert(0, ("warn", f"Cannot run here: {entry.manifest.implementation_status.replace('_', ' ')}. {how}".strip()))
+        self.req_list.set_items(items)
 
     # ------------------------------------------------------------------ parameter form
     def build_param_form(self, default_params: dict[str, Any], specs: list[Any] | None = None) -> None:
@@ -916,13 +1032,8 @@ class AlgorithmsPanel(QWidget):
 
         for key, val in default_params.items():
             s = spec_map.get(key)
-            ptype = s.type if s is not None else (
-                "bool" if isinstance(val, bool) else "int" if isinstance(val, int) else
-                "float" if isinstance(val, float) else "str"
-            )
-            if s is not None and ptype == "optional_float" and val is not None:
-                ptype = "optional_float"
-            w = self._make_param_widget(ptype, val, s)
+            ptype = param_type(val, s)
+            w = make_param_widget(ptype, val, s, self._sync_form_to_json)
             self._param_widgets[key] = w
             self._param_types[key] = ptype
             label = PLAIN_LABELS.get(key) or (s.display_label if s is not None else key)
@@ -956,70 +1067,8 @@ class AlgorithmsPanel(QWidget):
             changed = True
         self.btn_reset.setEnabled(changed)
 
-    def _make_param_widget(self, ptype: str, val: Any, s: Any) -> QWidget:
-        if ptype == "bool":
-            w = QCheckBox()
-            w.setChecked(bool(val))
-            w.stateChanged.connect(self._sync_form_to_json)
-            return w
-        if ptype == "choice" and s is not None and s.choices:
-            w = QComboBox()
-            w.addItems([str(c) for c in s.choices])
-            if str(val) in s.choices:
-                w.setCurrentText(str(val))
-            constrain_input(w, 130, 200)
-            w.currentIndexChanged.connect(self._sync_form_to_json)
-            return w
-        if ptype == "int":
-            w = QSpinBox()
-            lo = int(s.min) if s is not None and s.min is not None else -10_000
-            hi = int(s.max) if s is not None and s.max is not None else 1_000_000
-            w.setRange(lo, hi)
-            w.setValue(int(val))
-            if s is not None and s.step:
-                w.setSingleStep(int(s.step))
-            constrain_input(w, 110, 160)
-            w.valueChanged.connect(self._sync_form_to_json)
-            return w
-        if ptype == "float" and not (s is not None and s.log_scale):
-            w = QDoubleSpinBox()
-            lo = float(s.min) if s is not None and s.min is not None else -1e6
-            hi = float(s.max) if s is not None and s.max is not None else 1e6
-            w.setRange(lo, hi)
-            w.setDecimals(6 if abs(float(val)) < 0.01 else 4)
-            w.setSingleStep(float(s.step) if s is not None and s.step else max(abs(float(val)) * 0.1, 1e-3))
-            w.setValue(float(val))
-            constrain_input(w, 110, 160)
-            w.valueChanged.connect(self._sync_form_to_json)
-            return w
-        # log-scale floats, optional numbers, strings, complex: free text (validated on run)
-        w = QLineEdit("" if val is None else (f"{val:.4g}" if isinstance(val, float) else str(val)))
-        if ptype.startswith("optional"):
-            w.setPlaceholderText("auto")
-        constrain_input(w, 110, 200)
-        w.textChanged.connect(self._sync_form_to_json)
-        return w
-
     def form_params(self) -> dict[str, Any]:
-        d: dict[str, Any] = {}
-        for k, w in self._param_widgets.items():
-            t = self._param_types.get(k, "str")
-            if isinstance(w, QCheckBox):
-                d[k] = w.isChecked()
-            elif isinstance(w, QComboBox):
-                d[k] = w.currentText()
-            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
-                d[k] = w.value()
-            elif isinstance(w, QLineEdit):
-                txt = w.text().strip()
-                if txt == "" and t.startswith("optional"):
-                    d[k] = None
-                    continue
-                try:
-                    d[k] = json.loads(txt)
-                except Exception:  # noqa: BLE001
-                    d[k] = txt
-        return d
+        return {k: read_param_widget(w, self._param_types.get(k, "str")) for k, w in self._param_widgets.items()}
 
     def _sync_form_to_json(self) -> None:
         if self._syncing_params:
@@ -1059,11 +1108,17 @@ class AlgorithmsPanel(QWidget):
         self._last_gt = []
         self.slice_bar.setVisible(False)
         self.img_view.clear_image()
+        self.drawn_image = (None, None)
+        self.image_drawn.emit()
         self.result_stack.setCurrentWidget(self.empty_result)
         self.lbl_result_title.setText("")
         self.show_metrics({})
         self.txt_metrics.clear()
         self.set_run_notes([])
+        self.set_stale(False)
+
+    def set_stale(self, stale: bool) -> None:
+        self.lbl_stale.setVisible(stale)
 
     def set_run_notes(self, notes: list[str]) -> None:
         """What was done and assumed to make the image, shown under it."""
@@ -1087,7 +1142,9 @@ class AlgorithmsPanel(QWidget):
             self._metric_grid.removeWidget(card)
             card.setVisible(has_value)
             if has_value:
-                card.set_value(format_si(float(v) * scale, unit) if unit else f"{float(v):.4g}", key)
+                card.set_value(
+                    format_si(float(v) * scale, unit) if unit else f"{float(v):.4g}", METRIC_HINTS.get(key, key)
+                )
                 self._metric_grid.addWidget(card, shown // 4, shown % 4)
                 shown += 1
         self._metrics_box.setVisible(bool(metrics))
@@ -1097,7 +1154,7 @@ class AlgorithmsPanel(QWidget):
         self.result_stack.setCurrentWidget(self.plot_analysis)
         p = self.plot_analysis
         p.clear_curves()
-        p.setTitle(safe_text(str(out.get("title", "Analysis"))))
+        p.setTitle(str(out.get("title", "Analysis")))
         p.x_unit = str(out.get("x_unit", ""))
         p.y_unit = str(out.get("y_unit", ""))
         p.setLabel("bottom", str(out.get("x_label", "")), units=p.x_unit or None)
@@ -1108,7 +1165,7 @@ class AlgorithmsPanel(QWidget):
             if np.iscomplexobj(y):
                 y = np.abs(y)
             xx = x if x.size == y.size else np.arange(y.size, dtype=np.float64)
-            p.plot_curve(xx, y.astype(np.float64), safe_text(str(name)))
+            p.plot_curve(xx, y.astype(np.float64), str(name))
         p.autoRange()
         summary = out.get("summary") or {}
         self.lbl_result_title.setText(", ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in list(summary.items())[:4]))
@@ -1120,9 +1177,12 @@ class AlgorithmsPanel(QWidget):
             menu = self.btn_next_step.menu()
             menu.clear()
             enabled = [o for o in options() if o.enabled]
-            for o in enabled:
-                action = menu.addAction(safe_text(f"[{o.kind}] {o.name}"))
-                action.triggered.connect(lambda _checked=False, aid=o.id: run(aid))
+            for heading, group in grouped_options(enabled):
+                head = menu.addAction(heading)
+                head.setEnabled(False)
+                for o in group:
+                    action = menu.addAction(safe_text(f"    {o.name}"))
+                    action.triggered.connect(lambda _checked=False, aid=o.id: run(aid))
             if not enabled:
                 menu.addAction("Load a dataset first").setEnabled(False)
 
@@ -1139,7 +1199,7 @@ class AlgorithmsPanel(QWidget):
         if result is None:
             return
         self.result_stack.setCurrentWidget(self.img_view)
-        self.lbl_result_title.setText(safe_text(f"{result.algorithm_name}"))
+        self.lbl_result_title.setText(f"{result.algorithm_name}")
 
         floor = self.sp_db_floor.value()
         cmap = self.cb_cmap.currentText()
@@ -1193,15 +1253,20 @@ class AlgorithmsPanel(QWidget):
         if "dB" in self.cb_scale.currentText():
             eps = 10.0 ** (floor / 10.0)
             arr = np.clip(10.0 * np.log10(np.maximum(slice_2d, eps)), floor, 0.0)
-            self.img_view.set_image(
+            self._draw_image(
                 arr, gx, gy, levels=(floor, 0.0), cmap_name=cmap,
                 ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
             )
         else:
-            self.img_view.set_image(
+            self._draw_image(
                 slice_2d, gx, gy, levels=(0.0, 1.0), cmap_name=cmap,
                 ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
             )
+
+    def _draw_image(self, *args: Any, **kwargs: Any) -> None:
+        self.img_view.set_image(*args, **kwargs)
+        self.drawn_image = (args, kwargs)
+        self.image_drawn.emit()
 
     def _on_slice_axis_changed(self) -> None:
         if self._last_result is None or self._last_result.normalized_image is None:

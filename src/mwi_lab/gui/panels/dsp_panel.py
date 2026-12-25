@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -47,6 +46,7 @@ from mwi_lab.algorithms.signal.features import (
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import MarkerPlotWidget, make_plot_detachable
 from mwi_lab.gui.widgets import (
+    PageTabs,
     add_form_row,
     EmptyStateWidget,
     constrain_input,
@@ -108,7 +108,7 @@ class DSPToolboxPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "DSP Toolbox (MWI Signal Processing)",
-                "Windowing, IFFT/ICZT/TDR, gating, phase/RFI conditioning, wavelet/NLMS/SVD/RPCA clutter DSP, and STFT/CWT time-frequency analysis.",
+                "Filter one signal, turn it into pulses and measure them.",
             )
         )
 
@@ -344,7 +344,7 @@ class DSPToolboxPanel(QWidget):
         left_lay.addStretch(1)
 
         # Right column: Tabs for Freq/Time+TDR vs Time-Frequency (STFT/CWT/Cyclo)
-        self.right_tabs = QTabWidget()
+        self.right_tabs = PageTabs()
 
         tab_ft = QWidget()
         ft_lay = QVBoxLayout(tab_ft)
@@ -362,20 +362,21 @@ class DSPToolboxPanel(QWidget):
         self.btn_commit_time = make_primary_button("Compute & Apply s(t)", "Compute time-domain s(t) from S(f)/Δf and save to active dataset (enables time-domain algorithms).", self._on_commit)
         self.dataset_buttons.append(self.btn_commit_time)
         tb_row.addWidget(self.lbl_dsp_metrics, 1)
-        for b in (self.btn_pk_time, self.btn_first_arr, self.btn_bw3, self.btn_region, self.btn_commit_time):
-            tb_row.addWidget(b)
+        tb_row.addLayout(
+            right_aligned_row(self.btn_pk_time, self.btn_first_arr, self.btn_bw3, self.btn_region, self.btn_commit_time)
+        )
         ft_lay.addLayout(tb_row)
 
         right_split = QSplitter(Qt.Orientation.Vertical)
 
         c_freq, l_freq = make_card("Frequency Domain S(f) & Spectral Window")
-        self.plot_freq = MarkerPlotWidget(title="Frequency Domain", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_freq = MarkerPlotWidget(name="Frequency Domain", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
         self.plot_freq.setMinimumHeight(180)
         self.plot_freq.region_action_requested.connect(self._on_region_action)
         l_freq.addWidget(self.plot_freq)
 
         c_time, l_time = make_card("Time Domain s(t) = IFFT{W(f) S(f)} / TDR")
-        self.plot_time = MarkerPlotWidget(title="Time Domain", x_label="Time", x_unit="ns", y_label="Amplitude")
+        self.plot_time = MarkerPlotWidget(name="Time Domain", x_label="Time", x_unit="ns", y_label="Amplitude")
         self.plot_time.setMinimumHeight(180)
         self.plot_time.region_action_requested.connect(self._on_region_action)
         l_time.addWidget(self.plot_time)
@@ -444,21 +445,22 @@ class DSPToolboxPanel(QWidget):
         self.btn_fid_run = make_primary_button("Compute Fidelity", "Compute normalized cross-correlation Fidelity Factor F = max_τ |<s1, s2(t+τ)>| / (||s1|| ||s2||).", self._recompute_fidelity)
         self.btn_fid_export = make_secondary_button("Export CSV...", "Export Fidelity Factor table to CSV.", self._on_export_fidelity_csv)
         self.dataset_buttons.extend([self.btn_fid_run, self.btn_fid_export])
-        fid_bar.addWidget(self.btn_fid_run)
-        fid_bar.addWidget(self.btn_fid_export)
         fid_bar.addStretch(1)
         fid_lay.addLayout(fid_bar)
 
         self.lbl_fid_summary = QLabel("Fidelity Factor F: click Compute Fidelity to evaluate pulse fidelity.")
         self.lbl_fid_summary.setProperty("role", "status_pill")
         self.lbl_fid_summary.setWordWrap(True)
-        fid_lay.addWidget(self.lbl_fid_summary)
+        fid_row = QHBoxLayout()
+        fid_row.addWidget(self.lbl_fid_summary, 1)
+        fid_row.addLayout(right_aligned_row(self.btn_fid_export, self.btn_fid_run))
+        fid_lay.addLayout(fid_row)
 
         fid_split = QSplitter(Qt.Orientation.Vertical)
         fid_plots = QSplitter(Qt.Orientation.Horizontal)
-        self.plot_fid_wave = MarkerPlotWidget(title="Normalized Aligned Waveforms", x_label="Time", x_unit="ns", y_label="Normalized", y_unit="")
+        self.plot_fid_wave = MarkerPlotWidget(title="Aligned pulses", x_label="Time", x_unit="ns", y_label="Normalized", y_unit="")
         self.plot_fid_wave.setMinimumHeight(180)
-        self.plot_fid_xcorr = MarkerPlotWidget(title="Normalized Cross-Correlation R(τ)", x_label="Lag τ", x_unit="ns", y_label="Correlation", y_unit="")
+        self.plot_fid_xcorr = MarkerPlotWidget(title="Cross-correlation R(τ)", x_label="Lag τ", x_unit="ns", y_label="Correlation", y_unit="")
         self.plot_fid_xcorr.setMinimumHeight(180)
         fid_plots.addWidget(self.plot_fid_wave)
         fid_plots.addWidget(self.plot_fid_xcorr)
@@ -780,7 +782,6 @@ class DSPToolboxPanel(QWidget):
         self.lbl_dsp_metrics.setText(
             f"Peak @ t={t[pk_i]*1e9:.3f} ns (d={0.5*v*t[pk_i]*1e3:.1f} mm) | Est SNR={snr_est:.1f} dB"
         )
-        self.plot_time.setTitle(f"Time Domain (Peak @ t={t[pk_i]*1e9:.3f} ns, d={0.5*v*t[pk_i]*1e3:.1f} mm)")
         self.plot_time.setLabel("bottom", x_label, units=x_unit)
         self.plot_time.setLabel("left", ty_mode, units=y_u or None)
 

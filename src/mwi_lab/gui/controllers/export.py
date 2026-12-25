@@ -14,15 +14,26 @@ import sys
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from mwi_lab.gui.paths import remember_dir, start_dir, start_path
+from mwi_lab.experiments.batch import run_batch
 from mwi_lab.export.writers import export_dataset, export_reconstruction_bundle, export_reconstruction_output
 from mwi_lab.io.loader import is_touchstone_path, load_dataset
-from mwi_lab.preprocessing.time_conversion import sparam_to_time
+from mwi_lab.preprocessing.time_conversion import auto_time
 
 from mwi_lab.gui.controllers._common import os_headless
 
 
 class ExportController:
     """Dataset / image / bundle export, report builder, batch run and the pytest runner."""
+
+    def _stale_note(self, folder: Any = None) -> str:
+        """Warning text when the image is older than the data; also written into the report in `folder`."""
+        if not self.state.result_is_stale():
+            return ""
+        note = "Warning: this image was made before the last change to the data. Run the algorithm again to update it."
+        report = Path(folder) / "REPORT.md" if folder is not None else None
+        if report is not None and report.is_file():
+            report.write_text(f"> **{note}**\n\n" + report.read_text(encoding="utf-8"), encoding="utf-8")
+        return "\n" + note
 
     # ---- Export, Report Builder, Batch-Run & Pytest Actions ----
     def _on_export_dataset(self) -> None:
@@ -64,7 +75,7 @@ class ExportController:
             scale = self.export_panel.cb_export_scale.currentText()
             dpi = int(self.export_panel.cb_export_dpi.currentText())
             out = export_reconstruction_output(self.last_result, path, scale=scale, dpi=dpi)
-            self.export_panel.record_export_path(out, f"Exported reconstruction output ({scale}, {dpi} DPI) to:\n{out}")
+            self.export_panel.record_export_path(out, f"Exported reconstruction output ({scale}, {dpi} DPI) to:\n{out}{self._stale_note()}")
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
                 QMessageBox.critical(self, "Export Error", str(exc))
@@ -83,7 +94,7 @@ class ExportController:
         df_m = self.marker_table.to_dataframe()
         if not df_m.empty:
             df_m.to_csv(Path(out) / "markers.csv", index=False)
-        self.export_panel.record_export_path(out, f"Exported complete experiment bundle to:\n{out}")
+        self.export_panel.record_export_path(out, f"Exported complete experiment bundle to:\n{out}{self._stale_note(out)}")
 
     def _on_export_lab_report(self) -> None:
         if self.dataset is None and self.last_result is None:
@@ -156,7 +167,7 @@ class ExportController:
             scale=self.export_panel.cb_export_scale.currentText(),
             dpi=int(self.export_panel.cb_export_dpi.currentText()),
         )
-        self.export_panel.record_export_path(out, f"Built REPORT.md + REPORT.pdf + bundle in:\n{out}")
+        self.export_panel.record_export_path(out, f"Built REPORT.md + REPORT.pdf + bundle in:\n{out}{self._stale_note(out)}")
 
     def _on_batch_run_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Folder of Measurement Files for Batch Run", start_dir("open"))
@@ -176,26 +187,28 @@ class ExportController:
         domain = self._current_domain()
         ctx = dict(self.context_flags)
 
-        def _task() -> str:
+        positions = self.dataset.antenna_positions if self.dataset is not None else None
+
+        def _run_file(ds: Any) -> tuple[Any, dict[str, Any]]:
+            if self.registry[aid].manifest.requires_domain == "time" and ds.time_signals is None and ds.n_freq >= 2:
+                ds = auto_time(ds)
+            rec = self.experiment_mgr.run_and_record(ds, domain, aid, context=ctx, prepare=None)  # other files: no medium set
+            return rec.result, {"background_er": ds.permittivity_bg, **rec.metrics}
+
+        def _task() -> tuple[str, list[dict[str, Any]]]:
             import pandas as pd
 
-            rows: list[dict[str, Any]] = []
-            for p in files:
-                ds = load_dataset(p)
-                if ds.antenna_positions is None:
-                    from mwi_lab.geometry.arrays import make_circular_array
-
-                    ds.antenna_positions = make_circular_array(max(1, ds.n_channels), 0.08)
-                if self.registry[aid].manifest.requires_domain == "time" and ds.time_signals is None and ds.n_freq >= 2:
-                    ds = sparam_to_time(ds, mode="bandpass", pad_factor=8, keep_complex=True)
-                rec = self.experiment_mgr.run_and_record(ds, domain, aid, context=ctx)
-                rows.append({"file": p.name, "algorithm": aid, "runtime_s": rec.result.runtime_s, **rec.metrics})
+            rows = run_batch(files, load_dataset, _run_file, positions)
             out_csv = in_dir / f"batch_{aid}_summary.csv"
             pd.DataFrame(rows).to_csv(out_csv, index=False)
-            return str(out_csv)
+            return str(out_csv), rows
 
-        def _done(out_csv: str) -> None:
-            self.export_panel.record_export_path(out_csv, f"Batch run completed ({len(files)} files).\nSummary: {out_csv}")
+        def _done(out: tuple[str, list[dict[str, Any]]]) -> None:
+            out_csv, rows = out
+            skipped = [r for r in rows if r["status"] != "ok"]
+            text = f"Batch run: {len(rows) - len(skipped)} of {len(rows)} files imaged.\nSummary: {out_csv}"
+            text += "".join(f"\n  {r['file']}: {r['status']}" for r in skipped)
+            self.export_panel.record_export_path(out_csv, text)
 
         self._run_async(
             _task,

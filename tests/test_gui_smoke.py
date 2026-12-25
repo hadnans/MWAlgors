@@ -236,7 +236,7 @@ def _click_all_enabled_controls(panel, qapp, monkeypatch, extra_skip: set[str] |
 
     skip_names = {
         "Run Validation Suite (pytest)",
-        "VNA Calibration / De-embed...",
+        "VNA Calibration...",
         "Run Parameter Sweep",
         "Generate 2D MoM Phantom",
         "Generate Dispersive Tissue Phantom",
@@ -245,11 +245,16 @@ def _click_all_enabled_controls(panel, qapp, monkeypatch, extra_skip: set[str] |
         "Run Selected Algorithm",
         "Run Selected Recommendation",
     } | (extra_skip or set())
-    for btn in panel.findChildren(QPushButton):
-        txt = btn.text().replace("&&", "&")
-        if btn.isEnabled() and txt not in skip_names and btn.isVisible():
-            btn.click()
+    views = getattr(panel, "center_tabs", None)  # a page with several views: click the buttons of each
+    for view in range(views.count() if views is not None else 1):
+        if views is not None:
+            views.setCurrentIndex(view)
             qapp.processEvents()
+        for btn in panel.findChildren(QPushButton):
+            txt = btn.text().replace("&&", "&")
+            if btn.isEnabled() and txt not in skip_names and btn.isVisible():
+                btn.click()
+                qapp.processEvents()
 
 
 def test_main_window_exhaustive_smoke_and_edge_datasets(qapp, log_file, tmp_path: Path, monkeypatch):
@@ -330,6 +335,7 @@ def test_main_window_exhaustive_smoke_and_edge_datasets(qapp, log_file, tmp_path
     assert np.array_equal(win.dataset.S, raw_S)
 
     # DSP Toolbox: Apply to Active Dataset + Time-Frequency tabs
+    win._goto_page("signal.dsp")  # a page takes over the data when it is opened
     win.dsp_panel.chk_gate.setChecked(True)
     win.dsp_panel.recompute()
     for tf_idx in range(win.dsp_panel.cb_tf_mode.count()):

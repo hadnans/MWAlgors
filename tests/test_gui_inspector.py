@@ -22,6 +22,17 @@ def win():
     w.close()
 
 
+@pytest.fixture()
+def qapp_events():
+    from PySide6.QtWidgets import QApplication
+
+    def _run(rounds: int = 4) -> None:
+        for _ in range(rounds):
+            QApplication.processEvents()
+
+    return _run
+
+
 def _is_inside(widget, dock) -> bool:
     p = widget
     while p is not None:
@@ -47,6 +58,33 @@ def test_other_panels_provide_properties(win, attr):
     win.tabs.setCurrentIndex(win.stack.indexOf(panel))
     assert panel.properties_widget() is not None
     assert win.property_inspector.current_widget() is panel.properties_widget()
+
+
+def test_no_page_scrolls_sideways_on_a_laptop_screen(win, qapp_events):
+    """1280 px wide with Properties open: rows wrap and lists shorten instead."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from mwi_lab.gui.widgets import _PageContent
+
+    win.resize(1280, 720)
+    win.show()
+    win._on_load_demo_scan()
+    assert win.tasks.wait_all(60)
+    wide, tall = [], []
+    for i in range(win.tabs.count()):
+        win.tabs.setCurrentIndex(i)
+        qapp_events()
+        wide += [
+            (type(win.stack.widget(i)).__name__, area.horizontalScrollBar().maximum())
+            for area in win.findChildren(QScrollArea)
+            if area.isVisible() and area.horizontalScrollBar().maximum() > 0
+        ]
+        for page in win.findChildren(_PageContent):
+            least = max(page.minimumSizeHint().height(), page.parentWidget().height())
+            if page.isVisible() and page.height() > least + 150:  # a plot below the fold for no reason
+                tall.append((type(win.stack.widget(i)).__name__, page.height(), least))
+    assert not wide
+    assert not tall
 
 
 def test_page_without_properties_shows_summary(win):

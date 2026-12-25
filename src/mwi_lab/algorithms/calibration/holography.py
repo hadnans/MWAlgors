@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from mwi_lab.algorithms._core.backprojection import backproject, path_delays
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
@@ -94,18 +95,11 @@ def run_holography(
     if use_near_field:
         # Near-field wideband phase backpropagation over the path Tx -> pixel -> Rx
         pts = domain.points
-        R = np.linalg.norm(tx_pos[:, None, :] - pts[None, :, :], axis=-1)  # [M, P]
-        R = R + np.linalg.norm(rx_pos[:, None, :] - pts[None, :, :], axis=-1)
-        vel = float(ds.propagation_velocity)
+        delays = path_delays(pts, tx_pos, rx_pos, ds.propagation_velocity)  # [P, M]
         if ds.n_freq > 1 and freq_index < 0:
-            acc = np.zeros(pts.shape[0], dtype=np.complex128)
-            for k_idx in range(ds.n_freq):
-                kw = 2.0 * np.pi * float(ds.frequencies[k_idx]) / vel
-                acc += ch_S[:, k_idx] @ np.exp(+1j * kw * R)
-            A_res = (acc / ds.n_freq).reshape(domain.grid_shape)
+            A_res = (backproject(ch_S, ds.frequencies, delays) / ds.n_freq).reshape(domain.grid_shape)
         else:
-            kw = 2.0 * np.pi * freq / vel
-            A_res = (ch_S[:, fi] @ np.exp(+1j * kw * R)).reshape(domain.grid_shape)
+            A_res = (np.exp(+2j * np.pi * freq * delays) @ ch_S[:, fi]).reshape(domain.grid_shape)
     elif on_grid:
         sort_idx = np.lexsort((np.round(pos[:, 0], 6), np.round(pos[:, 1], 6)))
         F_uv = ch_S[sort_idx, fi].reshape(uy.size, ux.size)

@@ -14,8 +14,10 @@ from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
 from . import icons
+from .active import color, contrast, readable
 from .plots import apply_plot_theme_everywhere, style_plot_widget
 from .qss import DensityName, build_qss
+from .windows import set_sheet, style_window
 from .tokens import COLORBLIND_CURVE_PALETTE, PALETTES, ThemeName, TOKENS
 
 __all__ = [
@@ -27,12 +29,18 @@ __all__ = [
     "apply_plot_theme_everywhere",
     "apply_theme",
     "build_qss",
+    "color",
+    "contrast",
     "icon",
     "icons",
+    "readable",
+    "set_icon",
     "style_plot_widget",
+    "style_window",
 ]
 
 icon = icons.icon
+set_icon = icons.set_icon
 
 _style_initialized = False
 
@@ -42,7 +50,7 @@ def apply_theme(
 ) -> None:
     """Apply Fusion style, clean 10pt font, QSS theme, and matching PyQtGraph + Matplotlib colors."""
     global _style_initialized
-    if not _style_initialized or app.style().objectName().lower() != "fusion":
+    if not _style_initialized:
         app.setStyle("Fusion")
         app.setFont(QFont("Segoe UI", TOKENS["font_size_pt"]))
         _style_initialized = True
@@ -60,9 +68,15 @@ def apply_theme(
     pal.setColor(QPalette.ColorRole.ButtonText, QColor(c["text"]))
     pal.setColor(QPalette.ColorRole.Highlight, QColor(c["accent"]))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor(c["accent_text"]))
+    pal.setColor(QPalette.ColorRole.Link, QColor(c["accent_fg"]))
+    pal.setColor(QPalette.ColorRole.LinkVisited, QColor(c["accent_fg"]))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(c["text_muted"]))
+    pal.setColor(QPalette.ColorRole.Mid, QColor(c["scroll_handle"]))
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+        pal.setColor(QPalette.ColorGroup.Disabled, role, QColor(c["text_disabled"]))
     app.setPalette(pal)
 
-    app.setStyleSheet(build_qss(theme, density))
+    set_sheet(build_qss(theme, density))
     pg.setConfigOptions(antialias=True, background=c["plot_bg"], foreground=c["plot_fg"])
     matplotlib.rcParams.update(
         {

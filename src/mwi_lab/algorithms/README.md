@@ -30,7 +30,8 @@ algorithms/
 
 The older modules (`beamforming/`, `inverse/solvers.py`, `clutter/subspace.py`) now only re-export from
 the new files, so existing imports keep working. Add new code to the plugin folders, not there.
-`signal/features.py` and `ml/lab.py` are shared libraries that the plugins import.
+`signal/features.py` and `ml/lab.py` are shared libraries that the plugins import. `ml/studies.py` holds what the
+Machine Learning page runs: channel check, channel groups, detectability, and cross-validation by position.
 
 ## Anatomy of an algorithm file
 

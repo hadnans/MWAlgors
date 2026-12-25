@@ -39,3 +39,8 @@ def remember_dir(kind: str, path: str) -> None:
     _LAST_DIRS[kind] = folder
     if (settings := app_settings()) is not None:
         settings.setValue(f"lastDir/{kind}", folder)
+
+
+def os_headless() -> bool:
+    """True for offscreen / minimal Qt platforms (tests, CI): never open modal dialogs there."""
+    return os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal")

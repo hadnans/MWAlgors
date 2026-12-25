@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import QEvent, QObject, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
+
+from mwi_lab.gui import motion
 
 TOAST_TIMEOUT_MS = 4000
 _MARGIN = 16
@@ -66,8 +68,13 @@ class Toast(QFrame):
         toast.reposition()
         toast.show()
         toast.raise_()
+        rest = toast.pos()
+        motion.animate(toast, rest + QPoint(0, 24), rest, toast._slide)
         toast._timer.start(toast._timeout_ms)
         return toast
+
+    def _slide(self, pos: QPoint) -> None:
+        self.move(pos)
 
     def reposition(self) -> None:
         p = self.parentWidget()

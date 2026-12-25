@@ -47,7 +47,7 @@ class RecommenderPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Algorithm Recommender",
-                "Select your imaging goal and compute budget to rank compatible algorithms and launch the best fit in one click.",
+                "Say what you want to find and get the algorithms that fit.",
             )
         )
 

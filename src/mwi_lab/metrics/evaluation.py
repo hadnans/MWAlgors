@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 import numpy as np
+from scipy.ndimage import label
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
-from mwi_lab.postprocessing.blobs import detect_targets, peak_slice
+from mwi_lab.postprocessing.blobs import detect_targets, match_targets, peak_slice
 
 LogConvention = Literal["amplitude_20log10", "power_10log10"]
+
+PEAK_NOTE = "Not proof of a target: a picture of an empty scan has a brightest point too."
 
 
 def compute_clutter_metrics(
@@ -66,6 +69,21 @@ def compute_clutter_metrics(
             "CR_linear": "CR = mean(I_target) / mean(I_clutter)",
         },
     }
+
+
+def peak_over_background_db(intensity: np.ndarray, mask: np.ndarray, bright: np.ndarray) -> Optional[float]:
+    """Brightest point over the median of the picture outside its own spot, in dB.
+
+    The spot is the connected part of `bright` (the pixels above the detection threshold) around the brightest point.
+    None when nothing is left outside the spot, or when the background is exactly zero.
+    """
+    img = np.where(mask, np.nan_to_num(intensity), -np.inf)
+    top = np.unravel_index(int(np.argmax(img)), img.shape)
+    parts, _ = label(bright)
+    outside = mask & (parts != parts[top]) if parts[top] else mask
+    background = float(np.median(np.nan_to_num(intensity)[outside])) if np.any(outside) else 0.0
+    peak = float(img[top])
+    return float(10.0 * np.log10(peak / background)) if peak > 0 and background > 0 else None
 
 
 def compute_fwhm_2d(image: np.ndarray, domain: ImagingDomain) -> dict[str, float]:
@@ -130,8 +148,15 @@ def evaluate_reconstruction(
     }
     if slice_z is not None:
         metrics["slice_z_m"] = slice_z
+    if img.ndim == 2 and img.size:
+        metrics["peak_over_background_dB"] = peak_over_background_db(
+            img, domain.get_phantom_mask(), loc_info["binary_mask"]
+        )
+        metrics["peak_over_background_note"] = PEAK_NOTE
 
     gt = dataset.ground_truth if dataset is not None else None
+    if gt and "targets" in gt:  # an empty list means: known to be empty, so every spot is false
+        metrics.update(match_targets(loc_info["peaks"], gt["targets"] or []))
     if gt and "targets" in gt and gt["targets"]:
         metrics["reference_status"] = "ground_truth_available"
         X = domain.points[:, 0].reshape(domain.grid_shape)
@@ -147,7 +172,7 @@ def evaluate_reconstruction(
             clutter_m = compute_clutter_metrics(img, target_mask, clutter_mask, convention=convention)
             metrics.update(clutter_m)
 
-        # Localization error against nearest true target
+        # Distance to the nearest true target. It hides missed ones: "missed" and "target_errors_m" tell the whole story.
         if loc_info["primary_location"] is not None:
             px = loc_info["primary_location"]["x"]
             py = loc_info["primary_location"]["y"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Callable
 import numpy as np
 
@@ -37,6 +38,13 @@ def complex_wavenumber(
 ) -> np.ndarray:
     """Compute complex wavenumber k(f) = (2*pi*f / c0) * sqrt(eps_r_complex)."""
     return (2.0 * np.pi * frequencies / C0) * np.sqrt(np.asarray(eps_r_complex, dtype=np.complex128))
+
+
+def set_medium(ds: MWIDataset, permittivity: float, confirmed: bool) -> None:
+    """Give a freshly loaded dataset its medium, in place. `confirmed`: the user said so, it was not guessed."""
+    ds.permittivity_bg = float(permittivity)
+    ds.propagation_velocity = velocity_from_permittivity(permittivity)
+    ds.metadata["eps_confirmed"] = bool(confirmed)
 
 
 def set_propagation_medium(
@@ -101,6 +109,18 @@ def _band_centre(ds: MWIDataset, default_hz: float = 3.0e9) -> float:
     return default_hz
 
 
+def medium_permittivity(model: "object", frequencies: np.ndarray) -> np.ndarray:
+    """eps*(f), refusing a measured table that does not cover the band (it would blank the image)."""
+    eps = model.complex_permittivity(frequencies)  # type: ignore[attr-defined]
+    if not np.all(np.isfinite(eps)):
+        lo, hi = model.valid_range_hz  # type: ignore[attr-defined]
+        raise ValueError(
+            f"{getattr(model, 'name', 'The medium')} was measured from {lo/1e9:.3g} to {hi/1e9:.3g} GHz, but the data uses "
+            f"{np.min(frequencies)/1e9:.3g} to {np.max(frequencies)/1e9:.3g} GHz. Narrow the bandwidth or load a wider file."
+        )
+    return eps
+
+
 def set_propagation_medium_from_tissue(
     ds: MWIDataset,
     medium: "str | object",
@@ -113,10 +133,11 @@ def set_propagation_medium_from_tissue(
     propagation_velocity = phase velocity w / beta(f_ref). The full model name is stored in
     ``metadata["background_medium"]`` so dispersion-aware steps can recover eps*(f).
     """
-    from mwi_lab.physics.tissue import resolve_model, tissue_properties
+    from mwi_lab.physics.tissue import TISSUE_LIBRARY, resolve_model, tissue_properties
 
     model = resolve_model(medium)  # type: ignore[arg-type]
     f_ref = float(f_ref_hz) if f_ref_hz else _band_centre(ds)
+    medium_permittivity(model, np.array([f_ref]))
     p = tissue_properties(model, f_ref)
     out = ds.copy()
     out.permittivity_bg = float(p.eps_real[0])
@@ -130,6 +151,13 @@ def set_propagation_medium_from_tissue(
         "velocity_m_s": out.propagation_velocity,
         "citation": getattr(model, "citation", ""),
     }
+    if ds.frequencies is not None and model.name not in TISSUE_LIBRARY:
+        # Typed and imported media live only in this run of the app: keep eps*(f) with the data.
+        eps = model.complex_permittivity(ds.frequencies)
+        ok = np.isfinite(eps)
+        out.metadata["background_medium"]["table"] = {
+            "f_hz": ds.frequencies[ok].tolist(), "eps_real": eps[ok].real.tolist(), "eps_imag": (-eps[ok].imag).tolist(),
+        }
     out.processing_history.append(
         f"set_propagation_medium_from_tissue({model.name}, f_ref={f_ref/1e9:.3f} GHz, "
         f"er={out.permittivity_bg:.2f}, sigma={out.conductivity_bg:.3f} S/m, v={out.propagation_velocity/1e8:.3f}e8 m/s)"
@@ -139,7 +167,7 @@ def set_propagation_medium_from_tissue(
 
 def background_model_of(ds: MWIDataset) -> "object | None":
     """Return the dielectric model recorded by set_propagation_medium_from_tissue (or None)."""
-    from mwi_lab.physics.tissue import get_tissue
+    from mwi_lab.physics.tissue import TabulatedModel, get_tissue
 
     info = ds.metadata.get("background_medium")
     if not info:
@@ -147,7 +175,12 @@ def background_model_of(ds: MWIDataset) -> "object | None":
     try:
         return get_tissue(str(info["name"]))
     except KeyError:
-        return None
+        table = info.get("table")
+        if not table or not table["f_hz"]:
+            return None
+        f, er, ei = (np.asarray(table[k], dtype=np.float64) for k in ("f_hz", "eps_real", "eps_imag"))
+        o = np.argsort(f)
+        return TabulatedModel(str(info["name"]), f[o], er[o], ei[o])
 
 
 def default_reference_path(ds: MWIDataset, centre: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> float:
@@ -176,7 +209,7 @@ def dispersion_compensation_filter(
 
     f = np.asarray(frequencies, dtype=np.float64)
     model = resolve_model(medium)  # type: ignore[arg-type]
-    k = complex_wavenumber(f, model.complex_permittivity(f))
+    k = complex_wavenumber(f, medium_permittivity(model, f))
     beta, alpha = k.real, -k.imag
     h = np.exp(1j * (beta - 2.0 * np.pi * f / v_ref_m_s) * ref_path_m)
     if compensate_loss:
@@ -217,3 +250,79 @@ def compensate_dispersion(
         f"compensate_dispersion({name}, L_ref={L*100:.1f} cm, loss={'on' if compensate_loss else 'off'}, cap={max_gain_db:.0f} dB)"
     )
     return out
+
+
+#: Algorithms that use eps*(f) themselves; correcting their input too would count it twice.
+MODELS_DISPERSION = frozenset({"bpa_dispersive"})
+
+
+def check_dispersion(ds: MWIDataset) -> str:
+    """Name of the medium whose curve can be applied to ``ds``; ValueError says what is missing."""
+    model = background_model_of(ds)
+    if ds.S is None or ds.frequencies is None:
+        raise ValueError("Dispersion correction needs frequency-domain S-parameters.")
+    if model is None:
+        raise ValueError("Set the medium first: Tissue & Physics, My Setup, Apply to data.")
+    medium_permittivity(model, ds.frequencies)
+    if ds.time_signals is not None and "to_time(" not in (ds.processing_history or [""])[-1]:
+        raise ValueError(
+            "The time signals were edited after the conversion (gate, filter…), and dispersion must be corrected before that. "
+            "Undo those time steps, or switch the correction off."
+        )
+    return str(getattr(model, "name", "medium"))
+
+
+def is_dispersion_corrected(ds: MWIDataset) -> bool:
+    return any(h.startswith(("compensate_dispersion(", "remap_dispersion(")) for h in ds.processing_history)
+
+
+def remap_dispersion(ds: MWIDataset, max_gain_db: float = 40.0) -> MWIDataset:
+    """Turn S(f) measured in a dispersive medium into the S(f') of a loss-free one with velocity v.
+
+    With f' = v beta(f) / 2 pi, exp(-j beta(f) L) = exp(-j 2 pi f' L / v) for every path L, so the delay is
+    right at every pixel (compensate_dispersion is exact only at one reference path). S is interpolated onto
+    a uniform f' grid after removing the phase of the mean path. The loss gain exp(alpha L_ref), capped at
+    ``max_gain_db``, still uses that mean path: it flattens the spectrum but not the depth dependence.
+    """
+    from scipy.interpolate import CubicSpline
+
+    from mwi_lab.physics.tissue import complex_wavenumber
+
+    model = background_model_of(ds)
+    if model is None or ds.S is None or ds.frequencies is None:
+        raise ValueError("Dispersion correction needs S-parameters and a medium.")
+    order = np.argsort(ds.frequencies)
+    f = ds.frequencies[order]
+    k = complex_wavenumber(f, medium_permittivity(model, f))
+    beta, alpha = k.real, -k.imag
+    v = ds.propagation_velocity
+    if f.size < 4 or np.any(np.diff(beta) <= 0):
+        raise ValueError("The permittivity curve is too noisy to correct with: smooth the file or use fewer points.")
+    L = default_reference_path(ds)
+    f_new = np.linspace(v * beta[0], v * beta[-1], f.size) / (2.0 * np.pi)
+    k_new = 2.0 * np.pi * f_new / v
+    gain_db = np.minimum(20.0 * np.log10(np.e) * alpha * L, max_gain_db)
+    flat = 10.0 ** (gain_db / 20.0) * np.exp(1j * beta * L)
+
+    def remap(S: np.ndarray) -> np.ndarray:
+        return CubicSpline(beta, S[..., order] * flat, axis=-1)(k_new) * np.exp(-1j * k_new * L)
+
+    out = ds.copy()
+    out.S, out.frequencies = remap(ds.S), f_new
+    if ds.reference_S is not None:
+        out.reference_S = remap(ds.reference_S)
+    name = getattr(model, "name", "medium")
+    out.metadata["dispersion_compensation"] = {"medium": name, "ref_path_m": L, "max_gain_db": max_gain_db, "method": "remap"}
+    out.processing_history.append(f"remap_dispersion({name}, L_ref={L*100:.1f} cm, cap={max_gain_db:.0f} dB)")
+    return out
+
+
+def dispersion_input(ds: MWIDataset, algorithm_id: str, max_gain_db: float = 40.0) -> MWIDataset:
+    """What ``algorithm_id`` should read when automatic dispersion correction is on. ``ds`` is not changed."""
+    from mwi_lab.preprocessing.time_conversion import remake_time_signals
+
+    if algorithm_id in MODELS_DISPERSION or is_dispersion_corrected(ds):
+        return ds
+    check_dispersion(ds)
+    plain = replace(ds, time_signals=None, time=None, time_signal_kind="none", reference_time_signals=None)
+    return remake_time_signals(remap_dispersion(plain, max_gain_db), ds)

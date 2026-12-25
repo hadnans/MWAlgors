@@ -11,6 +11,7 @@ import io
 import json
 import os
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -107,6 +108,7 @@ def session_payload(
         "meta": meta,
         "dataset": state.dataset,
         "raw": state.raw_dataset,
+        "step_data": {s.uid: state.step_data[s.uid] for s in state.recipe() if s.uid in state.step_data},
         "result": state.last_result,
         "metrics": dict(state.last_metrics or {}),
     }
@@ -130,6 +132,8 @@ def write_payload(path: str | Path, payload: dict[str, Any]) -> Path:
             _write("dataset", *_pack(payload["dataset"]))
             if payload["raw"] is not None:
                 _write("raw", *_pack(payload["raw"]))
+            for uid, extra in (payload.get("step_data") or {}).items():
+                _write(f"step_{uid}", *_pack(extra))
         if payload["result"] is not None:
             values, arrays = _pack(payload["result"])
             ok, metrics = _json_safe(payload["metrics"])
@@ -153,8 +157,12 @@ def load_session(
     path: str | Path,
     state: AppState,
     plots: dict[str, MarkerPlotWidget],
+    before_markers: Optional[Callable[[], None]] = None,
 ) -> dict[str, Any]:
-    """Restore a .mwisession archive. The returned dict holds "extra" (grid, algorithm) for the window."""
+    """Restore a .mwisession archive. The returned dict holds "extra" (grid, algorithm) for the window.
+
+    ``before_markers`` draws the new data in ``plots``, so that the markers find their curves.
+    """
     p = Path(path)
     with zipfile.ZipFile(p, "r") as zf:
         meta = json.loads(zf.read("session.json").decode("utf-8"))
@@ -168,6 +176,11 @@ def load_session(
                 return values, {k: z[k] for k in z.files}
 
         current, raw, result = _read("dataset"), _read("raw"), _read("result")
+        step_data = {
+            uid: _unpack(MWIDataset, *stored)
+            for uid in (n[len("step_"):-len("_meta.json")] for n in zf.namelist() if n.startswith("step_") and n.endswith("_meta.json"))
+            if (stored := _read(f"step_{uid}")) is not None
+        }
 
     for r in reversed(meta.get("recent_files", [])):
         state.add_recent_file(r)
@@ -188,6 +201,7 @@ def load_session(
         first = _unpack(MWIDataset, *raw, name=p.stem) if raw is not None else ds
         forward = bool(meta.get("context_flags", {}).get("has_forward_model", False))
         state.restore_dataset(first, ds, forward_available=forward)
+        state.step_data.update(step_data)
     if result is not None:
         values, arrays = result
         metrics = values.pop("_metrics", {})
@@ -195,6 +209,8 @@ def load_session(
 
     markers_map = meta.get("markers_by_plot", {})
     state.markers_by_plot = markers_map
+    if before_markers is not None:
+        before_markers()
     for name, items in markers_map.items():
         plt = plots.get(name)
         if plt is not None and isinstance(items, list):

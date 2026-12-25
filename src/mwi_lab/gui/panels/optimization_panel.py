@@ -51,7 +51,7 @@ class OptimizationPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Parameter Optimization Laboratory",
-                "Sweep algorithm hyperparameters via grid, random, or GP-UCB optimization; inspect convergence and apply best config.",
+                "Try many settings of one algorithm and keep the best.",
             )
         )
 
@@ -104,7 +104,7 @@ class OptimizationPanel(QWidget):
         l_out.addWidget(self.txt_opt_out, 1)
 
         c_plt, l_plt = make_card("Convergence Trace (Objective vs Trial)")
-        self.plot_conv = MarkerPlotWidget(title="Optimization Convergence", x_label="Trial #", y_label="SCR", y_unit="dB")
+        self.plot_conv = MarkerPlotWidget(name="Optimization Convergence", x_label="Trial #", y_label="SCR", y_unit="dB")
         l_plt.addWidget(self.plot_conv, 1)
 
         split.addWidget(c_out)

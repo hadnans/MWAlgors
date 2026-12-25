@@ -199,6 +199,11 @@ def attach_reference(ds: MWIDataset, ref_ds: MWIDataset) -> MWIDataset:
         raise ValueError("Load the target scan (S-parameters) before the empty scan.")
     if ref_ds.S is None or ref_ds.frequencies is None:
         raise ValueError("The empty scan has no S-parameters.")
+    from mwi_lab.preprocessing.conditioning import resample_trace
+    from mwi_lab.preprocessing.propagation import is_dispersion_corrected
+
+    if is_dispersion_corrected(ds) != is_dispersion_corrected(ref_ds):
+        raise ValueError("Only one of the two scans is corrected for dispersion. Undo the correction, attach the empty scan, then correct.")
     extra = ds.metadata.get("extra_channels")
     if extra:
         from mwi_lab.core.channels import expand_channels
@@ -225,7 +230,7 @@ def attach_reference(ds: MWIDataset, ref_ds: MWIDataset) -> MWIDataset:
     ref = np.zeros_like(ds.S)
     for t, r, a, b in wanted:
         tr = ref_ds.S[a, b]
-        ref[t, r] = tr if same_grid else np.interp(f, fr, tr.real) + 1j * np.interp(f, fr, tr.imag)
+        ref[t, r] = tr if same_grid else resample_trace(f, fr, tr)[0]
 
     out = ds.copy()
     out.reference_S = ref

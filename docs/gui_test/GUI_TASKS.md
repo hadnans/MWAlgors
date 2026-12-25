@@ -6,7 +6,7 @@ Python: `.venv/Scripts/python.exe`. Pytest: `rtk pytest <files> -q --tb=short -x
 Never edit `algorithms/ core/ io/ geometry/ experiments/ export/ cli/`. Styling only in `gui/theme/`, with no inline hex colours. Keep the `tests/test_gui_compat_surface.py` aliases.
 
 ## G0 Build the text-only auditor (once)
-- [ ] Write `tools/gui_audit.py` (target ≤150 lines). Set `QT_QPA_PLATFORM=offscreen` and `QT_QPA_FONTDIR=C:\Windows\Fonts`, then build `MWILabMainWindow` from `mwi_lab.gui.app` the same way `tests/test_gui_smoke.py` does (`grep -n "MWILabMainWindow(" tests/test_gui_smoke.py`). Clear saved settings first (`LayoutStore().clear()`).
+- [x] (25 Dec 2026) Write `tools/gui_audit.py` (target ≤150 lines). Set `QT_QPA_PLATFORM=offscreen` and `QT_QPA_FONTDIR=C:\Windows\Fonts`, then build `MWILabMainWindow` from `mwi_lab.gui.app` the same way `tests/test_gui_smoke.py` does (`grep -n "MWILabMainWindow(" tests/test_gui_smoke.py`). Clear saved settings first (`LayoutStore().clear()`).
   It runs the audit in each **scenario** and prints one line per problem, `SCENARIO | CHECK | objectName/class(text) | detail`, then a final `TOTAL n`:
   - Scenarios: `default` (1420x880), `min` (1280x720), `console_toggled` (hide then show `dock_console`, exactly as the View menu does), `console_action` (run the "Open Console & Tasks Dock" palette lambda), `every workspace` (emit `shell.activity_bar.workspace_requested` for each id), plus `theme x density` (3x2, via the theme API; `grep -n "def apply_theme\|density" src/mwi_lab/gui/theme/*.py`).
   - Checks per visible widget (walk `win.findChildren(QWidget)`, skip hidden ones and those with zero size):
@@ -17,7 +17,7 @@ Never edit `algorithms/ core/ io/ geometry/ experiments/ export/ cli/`. Styling 
     5. `TEXT_CUT`: for `QAbstractButton`/`QLabel` without word-wrap, `fontMetrics().horizontalAdvance(text) + 16 > width()`.
     6. `OVERLAP`: two visible sibling widgets in the same layout whose geometries intersect.
     7. `BTN_ODD`: inside one `QHBoxLayout`, buttons with differing heights (> 4 px), or a lone button stretched over 60% of its row's width.
-    8. Global (once): `DUP_SHORTCUT` from `ActionRegistry` (`grep -n "class ActionRegistry" -A30 src/mwi_lab/gui/shell/actions.py`), `WORKSPACES != 7`, and `INLINE_HEX` = `grep -rnE "setStyleSheet\(.*#[0-9a-fA-F]{3,6}" src/mwi_lab/gui --include=*.py | grep -v gui/theme/`.
+    8. Global (once): `DUP_SHORTCUT` from `ActionRegistry` (`grep -n "class ActionRegistry" -A30 src/mwi_lab/gui/shell/actions.py`), `WORKSPACES != 8` (the seven and the Workbench), and `INLINE_HEX` = `grep -rnE "setStyleSheet\(.*#[0-9a-fA-F]{3,6}" src/mwi_lab/gui --include=*.py | grep -v gui/theme/`.
   - Flags: `--scenario NAME` and `--check NAME` filters, and `--max 40` to cap the lines printed. Exit code 1 if TOTAL > 0.
 
 ## G1 Baseline

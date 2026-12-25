@@ -10,9 +10,10 @@ from dataclasses import dataclass, field
 
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QTabWidget, QWidget
 
+from mwi_lab.gui import motion
 from mwi_lab.gui.shell.activity_bar import ActivityBar
 from mwi_lab.gui.shell.workspace import WorkspaceSpec
-from mwi_lab.gui.widgets import EmptyStateWidget, make_page_scrollable
+from mwi_lab.gui.widgets import EmptyStateWidget, make_page_scrollable, safe_text
 
 
 class LegacyStackView:
@@ -80,9 +81,19 @@ class Shell:
     def activate_workspace(self, workspace_id: str) -> None:
         if workspace_id not in self.workspace_index:
             return
+        changed = workspace_id != self.current_workspace
         self.workspace_stack.setCurrentIndex(self.workspace_index[workspace_id])
         self.current_workspace = workspace_id
         self.activity_bar.set_active(workspace_id)
+        if changed:
+            self.fade_page()
+
+    def current_page(self) -> QWidget | None:
+        tabs = self.tab_widgets.get(self.current_workspace)
+        return tabs.currentWidget() if tabs is not None else None
+
+    def fade_page(self) -> None:
+        motion.fade_in(self.workspace_stack, self.current_page())
 
 
 def build_shell(win: QWidget, workspaces: tuple[WorkspaceSpec, ...]) -> Shell:
@@ -108,7 +119,7 @@ def build_shell(win: QWidget, workspaces: tuple[WorkspaceSpec, ...]) -> Shell:
             for page in ws.pages:
                 panel = getattr(win, page.attr)
                 make_page_scrollable(panel)
-                tab_index = tabs.addTab(panel, page.title)
+                tab_index = tabs.addTab(panel, safe_text(page.title))
                 if page.legacy_index >= 0:
                     pages_by_legacy_index[page.legacy_index] = panel
                     tab_location_by_legacy_index[page.legacy_index] = (ws.id, tab_index)
@@ -135,6 +146,10 @@ def build_shell(win: QWidget, workspaces: tuple[WorkspaceSpec, ...]) -> Shell:
         workspace_index=workspace_index,
     )
     activity_bar.workspace_requested.connect(shell.activate_workspace)
+    for ws_id, tabs in tab_widgets.items():
+        tabs.currentChanged.connect(
+            lambda _index, wid=ws_id: shell.fade_page() if wid == shell.current_workspace else None
+        )
     return shell
 
 

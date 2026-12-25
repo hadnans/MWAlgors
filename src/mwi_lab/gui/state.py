@@ -7,15 +7,19 @@ notified exactly once per change.
 
 from __future__ import annotations
 
+import copy
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
+import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.core.fingerprint import dataset_fingerprint
 from mwi_lab.gui.paths import app_settings
+from mwi_lab.pipelines.recipe import Step, clear_recipe, fixed_step, get_recipe, set_recipe
 
 
 @dataclass
@@ -29,6 +33,25 @@ class BackgroundMedium:
     velocity_m_s: float  # phase velocity at f_ref
     dispersive: bool = True
     details: dict[str, Any] = field(default_factory=dict)
+
+
+UNDO_BYTES = 90 * 2**20  # when the copies for undo and redo need more, the older ones become recipes
+KEEP_UNDO, KEEP_REDO = 3, 1  # the newest ones that always stay copies, so that a few steps back are instant
+_PARKED = "undo_parked"
+
+
+def dataset_bytes(ds: MWIDataset) -> int:
+    return sum(v.nbytes for v in vars(ds).values() if isinstance(v, np.ndarray))
+
+
+def _park(ds: MWIDataset) -> MWIDataset:
+    """The same state without its arrays: name, history and recipe stay, the recipe makes the arrays again."""
+    light = copy.copy(ds)
+    for f in fields(ds):
+        if isinstance(getattr(ds, f.name), np.ndarray):
+            setattr(light, f.name, None)
+    light.metadata = {**ds.metadata, _PARKED: True}
+    return light
 
 
 class AppState(QObject):
@@ -47,6 +70,12 @@ class AppState(QObject):
         self.dataset: Optional[MWIDataset] = None
         self.undo_stack: list[MWIDataset] = []
         self.redo_stack: list[MWIDataset] = []
+        #: Extra data of recipe steps, by step uid: an attached empty scan, or the output of a fixed step.
+        self.step_data: dict[str, MWIDataset] = {}
+        #: Runs a recipe on the raw scan. Set by the main window; without it every undo state stays a copy.
+        self.rebuild: Optional[Callable[[list[Step]], MWIDataset]] = None
+        self._hash: tuple[tuple[int, int], str] = ((-1, 0), "")
+        self._known_hash: tuple[int, str] = (0, "")
         self.generation: int = 0
         self.last_result: Optional[ReconstructionResult] = None
         self.last_metrics: dict[str, Any] = {}
@@ -67,7 +96,37 @@ class AppState(QObject):
 
     def dataset_hash(self, dataset: Optional[MWIDataset] = None) -> str:
         """Compact fingerprint of a dataset (default: the active one) for result caching."""
-        return dataset_fingerprint(dataset if dataset is not None else self.dataset)
+        if dataset is not None and dataset is not self.dataset:
+            return dataset_fingerprint(dataset)
+        key = (self.generation, id(self.dataset))
+        if self._hash[0] != key:  # reading all samples takes a while, and every view asks for it
+            known, self._known_hash = self._known_hash, (0, "")
+            self._hash = (key, known[1] if known[0] == key[1] else dataset_fingerprint(self.dataset))
+        return self._hash[1]
+
+    def know_hash(self, ds: MWIDataset, value: str) -> None:
+        """The fingerprint of data that become active next, when a worker has already made it."""
+        self._known_hash = (id(ds), value)
+
+    # ---- memory of undo and redo ----
+    def _trim_history(self) -> None:
+        """Turn the oldest copies of a large scan into recipes until the rest fits in UNDO_BYTES."""
+        if self.rebuild is None or self.raw_dataset is None:
+            return
+        total = sum(dataset_bytes(ds) for ds in (*self.undo_stack, *self.redo_stack))
+        for stack, keep in ((self.redo_stack, KEEP_REDO), (self.undo_stack, KEEP_UNDO)):
+            for i in range(len(stack) - keep):
+                if total <= UNDO_BYTES:
+                    return
+                size = dataset_bytes(stack[i])
+                if size:
+                    stack[i] = _park(stack[i])
+                    total -= size
+
+    def _unpark(self, ds: MWIDataset) -> MWIDataset:
+        if not ds.metadata.get(_PARKED) or self.rebuild is None:
+            return ds
+        return self.rebuild(get_recipe(ds))
 
     # ---- forward model ----
     def _update_forward_model(self) -> None:
@@ -83,6 +142,9 @@ class AppState(QObject):
     def set_dataset(self, ds: Optional[MWIDataset], forward_available: bool = False, is_new_raw: bool = True) -> None:
         self.generation += 1
         if is_new_raw:
+            self.step_data = {}
+            if ds is not None:
+                clear_recipe(ds)  # a file exported by the app may carry the recipe of an earlier scan
             self.raw_dataset = ds.copy() if ds is not None else None
             self.undo_stack.clear()
             self.redo_stack.clear()
@@ -102,13 +164,59 @@ class AppState(QObject):
         """Adopt a saved scan: `raw` is what Reset to Raw returns to, `current` is shown."""
         self.set_dataset(raw, forward_available=forward_available, is_new_raw=True)
         self.set_dataset(current, forward_available=forward_available, is_new_raw=False)
+        self._adopt_unknown_steps()
 
-    def push_step(self, next_ds: MWIDataset) -> None:
+    def _adopt_unknown_steps(self) -> None:
+        """Data processed by an older version has no recipe: keep all of it as one fixed step."""
+        ds, raw = self.dataset, self.raw_dataset
+        if ds is None or raw is None or get_recipe(ds) or dataset_fingerprint(ds) == dataset_fingerprint(raw):
+            return
+        step = fixed_step(raw, ds)
+        self.step_data[step.uid] = ds.copy()
+        set_recipe(ds, [step])
+
+    def recipe(self) -> list[Step]:
+        """The steps that lead from the raw scan to the active data."""
+        return get_recipe(self.dataset)
+
+    def push_step(
+        self,
+        next_ds: MWIDataset,
+        steps: Optional[Sequence[Step]] = None,
+        data: Optional[Mapping[str, MWIDataset]] = None,
+    ) -> None:
+        """Make `next_ds` the active data. `steps` says how it was made from the current data.
+
+        Without `steps` the change is kept as one fixed step: visible in the recipe, but not editable.
+        """
+        steps, data = self._described(next_ds, steps, data)
+        self.replace_recipe(next_ds, [*self.recipe(), *steps], data)
+
+    def _described(
+        self, next_ds: MWIDataset, steps: Optional[Sequence[Step]], data: Optional[Mapping[str, MWIDataset]]
+    ) -> tuple[list[Step], dict[str, MWIDataset]]:
+        if steps is not None:
+            return list(steps), dict(data or {})
+        step = fixed_step(self.dataset, next_ds)
+        kept = next_ds.copy()
+        clear_recipe(kept)
+        return [step], {step.uid: kept}
+
+    def replace_recipe(
+        self, next_ds: MWIDataset, steps: Sequence[Step], data: Optional[Mapping[str, MWIDataset]] = None
+    ) -> None:
+        """Make `next_ds` the active data, made from the raw scan by exactly `steps`. One undo step."""
+        set_recipe(next_ds, steps)
+        self.step_data.update(data or {})
         self.generation += 1
         if self.dataset is not None:
             self.undo_stack.append(self.dataset.copy())
         self.redo_stack.clear()
+        self._trim_history()
         self.dataset = next_ds
+        if self.step_data:  # forget what neither undo nor the active data can reach
+            used = {s.uid for ds in (next_ds, *self.undo_stack) for s in get_recipe(ds)}
+            self.step_data = {uid: ds for uid, ds in self.step_data.items() if uid in used}
         self._update_forward_model()
         self.dataset_changed.emit(next_ds)
         self.history_changed.emit()
@@ -119,7 +227,8 @@ class AppState(QObject):
         self.generation += 1
         if self.dataset is not None:
             self.redo_stack.append(self.dataset.copy())
-        self.dataset = self.undo_stack.pop()
+        self.dataset = self._unpark(self.undo_stack.pop())
+        self._trim_history()
         self._update_forward_model()
         self.dataset_changed.emit(self.dataset)
         self.history_changed.emit()
@@ -131,7 +240,8 @@ class AppState(QObject):
         self.generation += 1
         if self.dataset is not None:
             self.undo_stack.append(self.dataset.copy())
-        self.dataset = self.redo_stack.pop()
+        self.dataset = self._unpark(self.redo_stack.pop())
+        self._trim_history()
         self._update_forward_model()
         self.dataset_changed.emit(self.dataset)
         self.history_changed.emit()
@@ -148,8 +258,10 @@ class AppState(QObject):
         self.generation += 1
         while len(self.undo_stack) > step_index:
             if self.dataset is not None:
-                self.redo_stack.append(self.dataset.copy())
+                self.redo_stack.append(self.dataset)
             self.dataset = self.undo_stack.pop()
+        self.dataset = self._unpark(self.dataset)
+        self._trim_history()
         self._update_forward_model()
         self.dataset_changed.emit(self.dataset)
         self.history_changed.emit()
@@ -185,6 +297,11 @@ class AppState(QObject):
         return True
 
     # ---- results ----
+    def result_is_stale(self) -> bool:
+        """True when the shown image was made from data that has changed since."""
+        made_from = (self.last_result.metadata or {}).get("dataset_hash") if self.last_result is not None else None
+        return made_from is not None and made_from != self.dataset_hash()
+
     def set_result(self, res: Optional[ReconstructionResult], metrics: Optional[dict[str, Any]] = None) -> None:
         self.last_result = res
         if metrics is not None:

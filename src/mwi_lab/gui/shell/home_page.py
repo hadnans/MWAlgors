@@ -68,12 +68,16 @@ class HomePage(QWidget):
                 "Quick Image", "Files to picture in one click (F6).", on_quick_image
             )
             sl.addWidget(self.btn_quick_image)
-        self.btn_open_file = make_primary_button("Open file...", "Touchstone, CSV, NPZ, MAT or HDF5.", on_open_file)
+        self.btn_open_file = make_secondary_button("Open file...", "Touchstone, CSV, NPZ, MAT or HDF5.", on_open_file)
         self.btn_open_folder = make_secondary_button(
             "Open folder of Touchstone...", "Assemble a multi-S2P folder.", on_open_folder
         )
         self.btn_open_session = make_secondary_button("Open session...", "Restore a .mwisession file.", on_open_session)
-        for b in (self.btn_open_file, self.btn_open_folder, self.btn_open_session):
+        self.btn_workbench = make_secondary_button(
+            "Workbench", "Every step from scan to image on one screen (Ctrl+8).",
+            lambda *_: on_show_step("workbench.recipe"),
+        )
+        for b in (self.btn_open_file, self.btn_open_folder, self.btn_open_session, self.btn_workbench):
             sl.addWidget(b)
         self.btn_restore = make_primary_button(
             "Restore unsaved work", "The app did not close normally last time.", lambda *_: self._on_restore()
@@ -81,7 +85,10 @@ class HomePage(QWidget):
         self.btn_restore.setVisible(False)
         self._on_restore: Callable[[], None] = lambda: None
         sl.addWidget(self.btn_restore)
-        sl.addWidget(QLabel("Demo datasets"))
+        lbl_demo = QLabel("Demo datasets")
+        lbl_demo.setProperty("role", "caption")
+        sl.addSpacing(6)
+        sl.addWidget(lbl_demo)
         self.btn_demo_point = make_secondary_button("Point scatterer", "Synthetic point scatterer.", on_demo_point)
         self.btn_demo_2d = make_secondary_button("2-D MoM phantom", "Synthetic 2-D MoM phantom.", on_demo_2d)
         self.btn_demo_tissue = make_secondary_button("Tissue phantom", "Dispersive tissue phantom.", on_demo_tissue)
@@ -99,10 +106,10 @@ class HomePage(QWidget):
         self.lst_recent = QListWidget()
         self.lst_recent.setToolTip("Click to open.")
         self.lst_recent.itemClicked.connect(self._on_recent_clicked)
-        self.lbl_no_recent = QLabel("No recent files yet.")
+        self.lbl_no_recent = QLabel("Files you open appear here.")
         self.lbl_no_recent.setProperty("role", "muted")
         rl.addWidget(self.lst_recent, 1)
-        rl.addWidget(self.lbl_no_recent)
+        rl.addWidget(self.lbl_no_recent, 0, Qt.AlignmentFlag.AlignTop)
         grid.addWidget(recent, 1, 1)
 
         # ---- Guide ----
@@ -156,6 +163,7 @@ class HomePage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, p)
             self.lst_recent.addItem(item)
         self.lbl_no_recent.setVisible(not recent_files)
+        self.lst_recent.setVisible(bool(recent_files))
 
     def _on_recent_clicked(self, item: QListWidgetItem) -> None:
         path = item.data(Qt.ItemDataRole.UserRole)

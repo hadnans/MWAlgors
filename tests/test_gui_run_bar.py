@@ -102,6 +102,8 @@ def test_cancelled_run_does_not_show_its_result(win, scan):
 def test_next_step_menu_runs_the_chosen_algorithm(win, scan):
     menu = win.algorithms_panel.btn_next_step.menu()
     menu.aboutToShow.emit()
+    headings = [a.text() for a in menu.actions() if not a.isEnabled()]
+    assert headings == ["Clean the signals", "Make an image", "Measure"]
     name = win.registry["bpa"].manifest.name
     next(a for a in menu.actions() if name in a.text()).trigger()
     assert win.tasks.wait_all(60)

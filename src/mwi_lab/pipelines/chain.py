@@ -12,15 +12,27 @@ from typing import Any, Optional
 from mwi_lab.algorithms.registry import RegisteredAlgorithm, run_entry
 from mwi_lab.core.compatibility import check_algorithm_compatibility
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
-from mwi_lab.core.fingerprint import stamp_result
+from mwi_lab.core.fingerprint import dataset_fingerprint, stamp_result
 from mwi_lab.experiments.manager import ExperimentManager
 from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.pipelines.builder import HybridPipeline, PipelineStage, contrast_enhance
 from mwi_lab.postprocessing.blobs import detect_targets
-from mwi_lab.preprocessing.time_conversion import sparam_to_time
+from mwi_lab.preprocessing.time_conversion import AUTO_TIME_SETTINGS, sparam_to_time
 
-_IFFT = {"mode": "bandpass", "pad_factor": 4, "keep_complex": True}
+_IFFT = AUTO_TIME_SETTINGS
 _BUILTIN_NAMES = {"contrast_enhance": "Contrast enhance (display only)", "detect_targets": "Detect targets"}
+#: Headings for the kinds of a step, in the order of a chain.
+KIND_HEADINGS = {
+    "transform": "Clean the signals", "image": "Make an image", "postprocess": "Work on the image", "analysis": "Measure",
+}
+
+
+def grouped_options(options: list["ChainOption"]) -> list[tuple[str, list["ChainOption"]]]:
+    """`options` under readable headings; steps that cannot run now come last, together."""
+    groups = [(head, [o for o in options if o.enabled and o.kind == kind]) for kind, head in KIND_HEADINGS.items()]
+    groups.append(("Other", [o for o in options if o.enabled and o.kind not in KIND_HEADINGS]))
+    groups.append(("Not possible now", [o for o in options if not o.enabled]))
+    return [(head, group) for head, group in groups if group]
 
 
 @dataclass
@@ -126,6 +138,8 @@ class ChainSession:
         elif option.kind == "image":
             self.record = self.manager.run_and_record(ds, self.domain, aid, params=params, context=self.context)
             out = self.result = self.record.result
+            # The chain works on a copy of `source`: that is the data the image belongs to.
+            self.result.metadata["dataset_hash"] = dataset_fingerprint(self.source)
             added.append(PipelineStage("reconstruction", aid, params))
         else:
             assert self.result is not None

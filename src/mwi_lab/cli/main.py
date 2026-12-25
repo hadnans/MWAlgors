@@ -16,7 +16,7 @@ from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.io.loader import load_dataset
 from mwi_lab.core.reciprocity import format_error
 from mwi_lab.io.multi_s2p import assemble_multi_s2p
-from mwi_lab.preprocessing.time_conversion import sparam_to_time
+from mwi_lab.preprocessing.time_conversion import auto_time
 from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
 
 console = Console()
@@ -124,7 +124,7 @@ def run_synthetic(
     )
     reg = build_algorithm_registry()
     if reg[algorithm].manifest.requires_domain == "time":
-        ds = sparam_to_time(ds, mode="bandpass", pad_factor=8, keep_complex=True)
+        ds = auto_time(ds)
 
     domain = ImagingDomain(x_range=(-0.08, 0.08), y_range=(-0.08, 0.08), nx=81, ny=81, phantom_radius_m=0.075)
     mgr = ExperimentManager(reg)
@@ -157,7 +157,7 @@ def validate_cmd(path: str) -> None:
 def channel_reduction_cmd(algorithms: str, counts: str) -> None:
     """Run a synthetic channel-reduction experiment."""
     ds = simulate_point_scatterers(targets=[PointScatterer(x=0.015, y=0.02)], n_antennas=36)
-    ds = sparam_to_time(ds, mode="bandpass", pad_factor=8, keep_complex=True)
+    ds = auto_time(ds)
     domain = ImagingDomain(x_range=(-0.08, 0.08), y_range=(-0.08, 0.08), nx=65, ny=65, phantom_radius_m=0.075)
     reg = build_algorithm_registry()
     df = run_channel_reduction_study(

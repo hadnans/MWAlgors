@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Callable, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.theme import color as theme_color
+from mwi_lab.core.scan_check import check_scan
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.widgets import (
     constrain_input,
@@ -61,7 +64,7 @@ class DataPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Data & Multi-S2P Assembler",
-                "Generate known-answer synthetic benchmarks or drag-and-drop / load Touchstone (.s1p-.sNp, .sxp), CSV, HDF5, MAT, or NPZ datasets.",
+                "Load a scan, or simulate one with a known answer.",
             )
         )
 
@@ -197,6 +200,12 @@ class DataPanel(QWidget):
         self.lbl_summary_badge.setWordWrap(True)
         r_lay.addWidget(self.lbl_summary_badge)
 
+        self.lbl_check = QLabel("")
+        self.lbl_check.setWordWrap(True)
+        self.lbl_check.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_check.setVisible(False)
+        r_lay.addWidget(self.lbl_check)
+
         self.txt_data_info = QPlainTextEdit()
         self.txt_data_info.setReadOnly(True)
         self.txt_data_info.setPlaceholderText(
@@ -208,13 +217,13 @@ class DataPanel(QWidget):
         self.tbl_files.setHorizontalHeaderLabels(["File", "Reflection", "Transmission", "Cable Check"])
         self.tbl_files.verticalHeader().setVisible(False)
         self.tbl_files.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tbl_files.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for _c in (1, 2, 3):
+        self.tbl_files.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for _c in (0, 2, 3):  # the file name stays readable
             self.tbl_files.horizontalHeader().setSectionResizeMode(_c, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_files.setVisible(False)
         r_lay.addWidget(self.tbl_files, 1)
 
-        splitter.addWidget(make_scroll_column(left_inner))
+        splitter.addWidget(make_scroll_column(left_inner, fit=True))
         splitter.addWidget(right_card)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -239,13 +248,18 @@ class DataPanel(QWidget):
             for j, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if j == 3:
-                    item.setForeground(QColor("#F59E0B" if status.startswith("WARN") else "#22C55E"))
+                    item.setForeground(QColor(theme_color("warning" if status.startswith("WARN") else "success")))
                     item.setToolTip(status)
                 self.tbl_files.setItem(i, j, item)
         self.tbl_files.setVisible(bool(recs))
 
     def refresh_summary(self, ds: Optional[MWIDataset]) -> None:
         self._refresh_file_table(ds)
+        found = check_scan(ds) if ds is not None else []
+        marks = {"ok": ("●", theme_color("success")), "warn": ("▲", theme_color("warning")), "bad": ("✖", theme_color("error"))}
+        self.lbl_check.setText("<b>Can this scan make an image?</b><br>" + "<br>".join(
+            f'<span style="color:{marks[lv][1]}">{marks[lv][0]}</span> {html.escape(text)}' for lv, text in found))
+        self.lbl_check.setVisible(bool(found))
         if ds is None:
             self.lbl_summary_badge.setText("No dataset loaded")
             return

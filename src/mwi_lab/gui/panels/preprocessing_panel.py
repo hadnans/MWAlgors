@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QToolButton,
     QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -26,7 +27,9 @@ from PySide6.QtWidgets import (
 from mwi_lab.pipelines.history_names import friendly_step
 from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.gui.panels.conditioning_view import ConditioningView
 from mwi_lab.gui.plotting import MarkerPlotWidget
+from mwi_lab.gui.theme import set_icon
 from mwi_lab.gui.widgets import (
     add_form_row,
     EmptyStateWidget,
@@ -68,6 +71,8 @@ class PreprocessingPanel(QWidget):
         on_open_calibration: Optional[Callable[[], None]] = None,
         on_load_empty_ref: Optional[Callable[[], None]] = None,
         on_go_to_data: Optional[Callable[[], None]] = None,
+        on_conditioning_update: Optional[Callable[..., None]] = None,
+        on_conditioning_apply: Optional[Callable[..., None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -79,7 +84,7 @@ class PreprocessingPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Preprocessing Laboratory",
-                "Configure background medium, spectral windowing, clutter subtraction, calibration, frequency-to-time conversion, and time gating.",
+                "Clean the signals before you make an image.",
             )
         )
 
@@ -261,26 +266,28 @@ class PreprocessingPanel(QWidget):
         f_ext.setSpacing(8)
         f_ext.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.cb_extra_op = QComboBox()
-        self.cb_extra_op.addItems([
-            "remove_frequency_outliers",
-            "resample_uniform_frequency",
-            "detrend_linear_phase",
-            "normalize_channel_amplitudes",
-            "compute_hilbert_envelope",
-            "pulse_compression_matched_filter",
-            "wavelet_denoise_dataset",
-        ])
-        self.cb_extra_op.setToolTip("Additional frequency/time signal conditioning operators from the engine.")
+        for label, name, tip in (
+            ("Remove spikes", "remove_frequency_outliers", "Replace single frequency points that jump away from their neighbours."),
+            ("Even frequency steps", "resample_uniform_frequency", "Needed before the time conversion if the steps are uneven."),
+            ("Align echoes to zero", "detrend_linear_phase", "Moves the strongest echo of every channel to time zero. The distances are lost: not before imaging."),
+            ("Same level in all channels", "normalize_channel_amplitudes", "Scale every channel to the same strength."),
+            ("Echo envelope", "compute_hilbert_envelope", "Time signals: keep the strength, drop the oscillation."),
+            ("Pulse compression", "pulse_compression_matched_filter", "Time signals: correlate with the expected pulse."),
+            ("Wavelet denoising", "wavelet_denoise_dataset", "Time signals: remove weak random detail."),
+        ):
+            self.cb_extra_op.addItem(label, name)
+            self.cb_extra_op.setItemData(self.cb_extra_op.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+        self.cb_extra_op.setToolTip("One more step on the signals. Point at an entry in the list to see what it does.")
         constrain_input(self.cb_extra_op, 180, 240)
-        add_form_row(f_ext, "Operator", self.cb_extra_op)
+        add_form_row(f_ext, "Step", self.cb_extra_op)
         l_ext.addLayout(f_ext)
         self.btn_extra_op = make_secondary_button(
-            "Run Operator",
-            "Apply selected conditioning operator as an undoable dataset step.",
-            lambda: on_extra_op(self.cb_extra_op.currentText()) if on_extra_op else None,
+            "Apply Step",
+            "Apply the chosen step. Undo takes it back.",
+            lambda: on_extra_op(self.cb_extra_op.currentData()) if on_extra_op else None,
         )
         self.btn_calibration = make_secondary_button(
-            "VNA Calibration / De-embed...",
+            "VNA Calibration...",
             "Open SOLT, TRL, 2x-Thru, AFR, and Reference Plane Extension dialog.",
             on_open_calibration,
         )
@@ -289,7 +296,9 @@ class PreprocessingPanel(QWidget):
         for card in (c_ref, c_bg, c_ft):
             left_lay.addWidget(card)
         self.btn_advanced = QToolButton()
-        self.btn_advanced.setText("▸ Advanced: windowing, gating, conditioning, calibration")
+        self.btn_advanced.setText("More: window, gate, calibration")
+        self.btn_advanced.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        set_icon(self.btn_advanced, "chevron-right")
         self.btn_advanced.setCheckable(True)
         self.box_advanced = QWidget()
         advanced_lay = QVBoxLayout(self.box_advanced)
@@ -336,7 +345,13 @@ class PreprocessingPanel(QWidget):
 
         # Step parameters live in the properties dock; the centre is plot-first.
         self._props = make_scroll_column(left_inner, 320)
-        main_lay.addWidget(right_split, 1)
+        self.center_tabs = QTabWidget()
+        self.center_tabs.setDocumentMode(True)
+        self.center_tabs.addTab(right_split, "Signal and history")
+        self.conditioning = ConditioningView(on_conditioning_update, on_conditioning_apply)
+        self.center_tabs.addTab(self.conditioning, "Clean and calibrate")
+        self.center_tabs.setCurrentWidget(self.conditioning)
+        main_lay.addWidget(self.center_tabs, 1)
 
         self._body_stack.addWidget(main_page)
         root.addWidget(self._body_stack, 1)
@@ -353,7 +368,7 @@ class PreprocessingPanel(QWidget):
 
     def _toggle_advanced(self, shown: bool) -> None:
         self.box_advanced.setVisible(shown)
-        self.btn_advanced.setText(("▾" if shown else "▸") + self.btn_advanced.text()[1:])
+        set_icon(self.btn_advanced, "chevron-down" if shown else "chevron-right")
 
     def bg_mode(self) -> str:
         """Internal name of the chosen subtraction method."""
@@ -383,6 +398,7 @@ class PreprocessingPanel(QWidget):
             self.sp_er_bg.blockSignals(True)
             self.sp_er_bg.setValue(float(ds.permittivity_bg))
             self.sp_er_bg.blockSignals(False)
+        self.conditioning.set_dataset(ds)
         self.lst_history.clear()
         self.plot_preview.clear_curves()
         self.btn_undo.setEnabled(can_undo)
