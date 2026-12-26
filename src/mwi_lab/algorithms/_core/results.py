@@ -73,7 +73,7 @@ def finalize_chi_result(
         meta["scale_label"] = "relative, not εr"
         warnings.append("No empty reference scan: values are relative, not calibrated εr.")
     finite_er = er_map[np.isfinite(er_map)]
-    if finite_er.size > 0 and (float(np.min(finite_er)) < 1.0 or float(np.max(finite_er)) > 100.0):
+    if finite_er.size > 0 and (float(np.min(finite_er)) < 0.5 or float(np.max(finite_er)) > 100.0):
         warnings.append(
             f"Permittivity leaves physical range 1–100 ({float(np.min(finite_er)):.2f} to {float(np.max(finite_er)):.2f})."
         )

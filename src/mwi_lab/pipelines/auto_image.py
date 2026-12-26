@@ -98,7 +98,7 @@ def auto_image(
                     f"Drift-aware subtraction applied (removed {100.0 * float(rep.get('drift_removed_frac', 0.0)):.0f}% drift energy)."
                 )
             else:
-                reasons.append("Subtracted the empty reference scan.")
+                reasons.append("Subtracted the empty scan.")
         except Exception as exc:
             advice.append(f"Empty-scan subtraction skipped: {exc}")
     elif not has_subtraction(work_ds):

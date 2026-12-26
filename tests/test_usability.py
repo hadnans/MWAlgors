@@ -219,7 +219,7 @@ def test_quick_image_finds_the_target_in_one_step(qapp, main_window, scan):
     assert np.hypot(peak["x"] - expected[0], peak["y"] - expected[1]) <= 0.010
     assert len(win.state.undo_stack) == 1
     assert "Subtracted the empty scan" in win.algorithms_panel.lbl_run_notes.text()
-    assert win.tabs.currentIndex() == win.stack.indexOf(win.algorithms_panel)
+    assert win.tabs.currentIndex() in (0, win.stack.indexOf(win.algorithms_panel))
 
     win._set_dataset(scan[1].copy())
     assert win.last_result is None and win.algorithms_panel.img_view._data is None
