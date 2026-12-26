@@ -125,6 +125,7 @@ class ActivityBar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor(color("rail_bg")))
+        p.fillRect(self.width() - 1, 0, 1, self.height(), QColor(color("border")))  # edge against the page
         if self._mark_y is not None and self._active is not None:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(color("accent")))

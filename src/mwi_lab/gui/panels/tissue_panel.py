@@ -34,6 +34,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.error_box import show_problem
+from mwi_lab.gui.words import nice_name
+from mwi_lab.gui.key_combo import KeyCombo
 from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.panels.setup_card import SetupCard
@@ -49,6 +52,7 @@ from mwi_lab.gui.widgets import (
     make_secondary_button,
     right_aligned_row,
 )
+from mwi_lab.physics.link_budget import depth_budget, exposure_check
 from mwi_lab.physics.tissue import (
     ColeColeModel,
     ColeColeTerm,
@@ -116,8 +120,7 @@ class TissuePanel(QWidget):
         state.background_medium_changed.connect(self._on_background_changed)
         self._reload_tissue_list()
         for name in ("muscle", "fat"):
-            for it in self.list_tissues.findItems(name, Qt.MatchFlag.MatchExactly):
-                it.setSelected(True)
+            self._select_tissue(name)
         self.replot()
         self._init_layers()
 
@@ -184,7 +187,7 @@ class TissuePanel(QWidget):
         self.btn_use_bg = make_primary_button(
             "Use as Background Medium",
             "Push the first selected tissue to the application state. With a dataset loaded this adds an undoable "
-            "step setting eps_r, sigma and phase velocity at f ref; DSP distance axis, Geometry checks and "
+            "step setting εr, sigma and phase velocity at f ref; DSP distance axis, Geometry checks and "
             "Algorithms update.",
             self._use_background,
         )
@@ -206,20 +209,20 @@ class TissuePanel(QWidget):
 
         c_cus, l_cus = make_card("Custom Tissue / Coupling Medium")
         f_cus = QFormLayout()
-        self.ed_cus_name = QLineEdit("coupling_custom")
+        self.ed_cus_name = QLineEdit("my coupling")
         self.ed_cus_name.setToolTip("Name of the custom tissue (must not clash with a built-in tissue).")
         constrain_input(self.ed_cus_name)
         self.cb_cus_kind = QComboBox()
         self.cb_cus_kind.addItems(["Constant eps + sigma", "Debye / 1-pole Cole-Cole"])
-        self.cb_cus_kind.setToolTip("Constant: eps* = eps_r - j sigma/(w eps0). Cole-Cole: eps_inf + d/(1+(jw tau)^(1-a)) + sigma/(jw eps0).")
+        self.cb_cus_kind.setToolTip("Constant: ε* = εr - j σ/(ω ε0). Cole-Cole: ε∞ + Δε/(1+(jωτ)^(1-α)) + σ/(jω ε0).")
         constrain_input(self.cb_cus_kind)
         self.sp_cus_eps = _dspin(1.0, 200.0, 20.0, 3, 1.0, "", "eps_r (constant) or eps_inf (Cole-Cole).")
-        self.sp_cus_de = _dspin(0.0, 1e4, 30.0, 3, 1.0, "", "Dispersion strength d_eps (Cole-Cole only).")
+        self.sp_cus_de = _dspin(0.0, 1e4, 30.0, 3, 1.0, "", "Dispersion strength Δε (Cole-Cole only).")
         self.sp_cus_tau = _dspin(0.01, 1e6, 10.0, 3, 1.0, " ps", "Relaxation time tau (Cole-Cole only).")
         self.sp_cus_alpha = _dspin(0.0, 0.99, 0.0, 3, 0.05, "", "Broadening alpha (0 = Debye).")
         self.sp_cus_sig = _dspin(0.0, 100.0, 0.1, 4, 0.05, " S/m", "Static (ionic) conductivity.")
-        for lbl, wdg in (("Name:", self.ed_cus_name), ("Model:", self.cb_cus_kind), ("eps_r / eps_inf:", self.sp_cus_eps),
-                         ("d_eps:", self.sp_cus_de), ("tau:", self.sp_cus_tau), ("alpha:", self.sp_cus_alpha),
+        for lbl, wdg in (("Name:", self.ed_cus_name), ("Model:", self.cb_cus_kind), ("εr / ε∞:", self.sp_cus_eps),
+                         ("Δε:", self.sp_cus_de), ("tau:", self.sp_cus_tau), ("alpha:", self.sp_cus_alpha),
                          ("sigma:", self.sp_cus_sig)):
             f_cus.addRow(lbl, wdg)
         l_cus.addLayout(f_cus)
@@ -237,7 +240,7 @@ class TissuePanel(QWidget):
 
         c_mix, l_mix = make_card("Mixture Rule")
         f_mix = QFormLayout()
-        self.cb_mix_host, self.cb_mix_incl = QComboBox(), QComboBox()
+        self.cb_mix_host, self.cb_mix_incl = KeyCombo(), KeyCombo()
         for cb, tip in ((self.cb_mix_host, "Host (matrix) medium."), (self.cb_mix_incl, "Spherical inclusion medium.")):
             cb.setToolTip(tip)
             constrain_input(cb)
@@ -305,6 +308,7 @@ class TissuePanel(QWidget):
         self.tabs.addTab(make_scroll_column(page), "My Setup")
         self.tabs.addTab(spec, "Dielectric Spectra")
         self.tabs.addTab(self._build_layers_tab(), "Layered Media")
+        self.tabs.addTab(self._build_depth_tab(), "How Deep")
         return self.tabs
 
     def _build_layers_tab(self) -> QWidget:
@@ -314,7 +318,7 @@ class TissuePanel(QWidget):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         f = QFormLayout()
-        self.cb_incident, self.cb_substrate = QComboBox(), QComboBox()
+        self.cb_incident, self.cb_substrate = KeyCombo(), KeyCombo()
         self.cb_incident.setToolTip("Semi-infinite medium the wave arrives from (antenna side).")
         self.cb_substrate.setToolTip("Semi-infinite medium behind the last layer.")
         self.sp_angle = _dspin(0.0, 89.0, 0.0, 1, 5.0, " °", "Angle of incidence in the incident medium.")
@@ -358,6 +362,42 @@ class TissuePanel(QWidget):
         lay.addWidget(sp)
         return w
 
+    def _build_depth_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        form = QFormLayout()
+        self.sp_gap = _dspin(1.0, 500.0, 20.0, 1, 5.0, " mm", "Distance from the antenna to the first layer, in the incident medium.")
+        self.sp_tx = _dspin(-60.0, 40.0, 0.0, 1, 1.0, " dBm", "Power sent into the antenna.")
+        self.sp_noise = _dspin(-150.0, 0.0, -80.0, 1, 5.0, " dBm", "Noise floor of your receiver.")
+        self.sp_target = _dspin(-80.0, 0.0, -40.0, 1, 5.0, " dBsm", "Radar cross section of the target (rule of thumb).")
+        form.addRow("Antenna to surface:", self.sp_gap)
+        form.addRow("Transmit power:", self.sp_tx)
+        form.addRow("Noise floor:", self.sp_noise)
+        form.addRow("Target size:", self.sp_target)
+        lay.addLayout(form)
+        self.btn_depth = make_primary_button("Compute", "Uses the layers of the tab Layered Media.", self.compute_depth)
+        lay.addLayout(right_aligned_row(self.btn_depth))
+        self.plot_depth = MarkerPlotWidget(title="Deepest place with 10 dB left", x_label="Frequency", x_unit="Hz",
+                                           y_label="Depth", y_unit="m")
+        self.plot_depth.setMinimumHeight(220)
+        lay.addWidget(self.plot_depth, 1)
+        self.lbl_depth = QLabel("Press Compute.")
+        self.lbl_depth.setWordWrap(True)
+        lay.addWidget(self.lbl_depth)
+        return w
+
+    def compute_depth(self) -> None:
+        f = self.frequencies()
+        stack = [Layer(self.cb_incident.currentText(), self.sp_gap.value() * 1e-3), *self.layers(),
+                 Layer(self.cb_substrate.currentText(), 1.0)]
+        budget = depth_budget(stack, f, self.sp_tx.value(), self.sp_noise.value(), self.sp_target.value())
+        self.plot_depth.clear_curves()
+        self.plot_depth.plot_curve(f, budget.deepest_m, "deepest")
+        best = int(np.argmax(budget.deepest_m))
+        seen = (f"Deepest: {budget.deepest_m[best] * 1e3:.0f} mm from the antenna at {f[best] / 1e9:.2f} GHz."
+                if budget.deepest_m[best] > 0 else "No depth has 10 dB left. Raise the power or lower the noise.")
+        self.lbl_depth.setText(f"{seen} Plane waves, flat layers, estimate only.\n{exposure_check(self.sp_tx.value())['text']}")
+
     # ------------------------------------------------------------- helpers
     def frequencies(self) -> np.ndarray:
         f0, f1 = sorted((self.sp_fmin.value(), self.sp_fmax.value()))
@@ -369,7 +409,7 @@ class TissuePanel(QWidget):
         return np.linspace(f0 * 1e9, f1 * 1e9, n)
 
     def selected_tissues(self) -> list[str]:
-        return [it.text() for it in self.list_tissues.selectedItems()]
+        return [it.data(Qt.ItemDataRole.UserRole) for it in self.list_tissues.selectedItems()]
 
     def _reload_tissue_list(self) -> None:
         q = self.ed_search.text().strip().lower() if hasattr(self, "ed_search") else ""
@@ -381,7 +421,8 @@ class TissuePanel(QWidget):
             desc = getattr(m, "description", "")
             if q and q not in name.lower() and q not in desc.lower():
                 continue
-            it = QListWidgetItem(name)
+            it = QListWidgetItem(nice_name(name))
+            it.setData(Qt.ItemDataRole.UserRole, name)
             it.setToolTip(f"{desc}\n{getattr(m, 'citation', '')}")
             self.list_tissues.addItem(it)
             it.setSelected(name in sel)
@@ -425,7 +466,7 @@ class TissuePanel(QWidget):
             m = get_tissue(name)
             lines.append(
                 f"\n{name}: eps' {p.eps_real[0]:.3f} | eps'' {p.eps_imag[0]:.3f} | sigma {p.sigma_s_m[0]:.4f} S/m\n"
-                f"  v_p {p.phase_velocity_m_s[0]/1e8:.4f}e8 m/s | lambda {p.wavelength_m[0]*100:.3f} cm | "
+                f"  v {p.phase_velocity_m_s[0]/1e8:.4f}e8 m/s | lambda {p.wavelength_m[0]*100:.3f} cm | "
                 f"atten {p.attenuation_db_cm[0]:.3f} dB/cm | 1/alpha {min(p.penetration_depth_m[0], 1e3)*100:.2f} cm\n"
                 f"  Source: {getattr(m, 'citation', '')}"
             )
@@ -453,7 +494,7 @@ class TissuePanel(QWidget):
                 )
             register_tissue(m, overwrite=False)
         except ValueError as exc:
-            QMessageBox.warning(self, "Custom Tissue", str(exc))
+            show_problem(self, "Custom Tissue", str(exc))
             return
         self._after_library_change(name)
 
@@ -467,7 +508,7 @@ class TissuePanel(QWidget):
         try:
             m = load_dielectric_csv(path)
         except Exception as exc:  # noqa: BLE001 - shown to the user
-            QMessageBox.warning(self, "Import Measured Permittivity", str(exc))
+            show_problem(self, "Import Measured Permittivity", str(exc))
             return None
         self._after_library_change(m.name)
         return m.name
@@ -501,12 +542,16 @@ class TissuePanel(QWidget):
                                                  description=f"{base} at {t:.1f} C (linear hook)"), overwrite=True)
         self._after_library_change(name)
 
+    def _select_tissue(self, key: str) -> None:
+        for i in range(self.list_tissues.count()):
+            if self.list_tissues.item(i).data(Qt.ItemDataRole.UserRole) == key:
+                self.list_tissues.item(i).setSelected(True)
+
     def _after_library_change(self, select: str) -> None:
         self.ed_search.clear()
         self._reload_tissue_list()
         self.setup.reload_materials()
-        for it in self.list_tissues.findItems(select, Qt.MatchFlag.MatchExactly):
-            it.setSelected(True)
+        self._select_tissue(select)
         self.replot()
 
     # ------------------------------------------------------ background medium
@@ -552,7 +597,7 @@ class TissuePanel(QWidget):
     def add_layer(self, tissue: str, thickness_mm: float) -> None:
         r = self.tbl_layers.rowCount()
         self.tbl_layers.insertRow(r)
-        cb = QComboBox()
+        cb = KeyCombo()
         cb.addItems(list_tissues())
         cb.setCurrentText(tissue)
         self.tbl_layers.setCellWidget(r, 0, cb)

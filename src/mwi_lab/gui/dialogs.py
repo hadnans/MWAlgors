@@ -539,6 +539,12 @@ class ShortcutsHelpDialog(QDialog):
         self.lbl_none.setVisible(not any(fits))
 
 
+def optional_parts() -> str:
+    from mwi_lab.gui.shell.status_bar import HAS_TORCH, HAS_XGBOOST
+
+    return f"PyTorch {'yes' if HAS_TORCH else 'no'}, XGBoost {'yes' if HAS_XGBOOST else 'no'}"
+
+
 class AboutDialog(QDialog):
     """Version numbers, ready to copy into a bug report."""
 
@@ -552,6 +558,7 @@ class AboutDialog(QDialog):
             ("mwi_lab", __version__), ("Python", platform.python_version()), ("Qt for Python", PYSIDE_VERSION),
             ("NumPy", np.__version__), ("SciPy", scipy.__version__), ("scikit-rf", rf.__version__),
             ("System", f"{platform.system()} {platform.release()}"),
+            ("Optional parts", optional_parts()),
         ]
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)

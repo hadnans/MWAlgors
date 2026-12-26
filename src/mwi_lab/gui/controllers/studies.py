@@ -11,7 +11,11 @@ import json
 
 from PySide6.QtWidgets import QMessageBox
 
+from mwi_lab.gui.error_box import show_problem
+from mwi_lab.gui.words import nice_name
+from mwi_lab.experiments.benchmark import QUICK, run_one
 from mwi_lab.experiments.manager import run_channel_reduction_study
+from mwi_lab.gui.antenna_fidelity_window import AntennaFidelityWindow
 from mwi_lab.pipelines.recipe import Step
 from mwi_lab.preprocessing.time_conversion import AUTO_TIME_SETTINGS, auto_time
 from mwi_lab.recommender.assistant import RecommenderQuery, recommend_algorithms
@@ -21,6 +25,50 @@ from mwi_lab.gui.controllers._common import os_headless
 
 class StudiesController:
     """Comparison, channel reduction, parameter optimization, the ML / DL lab and the recommender."""
+
+    # ---- Benchmark ----
+    def _on_run_quick_benchmark(self) -> None:
+        view = self.comparison_panel.benchmark_view
+        jobs = [(a, c, s) for a in QUICK["algorithms"] for c in QUICK["cases"] for s in QUICK["seeds"]]
+
+        def task(task_context: Any = None) -> dict:
+            rows = []
+            for i, job in enumerate(jobs):
+                if task_context is not None:
+                    task_context.check_cancelled()
+                    task_context.progress(int(100 * i / len(jobs)), f"Benchmark: {job[0]}, {job[1]}")
+                rows.append(run_one(job))
+            return {"rows": rows}
+
+        def done(result: dict) -> None:
+            view.set_running(False)
+            if len(result["rows"]) == len(jobs):
+                view.show_result(result)
+            else:
+                view.lbl.setText("Stopped. Press Run quick test to start again.")
+
+        view.set_running(True)
+        self._benchmark_task = self._run_async(task, done, label="Benchmark...", guard_dataset=False)
+
+    def _on_stop_benchmark(self) -> None:
+        if getattr(self, "_benchmark_task", None) is not None:
+            self.tasks.cancel(self._benchmark_task)
+        view = self.comparison_panel.benchmark_view
+        view.set_running(False)
+        view.lbl.setText("Stopped. Press Run quick test to start again.")
+
+    # ---- Antennas ----
+    def _on_compare_antennas(self) -> Any:
+        """One window; a second call brings it to the front."""
+        win = getattr(self, "_antenna_window", None)
+        if win is None:
+            win = self._antenna_window = AntennaFidelityWindow(lambda: self.dataset, self._run_async, self)
+        else:
+            win.refresh_sources()
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return win
 
     # ---- Comparison & Channel Reduction Actions ----
     def _on_run_multi_compare(self) -> None:
@@ -43,7 +91,11 @@ class StudiesController:
         algos = [a for a in algos if a in self.registry]
 
         def _task(task_context: Any = None) -> Any:
-            return self.experiment_mgr.run_many(ds, domain, algos, context=ctx, task_context=task_context)
+            out = self.experiment_mgr.run_many(ds, domain, algos, context=ctx, task_context=task_context)
+            for _, rec, _err in out:
+                if rec is not None:
+                    self._grade_picture(rec.result, ds, domain)
+            return out
 
         def _done(out: Any) -> None:
             self.comparison_panel.btn_multi_cancel.setEnabled(False)
@@ -51,6 +103,7 @@ class StudiesController:
             failed = [(aid, err) for aid, rec, err in out if rec is None]
             self.comparison_panel.refresh_history(self.experiment_mgr.records)
             self._comparison_done = True
+            self.algorithms_panel.strip.set_records(self.experiment_mgr.records)
             self.comparison_panel.show_multi_comparison(
                 recs, db_floor=self.algorithms_panel.sp_db_floor.value(), failures=failed
             )
@@ -63,7 +116,7 @@ class StudiesController:
         self._compare_task_id = self._run_async(
             _task,
             _done,
-            f"Comparing {len(algos)} algorithms ({', '.join(algos)})...",
+            f"Comparing {len(algos)} algorithms ({', '.join(map(nice_name, algos))})...",
             trigger_widgets=[self.comparison_panel.btn_multi_cmp],
             guard_dataset=True,
         )
@@ -115,7 +168,7 @@ class StudiesController:
             grid = json.loads(self.optimization_panel.ed_opt_grid.text())
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Invalid JSON", str(exc))
+                show_problem(self, "Invalid JSON", str(exc))
             return
         from mwi_lab.optimization.sweeps import run_parameter_sweep
 
@@ -224,7 +277,7 @@ class StudiesController:
             self.recommender_panel.txt_rec.setPlainText("No compatible algorithms for current dataset and objective.")
             return
         lines = [
-            f"[{r.fit_score}] {r.name} ({r.algorithm_id}) — {r.compatibility_status}\n"
+            f"[{r.fit_score}] {r.name} — {r.compatibility_status}\n"
             f"  Why: {r.why_it_fits}\n  Needs: {r.requirements}\n  Limits: {r.limitations}"
             for r in recs
         ]

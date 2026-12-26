@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Picture first, plain words, trust at a glance (`ENHANCEMENT_PLAN.md`)
+- 9.1 Algorithms page: the picture is the main thing, numbers in a second tab; Quick Image opens the Workbench.
+- 9.11 Methods, tissues and antennas are shown by their plain names; errors open in a readable box.
+- 9.12 Page repairs: empty plots say what to do, "Empty scan" card, parameter sweep fields, more table rows.
+- 9.3 Every picture says Supported, Weak or Not supported, with a ring at a trusted spot and grey below chance. The Geometry step is green only for positions from a file or entered by you.
+- 9.7 "Why?" beside a weak grade lists the reasons with a fix each; the next-step bar shows the first.
+- 9.4 Antennas and phantom outline on the picture, 2 mm pixels when fast, tabs for spots, paths at a spot and focus.
+- 9.14 "Report" beside the picture writes HTML and PDF with grade and reasons; sessions keep the last 20 runs.
+- 9.6 Comparison page: pictures first on one colour scale, strip of last pictures with pins, "Where do they agree".
+
+### Antenna fidelity, honest benchmark statistics, depth estimate (`SONNET_IMPROVEMENT_PLAN.md`: A1, A2, A3, C1, D1)
+- A1 Fidelity straight from spectra, a fidelity matrix and the delay spread (`metrics/fidelity.py`).
+- A2 Compare the antennas of a loaded scan (`metrics/antenna_fidelity.py`); no window yet.
+- A3 Read single-antenna `.s2p` files and compare them.
+- C1 95 % ranges, paired tests and a ranking with shared ranks (`experiments/benchmark_stats.py`).
+- D1 Depth budget and exposure estimate (`physics/link_budget.py`), new tab "How Deep" on the tissue page.
+- A4 Window "Compare antennas" (View menu, and a button on the S-parameter Analysis tab).
+- B1 PSF tab: one row of settings, the rest under "More settings", a larger picture.
+- C2 Benchmark runs fast methods on 20 scans and can write a report; new command `mwi-lab benchmark`.
+- D2 Compare two scans of the same thing (`metrics/repeatability.py`); not shown in the program yet.
+- A5 Fidelity tab: compares with the most typical curve or an ideal pulse with the scan's band, correct path difference, antennas counted from 1; the lab report uses the same numbers.
+- A6: `mwi-lab antennas FOLDER_OR_FILES` compares antennas on the command line.
+- B2-B4: the PSF picture names its false echo, the cuts show the possible curve, one list of numbers.
+- B5: Compare on the PSF tab shows names, a spot-against-false-echo plot and "Show together".
+- B6: PSF can send the wave through a tissue and use the measured antenna response.
+- B7: PSF uses theme colours, empty plots say what to press, CSV save, old results are cleared.
+- C3: `experiments/benchmark_sweep.py` finds where a method breaks.
+- C4: Comparison page has a Benchmark tab.
+- D3: `experiments/detectability.py` gives the smallest target that can be found.
+- D4: `experiments/antenna_study.py` compares two antenna sets position by position.
+- D5: "Measure medium" also says which tissues the phantom is like.
+- A7: `tools/study_fidelity.py` relates antenna likeness to picture quality.
+- E1: import page has a measurement checklist.
+- E2: Enter starts computations, Esc stops background ones, comparison pictures come first, plainer DSP labels and error windows.
+
 ### Repaired DMAS, no silent failures, better Quick Image (`ENHANCEMENT_PLAN.md`: 0.1, 2.1, 2.4, 2.6, 5.1)
 - 0.1 All open work saved on the branch `enhance/phase-1`; measured scans are left out.
 - 2.1 DMAS, F-DMAS, DS-DMAS and MICF-DMAS use the whole signal, not only its real part: at most 1.4 mm off at 12 signal phases (before: 63 mm). Targets found of 60: 23 → 51, 23 → 52, 17 → 45, 38 → 42. MICF-DMAS no longer depends on the file order; on lossy and all-hard scans it finds fewer than before. The old way is `complex_mode = real_rf` (not in MICF-DMAS).

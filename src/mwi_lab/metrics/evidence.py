@@ -44,6 +44,7 @@ class Evidence:
     paths_in_step: int  # paths whose wave at the spot is within 60 degrees of the sum
     chance_level: float  # only 1 % of the scrambled pictures reach this share of the spot's brightness
     limits: tuple[str, ...] = ()  # why the grade is not better, in plain words
+    radius_m: float = 0.01  # how far from the spot still counts as the same spot
 
     @property
     def sentence(self) -> str:
@@ -192,6 +193,7 @@ def assess_evidence(
         paths_in_step=in_step,
         chance_level=level,
         limits=tuple(limits),
+        radius_m=float(radii[best]),
     )
 
 

@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.preprocessing.reference import has_subtraction
+from mwi_lab.gui.key_combo import KeyCombo
 from mwi_lab.pipelines.history_names import friendly_step
 from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.core.dataset import MWIDataset
@@ -120,7 +122,7 @@ class PreprocessingPanel(QWidget):
         self.sp_er_bg.setValue(1.00)
         self.sp_er_bg.setToolTip("Relative permittivity eps_r of the background/coupling medium (sets v = c / sqrt(eps_r)).")
         constrain_input(self.sp_er_bg)
-        add_form_row(f_bg, "Background eps_r", self.sp_er_bg)
+        add_form_row(f_bg, "Background εr", self.sp_er_bg)
         l_bg.addLayout(f_bg)
         self.btn_set_med = make_secondary_button(
             "Apply", "Update dataset background permittivity and phase velocity.", on_set_medium
@@ -144,7 +146,7 @@ class PreprocessingPanel(QWidget):
         l_win.addLayout(right_aligned_row(self.btn_win))
 
         # 3. Reference Subtraction card
-        c_ref, l_ref = make_card("Reference Subtraction")
+        c_ref, l_ref = make_card("Empty scan")
         f_ref = QFormLayout()
         f_ref.setSpacing(8)
         f_ref.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -161,9 +163,8 @@ class PreprocessingPanel(QWidget):
         self.sp_rot_shift.setSuffix(" ant")
         self.sp_rot_shift.setToolTip("Antenna index shift Δ for rotational_differential subtraction (S_k - S_{k+Δ}).")
         constrain_input(self.sp_rot_shift, 80, 120)
-        add_form_row(f_ref, "Method", self.cb_bg_mode)
+        add_form_row(f_ref, "Other method", self.cb_bg_mode)
         add_form_row(f_ref, "Rotation Shift", self.sp_rot_shift)
-        l_ref.addLayout(f_ref)
         self.sp_rot_shift.setEnabled(False)
         self.cb_bg_mode.currentIndexChanged.connect(
             lambda *_: self.sp_rot_shift.setEnabled(self.bg_mode() == "rotational_differential")
@@ -196,14 +197,16 @@ class PreprocessingPanel(QWidget):
         )
         self.btn_sub_empty.setEnabled(False)
         l_ref.addLayout(right_aligned_row(self.btn_load_empty, self.btn_load_empty_folder))
-        l_ref.addLayout(right_aligned_row(self.btn_sub_empty, self.btn_bg_sub))
+        l_ref.addLayout(right_aligned_row(self.btn_sub_empty))
+        l_ref.addLayout(f_ref)
+        l_ref.addLayout(right_aligned_row(self.btn_bg_sub))
 
         # 4. Frequency -> Time card
         c_ft, l_ft = make_card("Frequency -> Time Conversion")
         f_ft = QFormLayout()
         f_ft.setSpacing(8)
         f_ft.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.cb_tmode = QComboBox()
+        self.cb_tmode = KeyCombo()
         self.cb_tmode.addItems(["bandpass", "lowpass_impulse", "lowpass_step", "iczt"])
         self.cb_tmode.setToolTip("Bandpass works on any band; lowpass modes require harmonic grid f_n = n*df; ICZT zooms in time.")
         constrain_input(self.cb_tmode)
@@ -393,7 +396,10 @@ class PreprocessingPanel(QWidget):
         else:
             attached = ds is not None and ds.reference_S is not None
             self.lbl_reference.setText("Empty scan: attached" if attached else "Empty scan: none attached")
-        self.btn_sub_empty.setEnabled(ds is not None and ds.reference_S is not None)
+        done = ds is not None and has_subtraction(ds)
+        if ds is not None and (done or ds.reference_S is not None):
+            self.lbl_reference.setText(f"{self.lbl_reference.text().rstrip('.')}. {'Subtracted.' if done else 'Not subtracted yet.'}")
+        self.btn_sub_empty.setEnabled(ds is not None and ds.reference_S is not None and not done)
         if ds is not None:
             self.sp_er_bg.blockSignals(True)
             self.sp_er_bg.setValue(float(ds.permittivity_bg))

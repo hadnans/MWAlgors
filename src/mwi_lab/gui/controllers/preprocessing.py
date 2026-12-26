@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from mwi_lab.gui.error_box import show_problem
 from mwi_lab.gui.paths import remember_dir, start_dir
 from mwi_lab.gui.dialogs import CalibrationDialog, MultiFilePairDialog
 from mwi_lab.gui.state import BackgroundMedium
@@ -102,6 +103,7 @@ class PreprocessingController:
     def _on_measure_medium(self) -> str:
         """Plain-words comparison of the chosen medium with the direct signals in the data."""
         from mwi_lab.physics.measurement_setup import estimate_medium
+        from mwi_lab.physics.phantom_match import match_text, match_tissues
         from mwi_lab.physics.tissue import tissue_properties
 
         ds = self.dataset
@@ -120,8 +122,12 @@ class PreprocessingController:
         expected = float((299792458.0 / tissue_properties(name, f).phase_velocity_m_s[0]) ** 2)
         off = abs(est["eps_eff"] / expected - 1.0)
         verdict = "They agree." if off < 0.15 else "They differ: check the medium, the antenna positions and the file mapping."
-        return (f"Your data gives ε′ ≈ {est['eps_eff']:.1f} (fit R² {est['r2']:.2f}, {est['n_pairs']} antenna pairs); "
+        text = (f"Your data gives ε′ ≈ {est['eps_eff']:.1f} (fit R² {est['r2']:.2f}, {est['n_pairs']} antenna pairs); "
                 f"{name} is {expected:.1f}. {verdict}")
+        try:
+            return f"{text}\n{match_text(match_tissues(ds))}"
+        except ValueError:
+            return text
 
     def _on_use_background_medium(self, tissue: str, f_ref_hz: float) -> None:
         from mwi_lab.physics.tissue import get_tissue, tissue_properties
@@ -168,7 +174,7 @@ class PreprocessingController:
         except Exception as exc:  # noqa: BLE001
             _log.warning("Dispersion compensation refused: %s", exc)
             if not os_headless():
-                QMessageBox.warning(self, "Dispersion Compensation", str(exc))
+                show_problem(self, "Dispersion Compensation", str(exc))
 
     def _on_apply_window(self) -> None:
         if self.dataset is None:
@@ -178,7 +184,7 @@ class PreprocessingController:
             self._apply_steps(Step("window", {"window": win_name}))
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "This step cannot be applied", str(exc))
+                show_problem(self, "This step cannot be applied", str(exc))
 
     def _on_load_empty_reference_s2p(self, paths: list[str] | str | None = None) -> None:
         """Load an empty-phantom scan (files, folder or .zip) and attach it as reference_S."""
@@ -282,7 +288,7 @@ class PreprocessingController:
             self._apply_steps(step)
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "The conversion to time did not work", str(exc))
+                show_problem(self, "The conversion to time did not work", str(exc))
 
     def _on_time_gate(self) -> None:
         if self.dataset is None:
@@ -292,7 +298,7 @@ class PreprocessingController:
             self._apply_steps(Step("gate", {"t_start_ns": p.sp_gate0.value(), "t_stop_ns": p.sp_gate1.value()}))
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "The time gate cannot be applied", str(exc))
+                show_problem(self, "The time gate cannot be applied", str(exc))
 
     def _on_extra_preproc_op(self, op_name: str) -> None:
         if self.dataset is None:
@@ -311,7 +317,7 @@ class PreprocessingController:
                 self._apply_steps(Step(op))
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "This step cannot be applied", str(exc))
+                show_problem(self, "This step cannot be applied", str(exc))
 
     def _on_conditioning_update(self, ds: Any, known: Any = None) -> None:
         """Suggestions for `ds` (unless the page has them) and the data after the ticked ones, in the background."""
@@ -431,4 +437,4 @@ class PreprocessingController:
                 self._apply_steps(*steps)
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "The signal cannot be applied", str(exc))
+                show_problem(self, "The signal cannot be applied", str(exc))

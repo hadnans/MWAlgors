@@ -159,4 +159,4 @@ def test_measured_files_with_one_press_and_one_window(qapp, win, monkeypatch):
     assert np.allclose(win.dataset.antenna_positions, array_positions("ring", 8, 0.08)[:4])
     assert win.last_result.metadata["evidence"]["grade"] == "not supported"
     assert win.algorithms_panel.lbl_run_notes.text().startswith("Not supported")
-    assert "Only 3 signal paths" in win.next_step_bar.label.text()
+    assert "Only 3 of 6 pairs" in win.next_step_bar.label.text()

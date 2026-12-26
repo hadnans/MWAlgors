@@ -63,6 +63,7 @@ class SParamAnalysisView(QWidget):
     """Shows `analyze_reflection` / `analyze_transmission` for the curves selected on the page."""
 
     mark_requested = Signal()
+    compare_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -106,6 +107,9 @@ class SParamAnalysisView(QWidget):
         bar2.addWidget(self.chk_ripple)
         bar2.addStretch(1)
         bar2.addWidget(self.btn_mark)
+        self.btn_compare = make_secondary_button(
+            "Compare antennas…", "See how alike the antennas are.", self.compare_requested.emit)
+        bar2.addWidget(self.btn_compare)
         bar2.addWidget(self.btn_export)
         root.addLayout(bar2)
 

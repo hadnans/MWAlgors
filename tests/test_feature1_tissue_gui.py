@@ -27,7 +27,7 @@ def _select(panel, names):
 
     panel.list_tissues.clearSelection()
     for n in names:
-        for it in panel.list_tissues.findItems(n, Qt.MatchFlag.MatchExactly):
+        for it in [panel.list_tissues.item(i) for i in range(panel.list_tissues.count()) if panel.list_tissues.item(i).data(Qt.ItemDataRole.UserRole) == n]:
             it.setSelected(True)
 
 
@@ -60,8 +60,10 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     tp.chk_log.setChecked(False)
 
     # Search filter
+    from PySide6.QtCore import Qt
+
     tp.ed_search.setText("brain")
-    assert {tp.list_tissues.item(i).text() for i in range(tp.list_tissues.count())} == {"brain_grey", "brain_white"}
+    assert {tp.list_tissues.item(i).data(Qt.ItemDataRole.UserRole) for i in range(tp.list_tissues.count())} == {"brain_grey", "brain_white"}
     tp.ed_search.clear()
 
     # Custom, CSV, mixture, temperature
@@ -123,7 +125,7 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     assert idx >= 0
     win.algorithms_panel.cb_algo.setCurrentIndex(idx)
     win._on_algo_changed()
-    assert "Compatible" in win.algorithms_panel.lbl_compat.text()
+    assert "Can run" in win.algorithms_panel.lbl_compat.text()
     win.geometry_panel.sp_nx.setValue(41)
     win.geometry_panel.sp_ny.setValue(41)
     win._on_run_algorithm()

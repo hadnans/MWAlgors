@@ -204,9 +204,11 @@ def test_signals_before_and_after_a_step(win):
 
 def test_the_page_makes_room_and_gives_the_bars_back(win):
     assert win.stepper_toolbar.isHidden() and win.dock_properties.isHidden()
-    win._goto_page("imaging.algorithms")
+    win._goto_page("data.import")
     assert not win.stepper_toolbar.isHidden() and not win.next_step_toolbar.isHidden()
     assert not win.dock_properties.isHidden()
+    win._goto_page("imaging.algorithms")  # the picture first: this page puts them away too
+    assert win.stepper_toolbar.isHidden() and win.dock_properties.isHidden()
     assert win.tabs.count() == 15
 
 

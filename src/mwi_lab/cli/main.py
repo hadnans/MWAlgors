@@ -170,5 +170,73 @@ def channel_reduction_cmd(algorithms: str, counts: str) -> None:
     console.print(df.to_string(index=False))
 
 
+@cli.command("benchmark")
+@click.option("--algorithms", default="", help="Comma-separated; default: every imaging algorithm.")
+@click.option("--seeds", type=int, help="Scans per case; default: 20 for fast methods, 5 for the rest.")
+@click.option("--fast-only", is_flag=True, help="Only methods under 0.5 s a picture.")
+@click.option("--jobs", type=int, default=5, show_default=True)
+@click.option("--report", "report_path", type=click.Path(path_type=Path), help="Save a report as Markdown.")
+def benchmark_cmd(algorithms: str, seeds: int | None, fast_only: bool, jobs: int, report_path: Path | None) -> None:
+    """Run the algorithms on simulated hard scans and rank them."""
+    from mwi_lab.experiments.benchmark import image_algorithms, summary
+    from mwi_lab.experiments.benchmark_report import report, run_planned
+    from mwi_lab.synthetic.hard_cases import CASES
+
+    names = [a.strip() for a in algorithms.split(",") if a.strip()] or image_algorithms()
+    unknown = sorted(set(names) - set(image_algorithms()))
+    if unknown:
+        raise click.ClickException(f"Unknown algorithm: {', '.join(unknown)}. See list-algorithms.")
+    result = run_planned(names, list(CASES), seeds, fast_only, jobs=jobs, root=Path.cwd())
+    click.echo("\n".join(summary(result)))
+    if report_path:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(report(result), encoding="utf-8")
+        click.echo(f"Saved {report_path}")
+
+
+@cli.command("antennas")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(path_type=Path))
+@click.option("--band", nargs=2, type=float, default=(1.0, 6.0), show_default=True, help="From and to, in GHz.")
+@click.option("--csv", "csv_path", type=click.Path(path_type=Path), help="Also save the table as CSV.")
+def antennas_cmd(paths: tuple[Path, ...], band: tuple[float, float], csv_path: Path | None) -> None:
+    """Compare antennas measured into one Touchstone file each (a folder, or the files)."""
+    import csv
+    import re
+
+    from mwi_lab.io.scan_folder import touchstone_files
+    from mwi_lab.metrics.antenna_fidelity import compare_reflections, load_antenna_files
+    from mwi_lab.physics.sparam_analysis import analyze_reflection
+
+    try:
+        files: list[str] = []
+        for path in paths:
+            if path.is_dir():
+                found = touchstone_files(path)
+                # a folder of a whole measurement holds scans too: take the files that name an antenna
+                named = [f for f in found if re.search(r"(?:reflection|ant(?:enna)?)[ _-]?\d+", Path(f).stem, re.I)]
+                files += named or found
+            elif path.is_file():
+                files.append(str(path))
+            else:
+                raise ValueError(f"Not found: {path}")
+        labels, kinds, freqs, s11, notes = load_antenna_files(files)
+        result = compare_reflections(labels, freqs, s11, (band[0] * 1e9, band[1] * 1e9))
+        rows = []
+        for name, kind, like, family, curve in zip(labels, kinds, result.to_typical, result.families, result.spectra):
+            main = analyze_reflection(result.freqs, curve).main
+            rows.append([name, kind, f"{like:.3f}", str(family), f"{main.f0 / 1e9:.2f} GHz" if main else "none"])
+        head = ["Antenna", "Kind", "Likeness", "Family", "Main resonance"]
+        if csv_path:
+            with csv_path.open("w", newline="", encoding="utf-8-sig") as handle:
+                csv.writer(handle).writerows([head, *rows])
+    except Exception as exc:  # noqa: BLE001 - one plain line, not a traceback
+        raise click.ClickException(" ".join(str(exc).split()) or type(exc).__name__) from None
+    width = [max(len(row[i]) for row in [head, *rows]) for i in range(len(head))]
+    for row in [head, *rows]:
+        click.echo("  ".join(cell.ljust(w) for cell, w in zip(row, width)).rstrip())
+    for note in [*result.notes, *notes]:
+        click.echo(note)
+
+
 if __name__ == "__main__":
     cli()

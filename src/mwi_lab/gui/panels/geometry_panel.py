@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.error_box import show_problem
 from mwi_lab.gui.theme import color as theme_color, readable
 from mwi_lab.gui.paths import remember_dir, start_dir, start_path
 from mwi_lab.core.setup_ops import antenna_labels
@@ -153,8 +154,8 @@ class GeometryPanel(QWidget):
         self.tbl_coords = QTableWidget(0, 3)
         self.tbl_coords.setHorizontalHeaderLabels(["X (m)", "Y (m)", "Z (m)"])
         self.tbl_coords.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.tbl_coords.setMinimumHeight(140)
-        self.tbl_coords.setMaximumHeight(220)
+        self.tbl_coords.setMinimumHeight(280)  # eight antennas in view
+        self.tbl_coords.setMaximumHeight(420)
         self.tbl_coords.setAlternatingRowColors(True)
         self.tbl_coords.itemChanged.connect(self._on_coord_cell_changed)
         l_coords.addWidget(self.tbl_coords)
@@ -172,7 +173,7 @@ class GeometryPanel(QWidget):
         )
         self.dataset_buttons.append(self.btn_apply_coords)
         l_coords.addLayout(right_aligned_row(self.btn_apply_coords))
-        left_lay.addWidget(c_coords)
+        left_lay.insertWidget(0, c_coords)  # the loaded antennas first, the builder under them
 
         # Card 2: Imaging Domain Bounds
         c_dom, l_dom = make_card("Imaging Domain Bounds")
@@ -396,11 +397,11 @@ class GeometryPanel(QWidget):
         self.geom_tabs.addTab(tab_files, "File ↔ Tx/Rx Mapping (.sXp)")
         self.geom_tabs.addTab(c_chk, safe_text("Aperture & Sampling Checks"))
 
-        central = QSplitter(Qt.Orientation.Vertical)
+        central = QSplitter(Qt.Orientation.Horizontal)  # side by side: table and drawing both get the height
         central.addWidget(card_plot)
         central.addWidget(self.geom_tabs)
         self.plot_geom.setMinimumHeight(240)
-        central.setSizes([380, 260])
+        central.setSizes([460, 520])
         root.addWidget(central, 1)
 
     def properties_widget(self) -> QWidget | None:
@@ -512,7 +513,7 @@ class GeometryPanel(QWidget):
                     if len(nums) >= 2:
                         pts.append([nums[0], nums[1], nums[2] if len(nums) >= 3 else 0.0])
         except Exception as exc:
-            QMessageBox.warning(self, "CSV Import Error", str(exc))
+            show_problem(self, "CSV Import Error", str(exc))
             return
         if not pts:
             QMessageBox.warning(self, "CSV Import", "No numeric (x, y[, z]) coordinate rows found in the CSV file.")
@@ -541,9 +542,33 @@ class GeometryPanel(QWidget):
         if self._on_apply_array is not None:
             self._on_apply_array(pos)
 
+    def _builder_from(self, pos: np.ndarray) -> None:
+        """Set the builder to the loaded ring, so that building it again changes nothing."""
+        p = np.asarray(pos, dtype=np.float64)
+        radius = np.linalg.norm(p[:, :2], axis=1)
+        if len(p) >= 3 and radius.mean() > 0 and np.ptp(radius) < 0.02 * radius.mean() and np.ptp(p[:, 2]) < 1e-3:
+            self.cb_array_type.setCurrentText("Circular 2D Ring")
+            self.sp_arr_n.setValue(len(p))
+            self.sp_arr_size.setValue(float(radius.mean()))
+
+    def replace_question(self, new: np.ndarray) -> str:
+        """What "Attach to Dataset" would replace, or "" when nothing is lost."""
+        ds = self._last_dataset
+        if ds is None or ds.antenna_positions is None:
+            return ""
+        old = np.asarray(ds.antenna_positions)
+        if old.shape == new.shape and np.allclose(old, new, atol=1e-4):
+            return ""
+        size = lambda p: 1e3 * float(np.linalg.norm(p[:, :2], axis=1).mean())  # noqa: E731
+        return f"Replace {len(old)} antennas at {size(old):.0f} mm by {len(new)} at {size(new):.0f} mm?"
+
     def _commit_built_array(self) -> None:
         if self._on_apply_array is not None:
             pos = self._build_array_from_controls()
+            question = self.replace_question(np.asarray(pos))
+            if question and not os_headless():
+                if QMessageBox.question(self, "Antenna positions", question) != QMessageBox.StandardButton.Yes:
+                    return
             self._on_apply_array(pos)
 
     def _on_domain_edited(self, *_: object) -> None:
@@ -764,6 +789,7 @@ class GeometryPanel(QWidget):
             self.lbl_sampling_warn.style().polish(self.lbl_sampling_warn)
             self.txt_geom_checks.setPlainText("No antenna_positions loaded.")
             return
+        self._builder_from(ds.antenna_positions)
         self.set_coordinates_table(ds.antenna_positions)
         self._populate_active_antennas_table(ds.antenna_positions)
         self._populate_file_mapping_table(ds)

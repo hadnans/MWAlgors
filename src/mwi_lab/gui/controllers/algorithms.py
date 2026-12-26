@@ -13,6 +13,9 @@ import json
 import numpy as np
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from mwi_lab.geometry.grid import finer_domain
+from mwi_lab.metrics.evidence import assess_evidence
+from mwi_lab.gui.error_box import show_problem
 from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.algorithms.registry import check_input
 from mwi_lab.core.compatibility import CompatibilityResult, check_algorithm_compatibility
@@ -149,10 +152,10 @@ class AlgorithmsController:
             txt = f"Does not fit this scan. {' '.join(comp.reasons)}"
             lbl.setProperty("severity", "Critical")
         elif comp.warnings:
-            txt = f"Compatible with this scan. Note: {' '.join(comp.warnings)}"
+            txt = f"Can run on this scan. Note: {' '.join(comp.warnings)}"
             lbl.setProperty("severity", "Warning")
         else:
-            txt = "Compatible with this scan."
+            txt = "Can run on this scan."
             lbl.setProperty("severity", "Valid")
         lbl.style().unpolish(lbl)
         lbl.style().polish(lbl)
@@ -243,7 +246,7 @@ class AlgorithmsController:
             params = json.loads(self.algorithms_panel.txt_params.toPlainText() or "{}")
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Invalid Parameters JSON", str(exc))
+                show_problem(self, "Invalid Parameters JSON", str(exc))
             return
 
         entry = self.registry.get(aid)
@@ -296,9 +299,12 @@ class AlgorithmsController:
         self.algorithms_panel.btn_cancel.setEnabled(True)
 
         def _task(task_context: Any = None) -> Any:
-            return self.experiment_mgr.run_and_record(
-                ds, domain, aid, params=params, context=ctx, task_context=task_context
-            )
+            rec = self.experiment_mgr.run_and_record(ds, domain, aid, params=params, context=ctx, task_context=task_context)
+            fine = finer_domain(domain, rec.result.runtime_s)
+            if fine is not None:
+                self.experiment_mgr.records.remove(rec)
+                rec = self.experiment_mgr.run_and_record(ds, fine, aid, params=params, context=ctx, task_context=task_context)
+            return rec
 
         def _done(rec: Any) -> None:
             self.algorithms_panel.btn_cancel.setEnabled(False)
@@ -369,7 +375,7 @@ class AlgorithmsController:
                 self._push_dataset_step(prepared, steps)
             self._apply_algo_record(rec, prepared)
             self.algorithms_panel.set_run_notes(notes)
-            self._show_algorithms_page()
+            self._goto_page("workbench.recipe")  # the largest picture
             self.state.status_message.emit("Quick Image is ready.")
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
@@ -440,7 +446,22 @@ class AlgorithmsController:
         )
         self._refresh_run_bar()
 
+    def _grade_picture(self, result: Any, ds: MWIDataset, domain: Any = None) -> None:
+        """Every 2-D picture says whether the paths agree on its spot (`metrics/evidence.py`)."""
+        if "evidence" in result.metadata or result.grid_z is not None and len(result.grid_z) > 1:
+            return
+        try:
+            found = assess_evidence(ds, domain or self._current_domain(), eps_confirmed=bool(ds.metadata.get("eps_confirmed")), scrambles=200)
+        except Exception:  # noqa: BLE001 - no frequency data or no positions: the picture stays ungraded
+            return
+        result.metadata["evidence"] = found.as_dict()
+
     def _apply_algo_record(self, rec: Any, ds: MWIDataset) -> None:
+        ds_now = self.dataset
+        if ds_now is not None and ds_now.frequencies is not None and ds_now.frequencies.size > 1:
+            span = float(np.ptp(ds_now.frequencies))
+            self.algorithms_panel.best_width_m = ds_now.propagation_velocity / (2 * span) if span > 0 else 0.0
+        self._grade_picture(rec.result, ds)
         notes = list(rec.result.warnings)
         img = rec.result.normalized_image
         if img is not None and not np.any(img):
@@ -455,6 +476,7 @@ class AlgorithmsController:
         self.algorithms_panel.redraw_image(self.last_result, ground_truth_xy=gt_xy)
         self.algorithms_panel.show_metrics(rec.metrics)
         self.comparison_panel.refresh_history(self.experiment_mgr.records)
+        self.algorithms_panel.strip.set_records(self.experiment_mgr.records)
         self._refresh_stepper()
         if getattr(self.algorithms_panel, "chk_multi_window", None) is not None and self.algorithms_panel.chk_multi_window.isChecked():
             self._on_popout_result_window(result=rec.result, metrics=rec.metrics)
@@ -474,7 +496,9 @@ class AlgorithmsController:
         self._result_windows = []
 
     def _on_cancel_algorithm(self) -> None:
-        if self._active_algo_task_id is not None:
+        if self._active_algo_task_id is None:
+            self.tasks.cancel_all()  # Esc also stops the other background computations
+        else:
             self.tasks.cancel(self._active_algo_task_id)
             self.algorithms_panel.btn_cancel.setEnabled(False)
             self.algorithms_panel.btn_cancel_main.setEnabled(False)

@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 import io
 import json
 import re
+import os
 import tempfile
 import zipfile
 import numpy as np
@@ -122,6 +123,13 @@ def _load_s2p_networks(
     return networks, tmpdir
 
 
+def scan_name(paths: list[str]) -> str:
+    """What a scan made of several files is called: the start their names share, else their folder."""
+    stems = [Path(p).stem for p in paths]
+    shared = re.sub(r"([_ -]+(?:T|Tx|R|Rx|P|Ant)?\d*)+$|[_ -]+$", "", os.path.commonprefix(stems), flags=re.I)
+    return shared if len(shared) >= 3 and not re.fullmatch(r"(?:T|Tx|S|Ant)\d*", shared, re.I) else Path(paths[0]).parent.name
+
+
 def assemble_multi_s2p(
     sources: list[str | Path] | str | Path,
     pair_overrides: Optional[dict[str, tuple[int, int]]] = None,
@@ -144,6 +152,8 @@ def assemble_multi_s2p(
         All four S11, S21, S12, S22 are independently preserved in metadata/arrays.
     """
     networks, tmpdir = _load_s2p_networks(sources)
+    if name == "assembled_multi_s2p" and tmpdir is None:
+        name = scan_name([path for path, _ in networks])
     try:
         # Handle single multiport (>2 port) simulation Touchstone file directly
         if len(networks) == 1 and networks[0][1].nports > 2:
@@ -417,6 +427,11 @@ def assemble_multi_s2p(
                 "reciprocity_mean_rel_error": rec_mean,
                 "reciprocity_max_rel_error": rec_max,
                 "repeatability": repeatability,
+                "repeat_change": {
+                    f"{tx+1}→{rx+1}": float(np.linalg.norm(vals[-1] - vals[0]) / max(np.linalg.norm(vals[0]), 1e-30))
+                    for (tx, rx), vals in repeats.items()
+                    if len(vals) > 1
+                },
             },
         )
         report = MultiS2PAssemblyReport(

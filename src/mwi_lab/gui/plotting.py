@@ -24,6 +24,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCursor, QFont, QFontMetrics, QKeyEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QApplication,
     QBoxLayout,
     QFileDialog,
@@ -49,6 +50,7 @@ from scipy.signal import find_peaks
 from mwi_lab import C0
 
 from mwi_lab.gui.markers import CHIP_GAP_PX, GRAB_PX, ImageCursor, Marker
+from mwi_lab.gui.widgets import ElidedLabel
 from mwi_lab.gui.theme import set_icon
 from mwi_lab.gui.theme.active import color as role
 from mwi_lab.gui.theme.active import readable
@@ -745,6 +747,8 @@ class MarkerPlotWidget(pg.PlotWidget):
     def setLabel(self, axis: str, text: Optional[str] = None, units: Optional[str] = None, **args: Any) -> None:  # noqa: N802
         """No 'ndB' or 'kGHz', and no '(x0.001)' beside a plain number."""
         self.getAxis(axis).enableAutoSIPrefix(bool(units) and units not in _NO_SI_PREFIX)
+        if axis in ("bottom", "left"):  # markers say the unit the axis shows, also after a relabel
+            setattr(self, "x_unit" if axis == "bottom" else "y_unit", units or "")
         self.getPlotItem().setLabel(axis, text=text, units=units, **args)
 
     def _place_toolbar(self) -> None:
@@ -768,7 +772,25 @@ class MarkerPlotWidget(pg.PlotWidget):
                 self.plot_toolbar.reposition()
             label.setToolTip(self._title if short != self._title else "")
 
+    def set_hint(self, text: str) -> None:
+        """The sentence shown while the plot has no curve."""
+        self._hint_text = text
+        self._show_hint()
+
+    def _show_hint(self) -> None:
+        hint = getattr(self, "lbl_empty", None)
+        if hint is None:
+            hint = self.lbl_empty = QLabel(self)
+            hint.setProperty("role", "muted")
+            hint.setWordWrap(True)
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        hint.setText(getattr(self, "_hint_text", "Nothing to show yet."))
+        hint.setGeometry(self.width() // 8, self.height() // 2 - 30, 3 * self.width() // 4, 60)
+        hint.setVisible(not getattr(self, "_curves", None))
+
     def resizeEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
+        self._show_hint()
         super().resizeEvent(ev)
         if hasattr(self, "_detach"):
             self._detach.position_corner_buttons()
@@ -836,6 +858,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         pen = pg.mkPen(readable(col), width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(readable(col), width=width * self._line_width_scale)
         item = self.plot(x_draw, y_draw, pen=pen, name=name)
         self._curves[name] = _Curve(name=name, x=x_full, y=y_full, item=item, color=col, width=width)
+        self._show_hint()
         if self.legend is not None:
             self.legend.setColumnCount(_auto_legend_columns(len(self._curves)))
             self._name_legend_entries()
@@ -1019,6 +1042,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         for c in self._curves.values():
             self.removeItem(c.item)
         self._curves.clear()
+        self._show_hint()
         if self.legend is not None:
             self.legend.clear()
             self.legend.setVisible(False)
@@ -1808,6 +1832,7 @@ class ImageMarkerWidget(QWidget):
         top_bar.addWidget(self.btn_pop_img)
         top_bar.addWidget(self.btn_fs_img)
         lay.addLayout(top_bar)
+        self.top_bar = top_bar
 
         self._profiles_on = True
         self.glw = pg.GraphicsLayoutWidget()
@@ -1850,8 +1875,85 @@ class ImageMarkerWidget(QWidget):
         self.cursor_2d.moved.connect(self._update_cuts)
         self.cbar.sigLevelsChanged.connect(self._fit_profiles)
         self.glw.scene().sigMouseClicked.connect(self._on_click)
+        self._hover_only = False
+        self.glw.scene().sigMouseMoved.connect(self._on_hover)
         self.glw.installEventFilter(self)
+        self.lbl_trust = ElidedLabel("")  # takes the readout's place: a line of its own would shrink the picture
+        self.chk_everything = QCheckBox("Show everything")
+        self.chk_everything.setToolTip("Colour the whole picture, also what chance alone would give.")
+        self.chk_everything.toggled.connect(self._everything_toggled)
+        top_bar.insertWidget(1, self.lbl_trust, 1)
+        top_bar.insertWidget(2, self.chk_everything)
+        self.btn_why = QToolButton(self)
+        self.btn_why.setText("Why?")
+        self.btn_why.setToolTip("What keeps this picture from being trusted more, and how to fix it.")
+        self.btn_why.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_why.setMenu(QMenu(self.btn_why))
+        top_bar.insertWidget(2, self.btn_why)
+        self.btn_why.hide()
+        self.lbl_trust.hide()
+        self.chk_everything.hide()
+        self._trust: tuple = (None, False, "inferno", (-35.0, 0.0))
+        self._ring = pg.PlotDataItem()
+        self._ring_text = pg.TextItem(anchor=(0.5, 1.2))
+        self.plot_img.addItem(self._ring, ignoreBounds=True)
+        self._overlay: list = []
+        self._path_line = pg.PlotDataItem()
+        self.plot_img.addItem(self._path_line, ignoreBounds=True)
+        self.plot_img.addItem(self._ring_text, ignoreBounds=True)
         self.restyle()
+
+    def _draw_overlay(self, meta: dict) -> None:
+        """Antennas with their numbers and the phantom outline, from the result's own record."""
+        for item in self._overlay:
+            self.plot_img.removeItem(item)
+        self._overlay = []
+        k = 1e3 if getattr(self, "_mm_per_unit", 1e3) == 1.0 else 1.0  # grids given in mm, or in m
+        radius = meta.get("phantom_radius_m")
+        if radius:
+            turn = np.linspace(0, 2 * np.pi, 120)
+            self._overlay.append(pg.PlotDataItem(k * radius * np.cos(turn), k * radius * np.sin(turn),
+                                                 pen=pg.mkPen(role("text_muted"), width=1, style=Qt.PenStyle.DotLine)))
+        antennas = meta.get("antenna_positions")
+        if antennas is not None:
+            pos = np.asarray(antennas, dtype=float)[:, :2] * k
+            # An antenna outside the picture is marked at its edge, in its direction: the picture keeps its size.
+            half = 0.5 * np.array([abs(self._gx[-1] - self._gx[0]), abs(self._gy[-1] - self._gy[0])])
+            middle = 0.5 * np.array([self._gx[-1] + self._gx[0], self._gy[-1] + self._gy[0]])
+            reach = np.max(np.abs(pos - middle) / np.maximum(half, 1e-12), axis=1)
+            pos = middle + (pos - middle) / np.maximum(reach, 1.0)[:, None]
+            self._overlay.append(pg.ScatterPlotItem(pos[:, 0], pos[:, 1], size=9, symbol="s",
+                                                    brush=pg.mkBrush(role("text_muted"))))
+            for i, (x, y) in enumerate(pos):
+                inward = (0.5 + 0.7 * np.sign(x - middle[0]), 0.5 - 0.7 * np.sign(y - middle[1]))
+                label = pg.TextItem(str(i + 1), color=role("text_muted"), anchor=inward)
+                label.setPos(x, y)
+                self._overlay.append(label)
+        for item in self._overlay:
+            self.plot_img.addItem(item, ignoreBounds=True)
+
+    def draw_path(self, points_m: Optional[list]) -> None:
+        """One antenna pair's way through a spot; None removes it."""
+        k = 1e3 if getattr(self, "_mm_per_unit", 1e3) == 1.0 else 1.0
+        if points_m is None:
+            self._path_line.setData([], [])
+            return
+        pts = np.asarray(points_m, dtype=float) * k
+        self._path_line.setData(pts[:, 0], pts[:, 1], pen=pg.mkPen(role("success"), width=2))
+
+    def set_reasons(self, reasons: list, on_fix: Callable[[str], None]) -> None:
+        """The "Why?" list beside a grade that is not the best."""
+        menu = self.btn_why.menu()
+        menu.clear()
+        for _key, sentence, button, target in reasons:
+            menu.addAction(f"{sentence}  →  {button}").triggered.connect(lambda _=False, t=target: on_fix(t))
+        grade = (self._trust[0] or {}).get("grade")
+        self.btn_why.setVisible(bool(reasons) and grade is not None and grade != "supported")
+
+    def _everything_toggled(self, _on: bool) -> None:
+        if self._data is not None:
+            self.cbar.setColorMap(pg.colormap.get(self._trust[2]))
+            self._show_trust()
 
     def restyle(self) -> None:
         """Follow the current theme."""
@@ -1913,6 +2015,10 @@ class ImageMarkerWidget(QWidget):
         cmap_name: str = "inferno",
         ground_truth_xy: Optional[list[tuple[float, float]]] = None,
         detected_peak_xy: Optional[tuple[float, float]] = None,
+        show_peak: bool = True,
+        evidence: Optional[dict] = None,
+        chance_colour: bool = False,
+        overlay: Optional[dict] = None,
     ) -> None:
         arr = np.asarray(data_2d, dtype=np.float64)
         self._data = arr
@@ -1941,12 +2047,72 @@ class ImageMarkerWidget(QWidget):
         else:
             iy, ix = np.unravel_index(int(np.nanargmax(arr)), arr.shape)
             px, py = float(self._gx[ix]), float(self._gy[iy])
-        self._pk_scatter.setData([px], [py])
+        self._pk_scatter.setData([px] if show_peak else [], [py] if show_peak else [])
+        self._hover_only = overlay is not None or not show_peak  # on a result the crosshair comes with the mouse
         self._fit_profiles()
         self.cursor_2d.stop_animations()
         self.cursor_2d.set_bounds((x0, x1), (y0, y1))
         self.cursor_2d.set_visible(True)
         self.cursor_2d.move_to(QPointF(px, py))
+        if self._hover_only:
+            self.cursor_2d.set_visible(False)
+        self._draw_overlay(overlay or {})
+        self._trust = (evidence, chance_colour, cmap_name, levels)
+        self._show_trust()
+
+    _SIGNS = {"supported": ("✓", "success"), "weak": ("?", "warning"), "not supported": ("✗", "error")}
+
+    def _show_trust(self) -> None:
+        """The grade above the picture, a ring at a spot that can be trusted, grey below the chance level."""
+        evidence, chance_colour, cmap_name, levels = self._trust
+        grade = (evidence or {}).get("grade")
+        self.lbl_trust.setVisible(grade is not None)
+        self.lbl_readout.setVisible(grade is None)
+        self.chk_everything.setVisible(grade is not None and chance_colour)
+        self._ring.setData([], [])
+        self._ring_text.setVisible(False)
+        if grade is None:
+            return
+        sign, tone = self._SIGNS[grade]
+        if grade == "not supported":
+            short = "Not supported: no agreed spot"
+        else:
+            short = f"{grade.capitalize()}: {evidence['paths_in_step']} of {evidence['n_paths']} paths agree"
+        self.lbl_trust.setText(f"{sign} {short}")
+        self.lbl_trust.setToolTip(evidence["sentence"])
+        self.lbl_trust.setStyleSheet(f"color: {role(tone)}; font-weight: 600;")
+        if grade == "not supported":
+            self._pk_scatter.setData([], [])  # no marker on a spot that means nothing
+            self.cursor_2d.set_visible(False)
+            self._hover_only = True
+        else:
+            x, y, r = evidence["x_m"], evidence["y_m"], evidence.get("radius_m", 0.01)
+            turn = np.linspace(0, 2 * np.pi, 90)
+            style = Qt.PenStyle.SolidLine if grade == "supported" else Qt.PenStyle.DashLine
+            self._ring.setData(x + r * np.cos(turn), y + r * np.sin(turn), pen=pg.mkPen(role(tone), width=2.5, style=style))
+            self._ring_text.setText(f"{1e3 * x:.0f}, {1e3 * y:.0f} mm", color=role(tone))
+            self._ring_text.setPos(x, y + r)
+            self._ring_text.setVisible(True)
+        if chance_colour and not self.chk_everything.isChecked():
+            self._grey_below(evidence, grade, cmap_name, levels)
+
+    def _grey_below(self, evidence: dict, grade: str, cmap_name: str, levels: tuple[float, float]) -> None:
+        low, high = levels
+        level = float(evidence.get("chance_level", 1.0))
+        value = 10.0 * np.log10(max(level, 1e-12)) if low < 0 else level
+        q = 1.0 if grade == "not supported" else float(np.clip((value - low) / (high - low), 0.0, 1.0))
+        colours = pg.colormap.get(cmap_name)
+        stops = list(np.linspace(0.0, q, 8)) if q > 0 else [0.0]
+        rgb = [[int(40 + 150 * s)] * 3 + [255] for s in stops]
+        if q < 1.0:
+            for s in np.linspace(q + 1e-3, 1.0, 16):
+                stops.append(float(s))
+                rgb.append([int(v) for v in colours.map(float(s), mode=colours.BYTE)])
+        self.cbar.setColorMap(pg.ColorMap(np.array(stops), np.array(rgb, dtype=np.ubyte)))
+
+    def _on_hover(self, scene_pos: Any) -> None:
+        if self._hover_only and self._data is not None:
+            self.cursor_2d.set_visible(self.plot_img.vb.sceneBoundingRect().contains(scene_pos))
 
     def _on_click(self, ev: Any) -> None:
         """A left click on the image brings the cursor there."""
@@ -1987,6 +2153,7 @@ class ImageMarkerWidget(QWidget):
         xv, yv = at.x(), at.y()
         ix, iy = self._cursor_pixel()
         val = float(self._data[iy, ix])
+        unit = " dB" if float(np.nanmin(self._data)) < 0 and float(np.nanmax(self._data)) <= 0.01 else " (of 1)" if 0 <= float(np.nanmin(self._data)) and float(np.nanmax(self._data)) <= 1.001 else ""
         self._xcut_curve.setData(self._gx, self._data[iy, :])
         self._ycut_curve.setData(self._data[:, ix], self._gy)
 
@@ -1995,11 +2162,11 @@ class ImageMarkerWidget(QWidget):
         muted = role("text_muted")
         rows = [
             f'<b>{xv*k:.2f}, {yv*k:.2f} mm</b>',
-            f'<span style="color:{muted}">Value</span>&nbsp; {val:.3f}',
+            f'<span style="color:{muted}">Value</span>&nbsp; {val:.3f}{unit}',
         ]
         if self._gt_targets:
             d_min = min(np.hypot(xv - gx, yv - gy) for gx, gy in self._gt_targets)
             err_txt = f"  |  dist to GT={d_min*k:.2f} mm"
             rows.append(f'<span style="color:{muted}">To true target</span>&nbsp; {d_min*k:.2f} mm')
         self.cursor_2d.set_html(f'<div style="color:{role("text")}; white-space:nowrap; margin-left:5px">' + "<br>".join(rows) + "</div>")
-        self.lbl_readout.setText(f"Cursor: x={xv*k:.2f} mm, y={yv*k:.2f} mm, val={val:.3f}{err_txt}")
+        self.lbl_readout.setText(f"Cursor: x={xv*k:.2f} mm, y={yv*k:.2f} mm, val={val:.3f}{unit}{err_txt}")

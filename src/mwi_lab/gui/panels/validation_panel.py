@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.words import nice_text
 from mwi_lab.gui.theme import color as theme_color
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.core.validation import ValidationCheck, validate_dataset
@@ -80,6 +81,7 @@ class ValidationPanel(QWidget):
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.tbl_validation.itemClicked.connect(self._on_row_clicked)
+        self.tbl_validation.setMinimumHeight(290)  # the checks of a normal scan without scrolling
         l_tbl.addWidget(self.tbl_validation)
 
         card_plot, l_plot = make_card("Signal Inspection Preview")
@@ -205,9 +207,9 @@ class ValidationPanel(QWidget):
 
         self.tbl_validation.setRowCount(len(rep.checks))
         for i, chk in enumerate(rep.checks):
-            it_name = QTableWidgetItem(chk.name)
+            it_name = QTableWidgetItem(nice_text(chk.name))
             it_sev = QTableWidgetItem(chk.severity)
-            it_msg = QTableWidgetItem(chk.message)
+            it_msg = QTableWidgetItem(nice_text(chk.message))
             col = sev_colors.get(chk.severity)
             if col is not None:
                 it_sev.setForeground(col)

@@ -690,6 +690,10 @@ def _qss_stepper(c: dict[str, str], r: int) -> str:
         color: {c['success']};
         background-color: {c['success_bg']};
     }}
+    QLabel#StepChip[state="weak"] {{
+        border: 2px solid {c['warning']};
+        color: {c['warning']};
+    }}
     QLabel#StepChip[state="current"] {{
         border-color: {c['accent']};
         color: {c['accent_text']};

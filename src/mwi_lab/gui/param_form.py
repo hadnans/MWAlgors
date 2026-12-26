@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.key_combo import KeyCombo
 from mwi_lab.gui.widgets import add_form_row, constrain_input
 
 
@@ -38,7 +39,7 @@ def make_param_widget(ptype: str, val: Any, s: Any, on_change: Callable[..., Non
         w.stateChanged.connect(on_change)
         return w
     if ptype == "choice" and s is not None and s.choices:
-        w = QComboBox()
+        w = KeyCombo()
         w.addItems([str(c) for c in s.choices])
         if str(val) in s.choices:
             w.setCurrentText(str(val))

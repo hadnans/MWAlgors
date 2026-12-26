@@ -277,4 +277,5 @@ def attach_reference(ds: MWIDataset, ref_ds: MWIDataset) -> MWIDataset:
     n_files = len(ref_ds.metadata.get("file_records") or []) or len(wanted)
     out.metadata["reference_info"] = {"name": ref_ds.name, "files": n_files, "warnings": warnings}
     out.processing_history.append(f"load_empty_reference(files={n_files})")
+    out.metadata["empty_repeat"] = dict(ref_ds.metadata.get("repeat_change") or {})
     return out

@@ -80,7 +80,6 @@ from mwi_lab.gui.widgets import (
     make_card,
     make_danger_button,
     FormRow,
-    make_page_header,
     make_primary_button,
     make_scroll_column,
     make_secondary_button,
@@ -318,22 +317,16 @@ class AlgorithmsPanel(QWidget):
         self._compat: dict[str, tuple[str, str]] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
-        root.addWidget(
-            make_page_header(
-                "Algorithms",
-                "1. Choose an algorithm.  2. Change its settings if you want.  3. Press Run.",
-            )
-        )
+        root.setContentsMargins(8, 4, 8, 4)  # no page heading: the tab names the page, the picture needs the height
+        root.setSpacing(4)
 
         # ---- run bar: always on the page, whichever docks are open ----
         run_bar = QFrame()
         run_bar.setObjectName("run_bar")
         run_bar.setFrameShape(QFrame.Shape.StyledPanel)
-        rb = QHBoxLayout(run_bar)
+        rb = QVBoxLayout(run_bar)  # it stands at the top of the left column, above the list
         rb.setContentsMargins(8, 6, 8, 6)
-        rb.setSpacing(8)
+        rb.setSpacing(4)
         self.btn_run_main = make_primary_button("  Run", "Run the selected algorithm (F5).", on_run_algorithm)
         set_icon(self.btn_run_main, "play", "accent_text")
         self.btn_run_main.setEnabled(False)  # set_run_state decides
@@ -357,13 +350,13 @@ class AlgorithmsPanel(QWidget):
         texts.setSpacing(0)
         texts.addWidget(self.lbl_run_name)
         texts.addWidget(self.lbl_run_state)
-        rb.addWidget(self.btn_run_main)
-        rb.addWidget(self.btn_cancel_main)
-        rb.addLayout(texts, 1)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.btn_run_main, 1)
+        buttons.addWidget(self.btn_cancel_main, 1)
+        rb.addLayout(buttons)
+        rb.addLayout(texts)
         rb.addWidget(self.btn_run_fix)
-        root.addWidget(run_bar)
         self.bandwidth = BandwidthBar()
-        root.addWidget(self.bandwidth)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
@@ -432,6 +425,11 @@ class AlgorithmsPanel(QWidget):
         self.chk_runnable.setToolTip("Hide algorithms that do not fit the loaded data.")
         self.chk_runnable.toggled.connect(self._filter_list)
         f_flt.addRow(self.chk_runnable)
+        self.chk_show_unavailable = QCheckBox("Show unavailable")
+        self.chk_show_unavailable.setChecked(False)
+        self.chk_show_unavailable.setToolTip("Show placeholder algorithms that are not yet implemented.")
+        self.chk_show_unavailable.toggled.connect(self._filter_list)
+        f_flt.addRow(self.chk_show_unavailable)
         self.cb_category = QComboBox()  # input-lane filter
         self.cb_category.addItem("All inputs", userData="")
         for lane, (lbl, col, desc) in LANES.items():
@@ -549,7 +547,7 @@ class AlgorithmsPanel(QWidget):
         right.setContentsMargins(8, 0, 0, 0)
         right.setSpacing(8)
 
-        c_img, l_img = make_card("Result")
+        c_img, l_img = make_card("")
         head = QHBoxLayout()
         self.lbl_result_title = QLabel("")
         self.lbl_result_title.setMinimumWidth(1)  # a long name is cut, it does not widen the page
@@ -566,6 +564,9 @@ class AlgorithmsPanel(QWidget):
         self.btn_popout_result = QPushButton("Pop out")
         self.btn_popout_result.setToolTip("Open this image in its own window, to compare several results side by side.")
         head.addWidget(self.btn_popout_result)
+        self.btn_report = QPushButton("Report")
+        self.btn_report.setToolTip("Write this picture, its grade, the reasons, the setup and the steps as HTML and PDF.")
+        head.addWidget(self.btn_report)
         self.btn_display = QToolButton()
         self.btn_display.setText("Display")
         self.btn_display.setToolTip("Colours, scale and window options of the image.")
@@ -664,15 +665,30 @@ class AlgorithmsPanel(QWidget):
         self.empty_result.setProperty("role", "muted")
         self.result_stack.addWidget(self.empty_result)
         self.result_stack.setCurrentWidget(self.empty_result)
-        self.result_stack.setMinimumHeight(340)
-        l_img.addWidget(self.result_stack, 1)
+        self.result_stack.setMinimumHeight(260)
+        l_img.setContentsMargins(6, 4, 6, 4)  # every pixel of height goes to the picture
+        l_img.setSpacing(3)
+        self.picture_row = QHBoxLayout()  # the strip of last pictures stands beside the picture: width is spare
+        self.picture_row.addWidget(self.result_stack, 1)
+        l_img.addLayout(self.picture_row, 1)
         self.lbl_run_notes = WrappedLabel()
         self.lbl_run_notes.setProperty("role", "muted")
+        self.lbl_run_notes.setWordWrap(False)  # one line; "more" shows the rest
+        self.lbl_run_notes.setMinimumWidth(1)
         self.lbl_run_notes.setVisible(False)
-        l_img.addWidget(self.lbl_run_notes)
+        self.btn_notes_more = QToolButton()
+        self.btn_notes_more.setText("more")
+        self.btn_notes_more.setCheckable(True)
+        self.btn_notes_more.setToolTip("Show the whole note.")
+        self.btn_notes_more.toggled.connect(self.lbl_run_notes.setWordWrap)
+        self.btn_notes_more.setVisible(False)
+        note_row = QHBoxLayout()
+        note_row.addWidget(self.lbl_run_notes, 1)
+        note_row.addWidget(self.btn_notes_more, 0, Qt.AlignmentFlag.AlignTop)
+        l_img.addLayout(note_row)
 
-        right_vsplit = QSplitter(Qt.Orientation.Vertical)
-        right_vsplit.addWidget(c_img)
+        self.result_tabs = QTabWidget()
+        self.result_tabs.addTab(c_img, "Picture")
 
         c_met, l_met = make_card("Numbers")
         self._metrics_box = c_met
@@ -692,17 +708,19 @@ class AlgorithmsPanel(QWidget):
         self.txt_metrics.setVisible(False)
         self.chk_raw_metrics.toggled.connect(self.txt_metrics.setVisible)
         l_met.addWidget(self.txt_metrics)
-        right_vsplit.addWidget(c_met)
-        right_vsplit.setStretchFactor(0, 4)
-        right_vsplit.setStretchFactor(1, 1)
-        right_vsplit.setSizes([520, 150])
-        right.addWidget(right_vsplit, 1)
+        self.result_tabs.addTab(make_scroll_column(c_met, 320), "Numbers")
+        right.addWidget(self.result_tabs, 1)
 
         # Each column scrolls on its own when the page is small, and neither can be dragged out of view.
-        splitter.addWidget(make_scroll_column(left_inner, 300, fit=True))
+        left_side = QWidget()
+        side = QVBoxLayout(left_side)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.addWidget(run_bar)
+        side.addWidget(self.bandwidth)
+        side.addWidget(make_scroll_column(left_inner, 300, fit=True), 1)
+        splitter.addWidget(left_side)
         splitter.addWidget(make_scroll_column(right_w, 320))
         splitter.setChildrenCollapsible(False)
-        right_vsplit.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([330, 720])
@@ -763,6 +781,7 @@ class AlgorithmsPanel(QWidget):
         lane = self.cb_category.currentData() or ""
         cur = self.current_id()
         hide_blocked = self.chk_runnable.isChecked() and not q
+        show_unavailable = self.chk_show_unavailable.isChecked() or bool(q)
         # A search looks everywhere; otherwise the task decides. `None` is the short recommended list.
         roles = () if q else self.cb_task.currentData()
 
@@ -786,6 +805,9 @@ class AlgorithmsPanel(QWidget):
                 continue
             status, tip = self._compat.get(aid, ("unknown", "Load a dataset to evaluate compatibility."))
             if entry.kind == "unavailable":
+                if not show_unavailable:
+                    hidden += 1
+                    continue
                 status, tip = "unavailable", entry.manifest.implementation_status
             if hide_blocked and roles is not None and status in ("blocked", "unavailable"):
                 hidden += 1
@@ -1124,6 +1146,11 @@ class AlgorithmsPanel(QWidget):
         """What was done and assumed to make the image, shown under it."""
         self.lbl_run_notes.setText(" ".join(notes))
         self.lbl_run_notes.setVisible(bool(notes))
+        self.lbl_run_notes.setToolTip(" ".join(notes))
+        self.btn_notes_more.setVisible(bool(notes))
+        self.btn_notes_more.setChecked(False)
+
+    best_width_m = 0.0  # set from the band of the data before the numbers are shown
 
     def show_metrics(self, metrics: dict[str, Any]) -> None:
         self.txt_metrics.setPlainText(json.dumps(metrics, indent=2, default=str))
@@ -1142,12 +1169,13 @@ class AlgorithmsPanel(QWidget):
             self._metric_grid.removeWidget(card)
             card.setVisible(has_value)
             if has_value:
-                card.set_value(
-                    format_si(float(v) * scale, unit) if unit else f"{float(v):.4g}", METRIC_HINTS.get(key, key)
-                )
+                hint = METRIC_HINTS.get(key, key)
+                if "fwhm" in key and self.best_width_m:
+                    hint += f" The best this band can reach is about {1e3 * self.best_width_m:.0f} mm."
+                card.set_value(format_si(float(v) * scale, unit) if unit else f"{float(v):.4g}", hint)
                 self._metric_grid.addWidget(card, shown // 4, shown % 4)
                 shown += 1
-        self._metrics_box.setVisible(bool(metrics))
+        self.result_tabs.setTabEnabled(1, bool(metrics))
 
     def show_analysis(self, out: dict[str, Any]) -> None:
         """Plot an analysis dict {'x', 'curves', 'x_label', ...} and list its summary as metric text."""
@@ -1250,17 +1278,19 @@ class AlgorithmsPanel(QWidget):
             gx, gy = result.grid_x, result.grid_y
             gt_show = self._last_gt
 
+        trust = {"evidence": None if is_3d else result.metadata.get("evidence"),
+                 "chance_colour": result.algorithm_id == "robust_image", "overlay": None if is_3d else result.metadata}
         if "dB" in self.cb_scale.currentText():
             eps = 10.0 ** (floor / 10.0)
             arr = np.clip(10.0 * np.log10(np.maximum(slice_2d, eps)), floor, 0.0)
             self._draw_image(
                 arr, gx, gy, levels=(floor, 0.0), cmap_name=cmap,
-                ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
+                ground_truth_xy=gt_show, detected_peak_xy=pk_xy, **trust,
             )
         else:
             self._draw_image(
                 slice_2d, gx, gy, levels=(0.0, 1.0), cmap_name=cmap,
-                ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
+                ground_truth_xy=gt_show, detected_peak_xy=pk_xy, **trust,
             )
 
     def _draw_image(self, *args: Any, **kwargs: Any) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from dataclasses import dataclass
 from typing import Any, Optional
 import numpy as np
@@ -152,3 +154,14 @@ def suggest_domain(positions: np.ndarray, velocity: float, f_max: Optional[float
         phantom_radius_m=round(mask, 3),
         phantom_center=(round(sum(ranges[0]) / 2.0, 4), round(sum(ranges[1]) / 2.0, 4)),
     )
+
+
+def finer_domain(domain: ImagingDomain, runtime_s: float, pixel_m: float = 0.002) -> Optional[ImagingDomain]:
+    """The same area with pixels of at most `pixel_m`, if that picture can be made in under a second; else None."""
+    nx = int(np.ceil((domain.x_range[1] - domain.x_range[0]) / pixel_m - 1e-9)) + 1
+    ny = int(np.ceil((domain.y_range[1] - domain.y_range[0]) / pixel_m - 1e-9)) + 1
+    if domain.nz > 1 or (nx <= domain.nx and ny <= domain.ny):
+        return None
+    if runtime_s * (nx * ny) / (domain.nx * domain.ny) >= 1.0:
+        return None
+    return dataclasses.replace(domain, nx=max(nx, domain.nx), ny=max(ny, domain.ny))

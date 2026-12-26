@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QHeaderView, QLabel, QSpinBox, QTableWidget, QVBoxLayout, QWidget,
 )
 
+from mwi_lab.gui.key_combo import KeyCombo
 from mwi_lab.gui.widgets import make_card, make_primary_button, make_secondary_button
 from mwi_lab.physics.tissue import (
     ConstantModel, Layer, fresnel_coefficients, get_tissue, list_tissues, register_tissue, tissue_properties,
@@ -40,7 +41,7 @@ class MaterialRow:
 
     def __init__(self, material: str, eps: float = 20.0, sigma: float = 0.5) -> None:
         self.f_ref = 3e9
-        self.cb = QComboBox()
+        self.cb = KeyCombo()
         self.cb.setMinimumWidth(90)
         self.eps = _spin(200.0, eps, 3, "Relative permittivity ε′ at the reference frequency.", lo=1.0)
         self.sigma = _spin(100.0, sigma, 4, "Conductivity σ in S/m at the reference frequency.")
@@ -119,7 +120,7 @@ class SetupCard(QWidget):
         tag = QLabel("medium")
         tag.setToolTip("The image is computed inside this material.")
         self.table.setCellWidget(0, 3, tag)
-        self.target = QComboBox()
+        self.target = KeyCombo()
         for cb in (self.cb_template, self.target):
             cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(12)

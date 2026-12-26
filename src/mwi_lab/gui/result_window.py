@@ -441,9 +441,11 @@ class AlgorithmResultWindow(QWidget):
         if "dB" in self.cb_scale.currentText():
             eps = 10.0 ** (floor / 10.0)
             arr = np.clip(10.0 * np.log10(np.maximum(slice_2d, eps)), floor, 0.0)
-            self.img_view.set_image(arr, gx, gy, levels=(floor, 0.0), cmap_name=cmap, ground_truth_xy=gt_show, detected_peak_xy=pk_xy)
+            self.img_view.set_image(arr, gx, gy, levels=(floor, 0.0), cmap_name=cmap, ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
+                                    evidence=self._result.metadata.get("evidence"), chance_colour=self._result.algorithm_id == "robust_image")
         else:
-            self.img_view.set_image(slice_2d, gx, gy, levels=(0.0, 1.0), cmap_name=cmap, ground_truth_xy=gt_show, detected_peak_xy=pk_xy)
+            self.img_view.set_image(slice_2d, gx, gy, levels=(0.0, 1.0), cmap_name=cmap, ground_truth_xy=gt_show, detected_peak_xy=pk_xy,
+                                    evidence=self._result.metadata.get("evidence"), chance_colour=self._result.algorithm_id == "robust_image")
 
     def _on_open_montage(self) -> None:
         dlg = MultiSliceMontageDialog(

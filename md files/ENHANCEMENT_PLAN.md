@@ -247,11 +247,11 @@ It hurts when the leftovers are echoes, so decide by the median over the channel
 
 What exists is sound where it counts: `ml/studies.py` splits by phantom, gives ranges and says when learning adds nothing. The seven entries in `algorithms/learned/` are untrained placeholders, and nothing learns to choose an algorithm.
 
-**8.1 Learned selector** (Sonnet, after 7.1). Save every 7.1 sweep as a table (paths, band, SNR, leftover level, loss, εr error → hit rate per algorithm) and train a gradient-boosting model from scikit-learn, split by setup. Ship it only if it comes within 3 points of 7.1 on unseen setups; its use is an instant first answer while 7.1 runs.
+**8.1 Learned selector** (Sonnet, after 7.1). ✓ **done 26 Dec (`recommender/learned_selector.py`).** Save every 7.1 sweep as a table (paths, band, SNR, leftover level, loss, εr error → hit rate per algorithm) and train a gradient-boosting model from scikit-learn, split by setup. Ship it only if it comes within 3 points of 7.1 on unseen setups; its use is an instant first answer while 7.1 runs.
 
 **8.2 Learned clean-up, optional** (Opus). A small U-Net from back-projection to target map, trained on 1.1 with random antennas, media and drift. Needs `torch` (not installed). Conditions: compared with `robust_image` on held-out setups **and** on measured data, shown as a second picture labelled "learned", never used for the grade, and switched off outside its training range.
 
-**8.3 Placeholders** (Sonnet). Hide the seven unavailable entries behind "Show unavailable".
+**8.3 Placeholders** (Sonnet). ✓ **done 26 Dec (`algorithms_panel.py`).** Hide the seven unavailable entries behind "Show unavailable".
 
 ## Phase 9. GUI
 

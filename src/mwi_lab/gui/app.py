@@ -44,6 +44,7 @@ from mwi_lab.experiments.manager import ExperimentManager
 from mwi_lab.gui.command_palette import Command, CommandPaletteDialog
 from mwi_lab.gui.dialogs import AboutDialog, ShortcutsHelpDialog, WelcomeDialog
 from mwi_lab.gui.shell.next_step import NextStepBar, next_step
+from mwi_lab.pipelines.guidance import diagnose
 from mwi_lab.gui.shell import (
     WORKSPACES,
     ActionRegistry,
@@ -87,9 +88,12 @@ from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.gui.autosave import Autosave
 from mwi_lab.gui.session import save_session, session_payload
 from mwi_lab.gui.panels.workbench_panel import WorkbenchPanel
+from mwi_lab.gui.picture_strip import PictureStrip
+from mwi_lab.gui.spot_views import FocusView, PathsView, SpotsView
 from mwi_lab.gui.state import AppState
 from mwi_lab.gui.shell.plot_toolbar import PlotToolbar
 from mwi_lab.gui.theme import ThemeName, apply_plot_theme_everywhere, apply_theme, color, set_icon, style_window
+from mwi_lab.gui.keys import enter_runs, note_run_time
 from mwi_lab.gui.widgets import FindingsList, make_secondary_button, safe_text
 from mwi_lab.gui.workers import TaskDispatcher
 from mwi_lab.logging_config import configure_logging, get_logger
@@ -266,6 +270,7 @@ class MWILabMainWindow(
             on_select_multi_files=self._on_select_multi_touchstone,
         )
         self.sparam_panel = SParamCurvesPanel(on_go_to_data=go_data)
+        self.sparam_panel.analysis.compare_requested.connect(self._on_compare_antennas)
         self.validation_panel = ValidationPanel(on_go_to_data=go_data, on_jump_panel=self._jump_to_panel_name)
         self.tissue_panel = TissuePanel(
             self.state,
@@ -314,6 +319,10 @@ class MWILabMainWindow(
             run_async=self._run_async,
             get_last_result=lambda: self.last_result,
         )
+        for button in (self.psf_panel.btn_compute, self.dsp_panel.btn_tf_run, self.dsp_panel.btn_fid_run,
+                       self.tissue_panel.btn_calc_layers, self.tissue_panel.btn_depth):
+            enter_runs(button)
+        self.state.dataset_changed.connect(self.psf_panel.clear_old_results)
         self.algorithms_panel.psf_requested.connect(self._on_open_psf)
         self.algorithms_panel.fix_requested.connect(self._on_next_step)
         self.algorithms_panel.details_requested.connect(self._on_show_algorithm_details)
@@ -338,11 +347,30 @@ class MWILabMainWindow(
             registry=self.registry,
             on_multi_cancel=self._on_cancel_multi_compare,
         )
+        self.algorithms_panel.strip = PictureStrip(
+            on_show=lambda rec: self.algorithms_panel.redraw_image(rec.result),
+            on_pins=lambda recs: self.comparison_panel.show_multi_comparison(
+                recs, db_floor=self.algorithms_panel.sp_db_floor.value()),
+        )
+        self.algorithms_panel.picture_row.addWidget(self.algorithms_panel.strip)
+        self.algorithms_panel.btn_report.clicked.connect(lambda *_: self._on_picture_report())
+        picture = self.algorithms_panel.img_view
+        self.paths_view = PathsView(picture)
+        self.spots_view = SpotsView(self._on_pick_spot)
+        self.focus_view = FocusView(self._on_use_focus)
+        tabs = self.algorithms_panel.result_tabs
+        for view, title in ((self.spots_view, "Spots"), (self.paths_view, "Paths at a spot"), (self.focus_view, "Focus")):
+            tabs.addTab(view, title)
+        tabs.currentChanged.connect(lambda i: tabs.widget(i) is self.focus_view and self._refresh_focus())
+        picture.glw.scene().sigMouseClicked.connect(self._on_picture_click)
+        self.comparison_panel.benchmark_view.run_requested.connect(self._on_run_quick_benchmark)
+        self.comparison_panel.benchmark_view.stop_requested.connect(self._on_stop_benchmark)
         self.optimization_panel = OptimizationPanel(
             on_run_opt=self._on_run_opt,
             on_stop_opt=self._on_stop_opt,
             on_apply_best=self._on_apply_best_opt,
         )
+        self.optimization_panel.run_best = self._on_run_algorithm
         self.mldl_panel = MLDLPanel(on_run_ml=self._on_run_ml_demo)
         self.recommender_panel = RecommenderPanel(
             on_recommend=self._on_recommend,
@@ -483,6 +511,33 @@ class MWILabMainWindow(
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.next_step_toolbar)
         self._view_menu.addAction(self.next_step_toolbar.toggleViewAction())
 
+    def _on_picture_click(self, ev: Any) -> None:
+        view = self.algorithms_panel.img_view
+        box = view.plot_img.vb
+        if self.dataset is None or view._data is None or not box.sceneBoundingRect().contains(ev.scenePos()):
+            return
+        at = box.mapSceneToView(ev.scenePos())
+        self.paths_view.show_spot(self.dataset, at.x(), at.y())
+
+    def _on_pick_spot(self, x_m: float, y_m: float) -> None:
+        if self.dataset is not None:
+            self.paths_view.show_spot(self.dataset, x_m, y_m)
+            self.algorithms_panel.result_tabs.setCurrentWidget(self.paths_view)
+
+    def _refresh_focus(self) -> None:
+        self.focus_view.set_scan(self.dataset, self._current_domain())
+
+    def _on_show_focus(self) -> None:
+        self._goto_page("imaging.algorithms")
+        self.algorithms_panel.result_tabs.setCurrentWidget(self.focus_view)
+        self._refresh_focus()
+
+    def _on_use_focus(self, eps_r: float) -> None:
+        self._apply_steps(Step("medium", {"er": float(eps_r)}))
+        self.dataset.metadata["eps_confirmed"] = True
+        self.state.status_message.emit(f"Medium set to εr = {eps_r:.2f}. Run the algorithm again.")
+        self._refresh_stepper()
+
     def _on_next_step(self, target: str) -> None:
         if "." in target:
             self._goto_page(target)
@@ -534,9 +589,17 @@ class MWILabMainWindow(
         self.stepper.set_steps(steps)
         records = ((ds.metadata or {}).get("file_records") or []) if ds is not None else []
         bad = [str(r.get("filename", "")) for r in records if str(r.get("cable_status") or "OK") != "OK"]
-        self.next_step_bar.set_content(
-            next_step(self.state, has_array, self._validation_worst(), bad, stale, self._scan_findings())
-        )
+        content = next_step(self.state, has_array, self._validation_worst(), bad, stale, self._scan_findings())
+        # "Why?" beside the grade and the next-step bar read the same list, so the two never disagree.
+        result = self.state.last_result
+        grade = ((result.metadata or {}).get("evidence") or {}).get("grade") if result is not None else None
+        reasons = diagnose(ds, result) if result is not None else []
+        for view in (self.algorithms_panel.img_view, self.workbench_panel.img_view):
+            view.set_reasons(reasons, self._on_next_step)
+        if reasons and grade in ("weak", "not supported") and not stale and not bad:
+            content = reasons[0][1:]
+        self.next_step_bar.set_content(content)
+        self.spots_view.show_result(result)
 
     def _build_status_bar(self) -> None:
         self.status_bar = SuiteStatusBar(self)
@@ -641,6 +704,7 @@ class MWILabMainWindow(
         self.shell.activity_bar.workspace_requested.connect(lambda *_: self._sync_properties())
         for tabs in self.shell.tab_widgets.values():
             tabs.currentChanged.connect(lambda *_: self._sync_properties())
+            tabs.currentChanged.connect(lambda *_: self._sync_page_bars(self.shell.current_workspace))
 
         markers_w = QWidget()
         markers_l = QVBoxLayout(markers_w)
@@ -1058,7 +1122,8 @@ class MWILabMainWindow(
         if not path:
             return
         try:
-            out = save_session(path, self.state, self._all_marker_plots(), extra=self._session_extra())
+            out = save_session(path, self.state, self._all_marker_plots(), extra=self._session_extra(),
+                               records=self.experiment_mgr.records)
             self.setWindowModified(False)
             self.state.status_message.emit(f"Saved session to {out.name}. The undo history is not saved.")
         except Exception as exc:  # noqa: BLE001
@@ -1117,7 +1182,7 @@ class MWILabMainWindow(
     def _autosave_payload(self) -> Any:
         if self.state.dataset is None:
             return None
-        return session_payload(self.state, self._all_marker_plots(), self._session_extra())
+        return session_payload(self.state, self._all_marker_plots(), self._session_extra(), self.experiment_mgr.records)
 
     def _setup_autosave(self) -> None:
         self.autosave = Autosave(self._autosave_payload, enabled=not os_headless(), parent=self)
@@ -1176,6 +1241,7 @@ class MWILabMainWindow(
             return not busy
 
         def _ok(res: Any) -> None:
+            note_run_time(trigger_widgets, time.time() - t0)
             if _idle():
                 self.status_bar.set_state("ready")
             self.lbl_status_msg.setText("Ready")
@@ -1213,6 +1279,8 @@ class MWILabMainWindow(
         heading, plain, action = explain_error(msg)
         box = QMessageBox(QMessageBox.Icon.Critical, title, heading, parent=self)
         box.setInformativeText(plain)
+        if heading == "Something went wrong":
+            box.setInformativeText(f"{plain}\nTry again. If it happens again, open Show Details and keep the text.")
         if msg.strip() != plain:
             box.setDetailedText(msg)  # Qt puts this behind "Show Details..."
         go = box.addButton(action_text(action), QMessageBox.ButtonRole.ActionRole) if action else None

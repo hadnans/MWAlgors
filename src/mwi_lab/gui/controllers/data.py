@@ -31,6 +31,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from mwi_lab.gui.error_box import show_problem
+from mwi_lab.gui.words import pair_label
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.geometry.lengths import array_positions, parse_length_mm
 from mwi_lab.gui.dialogs import CsvColumnsDialog, MultiFilePairDialog
@@ -172,7 +174,7 @@ class AntennaCoordinatesDialog(QDialog):
             remember_dir("coordinates", path)
             self._set_positions(pos)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Import Failed", str(exc))
+            show_problem(self, "Import Failed", str(exc))
 
     def _on_export_csv(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save Antenna Coordinates CSV", os.path.join(start_dir("coordinates"), "antenna_coords.csv"), "CSV (*.csv)")
@@ -276,6 +278,9 @@ class DataController:
     def _open_session_file(self, p: Path) -> None:
         meta = load_session(p, self.state, self._all_marker_plots(), self._refresh_hidden_pages)
         self._apply_session_extra(meta.get("extra") or {})
+        self.experiment_mgr.records[:] = meta["records"]  # so that runs can be compared again
+        self.comparison_panel.refresh_history(self.experiment_mgr.records)
+        self.algorithms_panel.strip.set_records(self.experiment_mgr.records)
         if self.state.last_result is not None:
             self._update_result_buttons(True)
             self._redraw_image()
@@ -578,7 +583,7 @@ class DataController:
             f"Antennas: {rep.n_antennas}",
             f"Antenna Positions: {'Attached' if ds.antenna_positions is not None else 'None'}",
             *(notes or []),
-            f"Missing pairs (0-based): {rep.missing_pairs}",
+            f"Missing pairs: {', '.join(pair_label(i, j) for i, j in rep.missing_pairs) or 'none'}",
             f"Duplicate pairs: {rep.duplicate_pairs}",
             f"Max reciprocity error: {format_error(rep.reciprocity_max_rel_error)}",
             f"Warnings: {rep.warnings}",

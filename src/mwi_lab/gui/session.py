@@ -11,19 +11,21 @@ import io
 import json
 import os
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
+from mwi_lab.experiments.manager import ExperimentRecord
 from mwi_lab.gui.plotting import MarkerPlotWidget
 from mwi_lab.gui.state import AppState, BackgroundMedium
 from mwi_lab.logging_config import get_logger
 
 _log = get_logger("gui.session")
 _META_PREFIX = "meta__"
+KEEP_RUNS = 20  # pictures kept in a session file
 
 
 def _scalar(value: Any) -> Any:
@@ -82,7 +84,8 @@ def _unpack(cls: type, values: dict[str, Any], arrays: dict[str, np.ndarray], **
 
 
 def session_payload(
-    state: AppState, plots: dict[str, MarkerPlotWidget], extra: Optional[dict[str, Any]] = None
+    state: AppState, plots: dict[str, MarkerPlotWidget], extra: Optional[dict[str, Any]] = None,
+    records: Sequence[ExperimentRecord] = (),
 ) -> dict[str, Any]:
     """Everything a session holds. Reads widgets, so call it on the GUI thread."""
     state.markers_by_plot = {name: plt.export_markers_state() for name, plt in plots.items()}
@@ -111,6 +114,7 @@ def session_payload(
         "step_data": {s.uid: state.step_data[s.uid] for s in state.recipe() if s.uid in state.step_data},
         "result": state.last_result,
         "metrics": dict(state.last_metrics or {}),
+        "runs": list(records)[-KEEP_RUNS:],
     }
 
 
@@ -139,6 +143,11 @@ def write_payload(path: str | Path, payload: dict[str, Any]) -> Path:
             ok, metrics = _json_safe(payload["metrics"])
             values["_metrics"] = metrics if ok else json.loads(json.dumps(payload["metrics"], default=str))
             _write("result", values, arrays)
+        for i, rec in enumerate(payload.get("runs") or []):
+            values, arrays = _pack(rec.result)
+            info = {f.name: getattr(rec, f.name) for f in dataclasses.fields(rec) if f.name != "result"}
+            values["_record"] = json.loads(json.dumps(info, default=str))
+            _write(f"run_{i:03d}", values, arrays)
     os.replace(tmp, p)
     return p
 
@@ -148,9 +157,10 @@ def save_session(
     state: AppState,
     plots: dict[str, MarkerPlotWidget],
     extra: Optional[dict[str, Any]] = None,
+    records: Sequence[ExperimentRecord] = (),
 ) -> Path:
     """Save the active and raw datasets, last result, medium, recent files and markers."""
-    return write_payload(path, session_payload(state, plots, extra))
+    return write_payload(path, session_payload(state, plots, extra, records))
 
 
 def load_session(
@@ -176,11 +186,19 @@ def load_session(
                 return values, {k: z[k] for k in z.files}
 
         current, raw, result = _read("dataset"), _read("raw"), _read("result")
+        runs = [_read(n[:-len("_meta.json")]) for n in sorted(zf.namelist()) if n.startswith("run_") and n.endswith("_meta.json")]
         step_data = {
             uid: _unpack(MWIDataset, *stored)
             for uid in (n[len("step_"):-len("_meta.json")] for n in zf.namelist() if n.startswith("step_") and n.endswith("_meta.json"))
             if (stored := _read(f"step_{uid}")) is not None
         }
+
+    records = []
+    for values, arrays in (r for r in runs if r is not None):
+        info = dict(values.pop("_record"))
+        info["f_range_hz"] = tuple(info["f_range_hz"])
+        records.append(ExperimentRecord(result=_unpack(ReconstructionResult, values, arrays), **info))
+    meta["records"] = records
 
     for r in reversed(meta.get("recent_files", [])):
         state.add_recent_file(r)

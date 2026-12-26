@@ -104,6 +104,10 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         "view.command_palette", "Command Palette...", "View", "_on_open_command_palette",
         shortcut="Ctrl+K", icon="search",
     ),
+    ActionSpec(
+        "view.compare_antennas", "Compare Antennas...", "View", "_on_compare_antennas",
+        icon="search",
+    ),
     ActionSpec("view.toggle_sidebar", "Toggle Project Explorer", "View", "_on_toggle_sidebar", icon="panel-left"),
     ActionSpec(
         "view.reset_layout", "Reset Layout", "View", "_on_reset_layout",

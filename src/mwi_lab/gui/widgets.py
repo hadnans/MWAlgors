@@ -445,7 +445,7 @@ def make_page_header(title: str, subtitle: str) -> QWidget:
     lay.setSpacing(10)
     lbl_t = QLabel(title)
     lbl_t.setProperty("role", "section_header")
-    lbl_s = ElidedLabel(subtitle)
+    lbl_s = WrappedLabel(subtitle)  # a long description takes a second line
     lbl_s.setProperty("role", "muted")
     lay.addWidget(lbl_t, 0, Qt.AlignmentFlag.AlignVCenter)
     lay.addWidget(lbl_s, 1, Qt.AlignmentFlag.AlignVCenter)

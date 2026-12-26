@@ -18,6 +18,8 @@ What "PSF" means depends on the algorithm (``SPEC.psf_kind``):
 
 from __future__ import annotations
 
+import time
+
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,19 +74,21 @@ class PSFResult:
     zoom_x: np.ndarray = field(default_factory=lambda: np.zeros(0))
     zoom_y: np.ndarray = field(default_factory=lambda: np.zeros(0))
     sidelobe_xy: tuple[float, float] | None = None  # strongest false echo in the image
+    ideal_axial_db: np.ndarray = field(default_factory=lambda: np.zeros(0))  # perfect focusing, on cut_s
+    ideal_cross_db: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
     def comparison_rows(self) -> list[tuple[str, float, float, str]]:
-        """(quantity, theory, measured, unit) rows for the numbers table."""
-        rows = [
-            ("Range width (-3 dB)", self.theory.get("axial_fwhm_m", np.nan), self.measured.get("axial_fwhm_m", np.nan), "m"),
-            ("Cross-range width (-3 dB)", self.theory.get("cross_fwhm_m", np.nan), self.measured.get("cross_fwhm_m", np.nan), "m"),
-            ("Strongest false echo", np.nan, self.measured.get("sidelobe_db", np.nan), "dB"),
-            ("Sidelobe along range", self.theory.get("psl_db", np.nan), self.measured.get("psl_axial_db", np.nan), "dB"),
-            ("Pulse width (-3 dB)", self.theory.get("pulse_width_s", np.nan), self.measured.get("pulse_width_s", np.nan), "s"),
-            ("Peak position error", 0.0, self.measured.get("peak_error_m", np.nan), "m"),
-            ("Unambiguous range", self.theory.get("r_max_m", np.nan), np.nan, "m"),
+        """(quantity, possible, measured, unit) rows for the numbers table; NaN: there is no such value."""
+        th, me = self.theory.get, self.measured.get
+        return [
+            ("Range width", th("axial_fwhm_m", np.nan), me("axial_fwhm_m", np.nan), "m"),
+            ("Cross-range width", th("cross_fwhm_m", np.nan), me("cross_fwhm_m", np.nan), "m"),
+            ("Strongest false echo", np.nan, me("sidelobe_db", np.nan), "dB"),
+            ("False echo across", np.nan, me("psl_cross_db", np.nan), "dB"),
+            ("Energy outside the spot", np.nan, me("islr_db", np.nan), "dB"),
+            ("Position error", np.nan, me("peak_error_m", np.nan), "m"),
+            ("Computing time", np.nan, me("time_s", np.nan), "s"),
         ]
-        return rows
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -239,7 +243,26 @@ def theory_values(ds: MWIDataset, r0: tuple[float, float], window: str) -> dict[
 
 
 # ----------------------------------------------------------------------------- point-target data
-def point_target_dataset(template: MWIDataset | None, r0: tuple[float, float], n_freq: int | None = None) -> MWIDataset:
+def antenna_response(ds: MWIDataset | None) -> np.ndarray | None:
+    """Mean first wave of the empty scan's transmissions, delays taken out, strongest value 1."""
+    from mwi_lab.metrics.antenna_fidelity import keep_first_wave
+    from mwi_lab.metrics.fidelity import spectral_fidelity
+
+    if ds is None or ds.S is None or ds.frequencies is None or ds.frequencies.size < 8:
+        return None
+    S = ds.S if ds.reference_S is None else ds.reference_S
+    f = ds.frequencies
+    X = np.array([S[i, j] for i in range(S.shape[0]) for j in range(S.shape[1]) if i != j and np.any(S[i, j])])
+    if not len(X):
+        return None
+    X = keep_first_wave(X, f)
+    delay = spectral_fidelity(np.ones(f.size), X, f)[2]
+    mean = np.mean(X * np.exp(2j * np.pi * f[None] * delay[:, None]), axis=0)
+    return mean / max(float(np.abs(mean).max()), 1e-300)
+
+
+def point_target_dataset(template: MWIDataset | None, r0: tuple[float, float], n_freq: int | None = None,
+                         tissue: str | None = None, lossy: bool = True) -> MWIDataset:
     """Synthetic point target with the template's geometry, frequency grid, medium and mode."""
     from mwi_lab.synthetic.generator import PointScatterer, simulate_point_scatterers
 
@@ -251,7 +274,24 @@ def point_target_dataset(template: MWIDataset | None, r0: tuple[float, float], n
                   n_freq=int(n_freq or template.frequencies.size))
         kw["permittivity_bg"] = float(template.permittivity_bg)
         kw["measurement_mode"] = "multistatic" if template.is_multistatic else "monostatic"
-    return simulate_point_scatterers([PointScatterer(float(r0[0]), float(r0[1]))], **kw)
+    if tissue is None:
+        return simulate_point_scatterers([PointScatterer(float(r0[0]), float(r0[1]))], **kw)
+    # The wave travels in the tissue; the algorithm keeps one velocity, the tissue's at the band centre.
+    from mwi_lab.physics.tissue import complex_wavenumber, resolve_model
+
+    f = np.linspace(kw.get("f_min_hz", 1e9), kw.get("f_max_hz", 6e9), kw.get("n_freq", 101))
+    model = resolve_model(tissue)
+    middle = np.array([0.5 * (f[0] + f[-1])])
+    velocity = float(2 * np.pi * middle[0] / complex_wavenumber(middle, model.complex_permittivity(middle))[0].real)
+    kw["permittivity_bg"] = float((299792458.0 / velocity) ** 2)
+    ds = simulate_point_scatterers([PointScatterer(float(r0[0]), float(r0[1]))], **kw)
+    if lossy:
+        k = complex_wavenumber(ds.frequencies, model.complex_permittivity(ds.frequencies))
+        far = np.linalg.norm(ds.antenna_positions[:, :2] - np.array(r0, dtype=np.float64)[None], axis=1)
+        length = far[:, None] + far[None, :]
+        S = ds.S * np.exp(-1j * (k - 2 * np.pi * ds.frequencies / ds.propagation_velocity)[None, None, :] * length[:, :, None])
+        ds.S = S / max(float(np.abs(S).max()), 1e-300) * float(np.abs(ds.S).max())
+    return ds
 
 
 def born_point_dataset(template: MWIDataset, domain: ImagingDomain, r0: tuple[float, float], freq_indices: list[int]) -> MWIDataset:
@@ -273,6 +313,27 @@ def born_point_dataset(template: MWIDataset, domain: ImagingDomain, r0: tuple[fl
 
 
 # ----------------------------------------------------------------------------- main entry
+def ideal_cut(ds, r0, window, direction, s, beta=6.0):
+    """dB curve of perfect focusing along a line through r0. direction: unit vector (x, y); s: offsets in m."""
+    from mwi_lab.preprocessing.frequency import build_spectral_window     # inside, like ideal_width does
+
+    f = ds.frequencies
+    tx, rx = ds.get_tx_rx_positions()
+    ch = np.unique(np.linspace(0, len(tx) - 1, min(200, len(tx))).round().astype(int))
+    pick = np.unique(np.linspace(0, f.size - 1, min(48, f.size)).round().astype(int))
+    k = 2 * np.pi * f[pick] / float(ds.propagation_velocity)
+    w = build_spectral_window(f.size, window=window, beta=beta)[pick]
+    p0 = np.array([r0[0], r0[1], 0.0])
+    pts = p0 + np.asarray(s)[:, None] * np.array([direction[0], direction[1], 0.0])
+
+    def path(p):
+        return np.linalg.norm(p[:, None] - tx[ch], axis=2) + np.linalg.norm(p[:, None] - rx[ch], axis=2)
+
+    extra = path(pts) - path(p0[None])
+    y = np.abs(np.einsum("f,pcf->p", w, np.exp(-1j * extra[:, :, None] * k))) ** 2
+    return 10 * np.log10(np.maximum(y / (w.sum() * len(ch)) ** 2, 1e-6))
+
+
 def _image(registry: dict[str, Any], algorithm_id: str, ds: MWIDataset, domain: ImagingDomain, params: dict[str, Any] | None) -> np.ndarray:
     from mwi_lab.algorithms.registry import execute_algorithm
 
@@ -306,6 +367,9 @@ def compute_psf(
     window: str = "hann",
     beta: float = 6.0,
     params: dict[str, Any] | None = None,
+    tissue: str | None = None,
+    tissue_lossy: bool = True,
+    response: np.ndarray | None = None,
 ) -> PSFResult:
     """Image a point target at ``r0`` with ``algorithm_id`` and measure the PSF vs theory."""
     from mwi_lab.preprocessing.frequency import build_spectral_window
@@ -337,12 +401,15 @@ def compute_psf(
             filter_factors = _filter_factors(template, domain, entry, p_all)
             notes.append("Regularized inverse: the PSF is the model-resolution kernel R = V F V^H at r0.")
     else:
-        ds_pt = point_target_dataset(template, r0)
+        ds_pt = point_target_dataset(template, r0, tissue=tissue, lossy=tissue_lossy)
+        if response is not None and ds_pt.frequencies is not None and response.size == ds_pt.frequencies.size:
+            ds_pt.S = ds_pt.S * response[None, None, :]
         ds_run = _prepare(entry, ds_pt, window, beta)
         ds_spec = ds_pt
     if m.psf_kind == "effective":
         notes.append("Effective PSF: this algorithm is nonlinear / data-adaptive, so its response depends on the data (not a true convolution kernel).")
 
+    started = time.perf_counter()
     inten = _image(registry, algorithm_id, ds_run, domain, params)
     norm = inten / (np.max(inten) + 1e-300)
     img_db = 10.0 * np.log10(np.maximum(norm, 1e-6))
@@ -372,7 +439,9 @@ def compute_psf(
         spot = float(np.nanmax(widths))
         for _ in range(2):
             fine = _zoom_domain(r0, min(3.0 * spot, 0.5 * max(float(np.ptp(domain.x)), float(np.ptp(domain.y)))))
+            began = time.perf_counter()
             z = _image(registry, algorithm_id, ds_run, fine, params)
+            fine_s = time.perf_counter() - began
             zy_i, zx_i = np.unravel_index(int(np.argmax(z)), z.shape)
             top = np.array([fine.x[zx_i], fine.y[zy_i]])
             z_db = 10.0 * np.log10(np.maximum(z / (np.max(z) + 1e-300), 1e-6))
@@ -395,6 +464,10 @@ def compute_psf(
             cr_db = np.where(np.abs(merged) <= reach, np.interp(merged, zs, z_cr), np.interp(merged, s, wide_cr - wide_cr[mid]))
             s = merged
             zoom, zx, zy = z_db, fine.x, fine.y
+            if fine_s < 1.0:  # quick enough for a finer picture; the numbers stay from the measuring grid
+                finer = _zoom_domain(r0, reach, n=121)
+                zz = _image(registry, algorithm_id, ds_run, finer, params)
+                zoom, zx, zy = 10.0 * np.log10(np.maximum(zz / (np.max(zz) + 1e-300), 1e-6)), finer.x, finer.y
         else:
             notes.append(f"The strongest point lies {1e3 * measured['peak_error_m']:.0f} mm from the target: this image would mislead.")
     side_xy = None
@@ -449,7 +522,15 @@ def compute_psf(
         except Exception as exc:  # noqa: BLE001 - t view is informative only
             notes.append(f"Time view unavailable: {exc}")
 
+    measured["time_s"] = time.perf_counter() - started
+    ideal_ax, ideal_cr = np.zeros(0), np.zeros(0)
+    if m.input_lane != "multistatic_K" and ds_spec.antenna_positions is not None and freqs.size >= 2:
+        ideal_ax = ideal_cut(ds_spec, r0, window, u, s, beta)
+        ideal_cr = ideal_cut(ds_spec, r0, window, perp, s, beta)
+
     return PSFResult(
+        ideal_axial_db=ideal_ax,
+        ideal_cross_db=ideal_cr,
         algorithm_id=algorithm_id,
         psf_kind=m.psf_kind,
         r0=(float(r0[0]), float(r0[1])),

@@ -43,7 +43,7 @@ def run_one(job: tuple[str, str, int]) -> dict[str, Any]:
         ds, _ = prepare(simulate(case, seed).target, _registry[algorithm].manifest)
         rec = ExperimentManager(_registry).run_and_record(ds, bench_domain(), algorithm, context=dict(CONTEXT))
     except Exception as exc:  # noqa: BLE001 - a refusal or a crash is a result too
-        n = CASES[case].n_targets
+        n = (CASES[case] if isinstance(case, str) else case).n_targets  # a sweep passes the HardCase itself
         return {**row, "found": 0, "missed": n, "false_spots": 0, "errors_mm": [None] * n, "time_s": None,
                 "failed": f"{type(exc).__name__}: {exc}"[:200]}
     m = rec.metrics

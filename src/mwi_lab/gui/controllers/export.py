@@ -13,6 +13,7 @@ import sys
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from mwi_lab.gui.error_box import show_problem
 from mwi_lab.gui.paths import remember_dir, start_dir, start_path
 from mwi_lab.experiments.batch import run_batch
 from mwi_lab.export.writers import export_dataset, export_reconstruction_bundle, export_reconstruction_output
@@ -55,7 +56,7 @@ class ExportController:
             self.export_panel.record_export_path(out, f"Exported dataset to:\n{out}")
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.critical(self, "Export Error", str(exc))
+                show_problem(self, "Export Error", str(exc))
 
     def _on_export_image(self) -> None:
         if self.last_result is None:
@@ -78,7 +79,7 @@ class ExportController:
             self.export_panel.record_export_path(out, f"Exported reconstruction output ({scale}, {dpi} DPI) to:\n{out}{self._stale_note()}")
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.critical(self, "Export Error", str(exc))
+                show_problem(self, "Export Error", str(exc))
 
     def _on_export_bundle(self) -> None:
         if self.last_result is None or self.dataset is None:
@@ -134,6 +135,31 @@ class ExportController:
             )
 
         self._run_async(_task, _done, "Building lab report...", guard_dataset=False)
+
+    def _on_picture_report(self, folder: str = "") -> None:
+        """One press: the picture in view with everything said about it (`export/lab_report.py`)."""
+        result = self.algorithms_panel._last_result
+        if result is None or self.dataset is None:
+            self.state.status_message.emit("Make a picture first.")
+            return
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Folder for the report", start_dir("save"))
+            remember_dir("save", folder)
+        if not folder:
+            return
+        from mwi_lab.export.lab_report import generate_lab_report
+
+        dataset, db_floor = self.dataset, self.algorithms_panel.sp_db_floor.value()
+
+        def _task() -> Any:
+            return generate_lab_report(dataset, results=[result], output_dir=folder, db_floor=db_floor,
+                                       title="MWI Lab — Picture report")
+
+        def _done(paths: Any) -> None:
+            self.export_panel.record_export_path(str(paths[0]), f"Report written:\n  HTML: {paths[0]}\n  PDF:  {paths[1]}")
+            self.state.status_message.emit(f"Report written to {paths[0]}")
+
+        self._run_async(_task, _done, "Writing the report...", trigger_widgets=[self.algorithms_panel.btn_report])
 
     def _on_build_report(self) -> None:
         if self.last_result is None or self.dataset is None:
