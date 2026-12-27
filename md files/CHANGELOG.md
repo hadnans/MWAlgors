@@ -7,6 +7,8 @@
 - 9.11 Methods, tissues and antennas are shown by their plain names; errors open in a readable box.
 - 9.12 Page repairs: empty plots say what to do, "Empty scan" card, parameter sweep fields, more table rows.
 - 9.3 Every picture says Supported, Weak or Not supported, with a ring at a trusted spot and grey below chance. The Geometry step is green only for positions from a file or entered by you.
+- 9.8 One bar for steps and next step, "All tools" switch (simple at first start), Home with one large button.
+- Squeezed number boxes, plot buttons and tab arrows widened.
 - 9.7 "Why?" beside a weak grade lists the reasons with a fix each; the next-step bar shows the first.
 - 9.4 Antennas and phantom outline on the picture, 2 mm pixels when fast, tabs for spots, paths at a spot and focus.
 - 9.14 "Report" beside the picture writes HTML and PDF with grade and reasons; sessions keep the last 20 runs.

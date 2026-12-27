@@ -40,7 +40,7 @@ def dress_plot_button(btn: QToolButton, icon_name: str, tip: str) -> None:
     btn.setIconSize(QSize(14, 14))
     btn.setToolTip(tip)
     btn.setAccessibleName(tip)
-    btn.setFixedSize(24, 22)
+    btn.setFixedSize(31, 22)
 
 
 class PlotToolbar(QFrame):

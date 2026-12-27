@@ -204,18 +204,21 @@ class WorkbenchController:
 
     # ---- page layout ----
     def _sync_page_bars(self, workspace_id: str) -> None:
-        """The Workbench, Algorithms and Comparison pages need the room for pictures: guide bars and side panel go."""
-        hidden = self._bars_put_away
+        """Picture pages need the room, so guide bars and side panel go; pages without settings lose the panel."""
         tabs = self.shell.tab_widgets.get(workspace_id)
         page = tabs.currentWidget() if tabs is not None else None
         away = workspace_id == "workbench" or (
             page is not None and (any(page is p or page.isAncestorOf(p) for p in (self.algorithms_panel, self.comparison_panel))))
-        if away and hidden is None:
-            bars = (self.stepper_toolbar, self.next_step_toolbar, self.dock_properties)
-            self._bars_put_away = [w for w in bars if not w.isHidden()]
-            for w in self._bars_put_away:
-                w.hide()
-        elif not away and hidden is not None:
-            self._bars_put_away = None
-            for w in hidden:
+        if away:
+            wanted = [self.stepper_toolbar, self.next_step_toolbar, self.dock_properties]
+        else:
+            quiet = workspace_id in ("home", "report") and hasattr(self, "dock_properties")
+            wanted = [self.dock_properties] if quiet else []
+        ours = self._bars_put_away or []
+        for w in ours:
+            if w not in wanted:
                 w.show()
+        kept = [w for w in wanted if w in ours or not w.isHidden()]
+        for w in kept:
+            w.hide()
+        self._bars_put_away = kept or None

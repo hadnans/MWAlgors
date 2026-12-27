@@ -432,6 +432,11 @@ class MWILabMainWindow(
         self.setCentralWidget(build_central_widget(self.shell))
         self.shell.activity_bar.workspace_requested.connect(self._on_workspace_activated)
 
+    def _on_all_tools(self, all_tools: bool) -> None:
+        """Simple / All tools, remembered. Every page stays reachable from the command palette."""
+        LayoutStore().set_simple_mode(not all_tools)
+        self.shell.activity_bar.set_simple(not all_tools, self.shell.current_workspace)
+
     def _on_workspace_activated(self, workspace_id: str) -> None:
         self._sync_page_bars(workspace_id)
         if hasattr(self, "command_bar"):
@@ -489,6 +494,8 @@ class MWILabMainWindow(
         self.lbl_top_dataset = self.command_bar.lbl_dataset
         self.lbl_top_pipeline = self.command_bar.lbl_pipeline
         self.shell.activity_bar.workspace_requested.emit("data")
+        self.command_bar.btn_all_tools.toggled.connect(self._on_all_tools)
+        self.command_bar.btn_all_tools.setChecked(not LayoutStore().simple_mode())
 
         # Workflow stepper: second toolbar row under the command bar (View > Workflow Stepper).
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
@@ -501,7 +508,7 @@ class MWILabMainWindow(
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.stepper_toolbar)
         self._view_menu.addAction(self.stepper_toolbar.toggleViewAction())
 
-        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        # One row: the steps on the left, the sentence and its button on the right.
         self.next_step_bar = NextStepBar(self._on_next_step)
         self.next_step_toolbar = QToolBar("Next Step", self)
         self.next_step_toolbar.setObjectName("NextStepToolbar")

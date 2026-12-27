@@ -78,6 +78,12 @@ class CommandBar(QToolBar):
 
         btn_palette = make_ghost_button("Search", "Quick jump & actions (Ctrl+K).", on_open_palette, "search")
         self.btn_theme = make_ghost_button("", "Switch Dark / Light theme (Ctrl+T).", on_toggle_theme, "sun")
+        self.btn_all_tools = make_ghost_button(
+            "All tools", "On: every page. Off (simple): only Home, Data, Picture and Report.", lambda *_: None, "grid"
+        )
+        self.btn_all_tools.setCheckable(True)
+        self.btn_all_tools.setChecked(True)
+        self.addWidget(self.btn_all_tools)
         self.btn_inspector = None
         if on_toggle_inspector is not None:
             self.btn_inspector = make_ghost_button(

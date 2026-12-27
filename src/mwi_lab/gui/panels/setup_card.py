@@ -32,7 +32,8 @@ def _spin(hi: float, val: float, dec: int, tip: str, lo: float = 0.0) -> QDouble
     sp.setValue(val)
     sp.setToolTip(tip)
     sp.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)  # narrow: four columns share the card
-    sp.setFixedWidth(62)
+    sp.setStyleSheet("padding: 0px 1px; min-width: 0px;")
+    sp.setFixedWidth(70)  # a number box must show its number
     return sp
 
 
@@ -106,8 +107,9 @@ class SetupCard(QWidget):
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Material", "ε′", "σ (S/m)", "mm"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for c in (1, 2, 3):
-            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        for c in (1, 2, 3):  # as wide as a number box, so that every digit shows
+            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(c, 72)
         self.table.verticalHeader().setVisible(False)
         self.table.setFixedHeight(190)
         self.table.setToolTip("From the antennas inward. The last row is the medium the image is computed in.")

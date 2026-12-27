@@ -1808,7 +1808,7 @@ class ImageMarkerWidget(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
         top_bar.setSpacing(6)
-        self.lbl_readout = QLabel("Click image to inspect pixel & X/Y profile cuts")
+        self.lbl_readout = QLabel("Click to inspect")
         self.lbl_readout.setMinimumWidth(1)  # long text is cut, it does not widen the image
         self.lbl_readout.setProperty("role", "status_pill")
         top_bar.addWidget(self.lbl_readout, 1)
@@ -1996,7 +1996,7 @@ class ImageMarkerWidget(QWidget):
         self._ycut_curve.setData([], [])
         self.cursor_2d.stop_animations()
         self.cursor_2d.set_visible(False)
-        self.lbl_readout.setText("Click image to inspect pixel & X/Y profile cuts")
+        self.lbl_readout.setText("Click to inspect")
 
     def set_axis_unit_mm(self) -> None:
         """Grids passed to `set_image` are already in millimetres."""

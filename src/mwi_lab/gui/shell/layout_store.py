@@ -15,7 +15,7 @@ from mwi_lab.gui.theme.tokens import PALETTES
 
 _ORG = "mwi_lab"
 _APP = "mwi_lab"
-STATE_VERSION = 3  # raise it when the default layout changes: older saved dock layouts are then ignored
+STATE_VERSION = 4  # raise it when the default layout changes: older saved dock layouts are then ignored
 
 
 class LayoutStore:
@@ -28,6 +28,14 @@ class LayoutStore:
         """Theme of the last session; dark when there is none, and always dark when headless."""
         saved = "" if _os_headless() else str(self._settings.value("theme", "") or "")
         return saved if saved in PALETTES else "dark"
+
+    def simple_mode(self) -> bool:
+        """Only Home, Data, Picture and Report in the left bar. The first start is simple; headless never is."""
+        return not _os_headless() and str(self._settings.value("mode", "simple")) == "simple"
+
+    def set_simple_mode(self, simple: bool) -> None:
+        if not _os_headless():
+            self._settings.setValue("mode", "simple" if simple else "all")
 
     def save(self, win: QMainWindow, theme: str, density: str, workspace_id: str) -> None:
         s = self._settings

@@ -127,7 +127,7 @@ class WorkbenchPanel(QWidget):
         row = QHBoxLayout()
         row.setSpacing(4)
         self.btn_add = QToolButton()
-        self.btn_add.setText("Add step")
+        self.btn_add.setText("Add")
         set_icon(self.btn_add, "plus")
         self.btn_add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_add.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)

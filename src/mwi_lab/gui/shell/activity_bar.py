@@ -55,6 +55,9 @@ class RailButton(QToolButton):
         p.end()
 
 
+SIMPLE_WORKSPACES = ("home", "workbench", "data", "report")
+
+
 class ActivityBar(QWidget):
     """Vertical stack of checkable workspace buttons; emits `workspace_requested(str)`."""
 
@@ -85,6 +88,7 @@ class ActivityBar(QWidget):
             lay.addWidget(btn)
 
         lay.addStretch(1)
+        self._simple = False
 
         self.btn_settings = RailButton("settings", "View and layout settings", self)
         lay.addWidget(self.btn_settings)
@@ -98,6 +102,8 @@ class ActivityBar(QWidget):
         """Check the button for `workspace_id` and slide the highlight to it."""
         for wid, btn in self._buttons.items():
             btn.setChecked(wid == workspace_id)
+        self._show_buttons(workspace_id)
+        self.layout().activate()
         self._active = self._buttons.get(workspace_id)
         if self._anim is not None:
             self._anim.stop()
@@ -110,6 +116,15 @@ class ActivityBar(QWidget):
             self._move_mark(target)
         else:
             self._anim = motion.animate(self, self._mark_y, target, self._move_mark)
+
+    def set_simple(self, simple: bool, current: str) -> None:
+        self._simple = simple
+        self.set_active(current)
+
+    def _show_buttons(self, current: str) -> None:
+        """In simple mode a page reached another way (palette, "Why?") still shows where one is."""
+        for wid, btn in self._buttons.items():
+            btn.setVisible(not self._simple or wid in SIMPLE_WORKSPACES or wid == current)
 
     def _move_mark(self, y: float) -> None:
         self._mark_y = y

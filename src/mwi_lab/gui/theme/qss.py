@@ -558,6 +558,12 @@ def _qss_buttons(c: dict[str, str], r: int, pad: int) -> str:
     QToolButton#PlotCornerBtn[text=""]:checked {{
         background-color: {c['selection_bg']};
     }}
+    QLabel#StatusLed {{
+        font-size: 5pt;
+    }}
+    QTabBar::scroller {{
+        width: 84px;
+    }}
     QToolButton#PlotCornerBtn::menu-indicator {{
         image: none;
     }}
