@@ -28,7 +28,6 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(ROOT / "docs"), "docs"),
-        (str(ROOT / "md files" / "Qwen algorithms Explanation.md"), "."),
         (str(SRC / "mwi_lab" / "gui" / "resources" / "icons"), "mwi_lab/gui/resources/icons"),
     ]
     + collect_data_files("skrf"),

@@ -75,7 +75,7 @@ def finalize_chi_result(
     finite_er = er_map[np.isfinite(er_map)]
     if finite_er.size > 0 and (float(np.min(finite_er)) < 0.5 or float(np.max(finite_er)) > 100.0):
         warnings.append(
-            f"Permittivity leaves physical range 1–100 ({float(np.min(finite_er)):.2f} to {float(np.max(finite_er)):.2f})."
+            f"Permittivity is far outside the physical range 1–100 ({float(np.min(finite_er)):.2f} to {float(np.max(finite_er)):.2f})."
         )
     # Under exp(+jwt): eps_tilde = eps_bg*(1+chi) = eps' - j*(sigma / (omega*eps0))
     res = ReconstructionResult(

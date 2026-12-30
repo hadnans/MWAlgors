@@ -118,7 +118,6 @@ def run_mvdr(
     n_snap = offsets.size
     ch_idx = np.arange(m, dtype=np.int64)[None, :, None]
     eye_m = np.eye(m, dtype=np.complex128)
-    J = np.fliplr(eye_m)
     a = np.ones((m, 1), dtype=np.complex128)  # steering vector after delay alignment = all ones
     intensity = np.zeros(n_pix, dtype=np.float64)
 

@@ -36,8 +36,12 @@ shown first, followed by the loading screen (`src/mwi_lab/gui/startup.py`). Its 
 
 ## Documentation & Guides
 
-- [`docs/AI_PROJECT_REVIEW.md`](docs/AI_PROJECT_REVIEW.md) — Complete technical project dossier formatted for AI/senior-engineer review.
-- [`docs/REFERENCE_AUDIT.md`](docs/REFERENCE_AUDIT.md) — Audit of all 39 algorithms from `Qwen algorithms Explanation.md` and logged mathematical/citation discrepancies.
 - [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md) — File-by-file repository walkthrough and extension guide.
+- [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Module layout and architecture overview.
+- [`docs/ALGORITHM_CATALOG.md`](docs/ALGORITHM_CATALOG.md) — Catalog of implemented microwave imaging algorithms.
+- [`docs/CONTRIBUTING_ALGORITHMS.md`](docs/CONTRIBUTING_ALGORITHMS.md) — Checklist for adding new algorithms.
+- [`docs/REFERENCE_AUDIT.md`](docs/REFERENCE_AUDIT.md) — Audit of the algorithms and logged mathematical/citation discrepancies.
 - [`docs/ALGORITHM_RUN_SHEET_AND_TUTORIAL.md`](docs/ALGORITHM_RUN_SHEET_AND_TUTORIAL.md) — Quick-Run Cheat Sheet Table and 6 Step-by-Step Hands-On Tutorials.
 - [`docs/Microwave_Imaging_Analysis_Methodology.md`](docs/Microwave_Imaging_Analysis_Methodology.md) — Complete 14-section scientific methodology guide.
+- [`docs/MEASUREMENT_CHECKLIST.md`](docs/MEASUREMENT_CHECKLIST.md) — Practical VNA measurement checklist.
+- [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — Project change history.
