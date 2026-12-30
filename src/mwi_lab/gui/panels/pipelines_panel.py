@@ -30,7 +30,6 @@ from mwi_lab.gui.widgets import (
     make_primary_button,
     make_secondary_button,
     right_aligned_row,
-    safe_text,
 )
 from mwi_lab.pipelines.builder import (
     BUILTIN_STAGES,
@@ -41,6 +40,7 @@ from mwi_lab.pipelines.builder import (
     load_pipeline,
     save_pipeline,
 )
+from mwi_lab.pipelines.chain import grouped_options
 
 
 #: Built-in entries of the "Add Stage" box.
@@ -88,7 +88,7 @@ class PipelinesPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Hybrid Pipeline Builder",
-                "Build, reorder, validate, and execute multi-stage preprocessing, parallel reconstruction branches, and fusion.",
+                "Chain steps: clean the signals, make images, combine them.",
             )
         )
 
@@ -376,6 +376,7 @@ class PipelinesPanel(QWidget):
         lay = QHBoxLayout(tab)
         c_next, l_next = make_card("Next runnable step")
         self.lst_chain_options = QListWidget()
+        self.lst_chain_options.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # long names end in "…"
         self.lst_chain_options.itemDoubleClicked.connect(lambda *_: self._run_selected_step())
         l_next.addWidget(self.lst_chain_options)
         self.btn_chain_run = make_primary_button("Run Step", "Run the selected step.", self._run_selected_step)
@@ -399,13 +400,20 @@ class PipelinesPanel(QWidget):
 
     def show_chain(self, options: list[Any], steps: list[str]) -> None:
         self.lst_chain_options.clear()
-        for o in sorted(options, key=lambda o: (not o.enabled, {"transform": 0, "image": 1}.get(o.kind, 2))):
-            it = QListWidgetItem(safe_text(f"[{o.kind}] {o.name}"))
-            it.setData(Qt.ItemDataRole.UserRole, o.id)
-            it.setToolTip(o.reason)
-            if not o.enabled:
-                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-            self.lst_chain_options.addItem(it)
+        for heading, group in grouped_options(options):
+            head = QListWidgetItem(heading)
+            font = self.lst_chain_options.font()
+            font.setBold(True)
+            head.setFont(font)
+            head.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.lst_chain_options.addItem(head)
+            for o in group:
+                it = QListWidgetItem(f"    {o.name}")
+                it.setData(Qt.ItemDataRole.UserRole, o.id)
+                it.setToolTip(f"{o.name}\n{o.reason}" if o.reason else o.name)
+                if not o.enabled:
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                self.lst_chain_options.addItem(it)
         self.lst_chain_steps.clear()
         self.lst_chain_steps.addItems(steps)
 

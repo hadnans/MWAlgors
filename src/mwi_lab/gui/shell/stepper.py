@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, Sequence
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from mwi_lab.preprocessing.reference import has_subtraction
+
 if TYPE_CHECKING:  # pragma: no cover
     from mwi_lab.gui.state import AppState
 
@@ -23,6 +25,13 @@ STEP_CURRENT = "current"
 STEP_BLOCKED = "blocked"
 STEP_OPTIONAL = "optional"
 STEP_TODO = "todo"
+STEP_WEAK = "weak"
+
+
+def _grade(state: object) -> str:
+    """The evidence grade of the last picture, "" when it was not graded."""
+    result = getattr(state, "last_result", None)
+    return ((getattr(result, "metadata", None) or {}).get("evidence") or {}).get("grade", "")
 
 # (step id, title, page id the chip jumps to, one-line explanation for the Home guide)
 STEP_DEFS: tuple[tuple[str, str, str, str], ...] = (
@@ -45,7 +54,9 @@ class StepState:
     page_id: str
 
 
-def compute_steps(state: "AppState", has_array: bool, n_runs: int, validation_worst: str) -> list[StepState]:
+def compute_steps(
+    state: "AppState", has_array: bool, n_runs: int, validation_worst: str, stale: bool = False
+) -> list[StepState]:
     """Derive the seven stepper states from application state.
 
     `state` only needs `.dataset`, `.last_result` and `.undo_stack` (duck-typed).
@@ -77,6 +88,8 @@ def compute_steps(state: "AppState", has_array: bool, n_runs: int, validation_wo
 
     if not has_ds:
         raw["preprocess"] = (STEP_BLOCKED, need_data)
+    elif getattr(ds, "reference_S", None) is not None and not has_subtraction(ds):
+        raw["preprocess"] = (STEP_OPTIONAL, "An empty scan is attached but not subtracted yet.")
     elif preprocessed:
         raw["preprocess"] = (STEP_DONE, "Preprocessing steps applied.")
     elif has_time:
@@ -90,7 +103,7 @@ def compute_steps(state: "AppState", has_array: bool, n_runs: int, validation_wo
     if not has_ds:
         raw["geometry"] = (STEP_BLOCKED, need_data)
     elif has_array:
-        raw["geometry"] = (STEP_DONE, "Antenna array defined.")
+        raw["geometry"] = (STEP_DONE, "Antenna positions read from a file or entered by you.")  # never guessed
     else:
         raw["geometry"] = (STEP_TODO, "Dataset has no antenna_positions; define the array in Geometry.")
 
@@ -98,6 +111,12 @@ def compute_steps(state: "AppState", has_array: bool, n_runs: int, validation_wo
         raw["reconstruct"] = (STEP_BLOCKED, need_data)
     elif critical:
         raw["reconstruct"] = (STEP_BLOCKED, "Fix the critical validation failures before reconstructing.")
+    elif has_result and stale:
+        raw["reconstruct"] = (STEP_TODO, "The data changed after the image was made. Run the algorithm again.")
+    elif has_result and _grade(state) == "weak":
+        raw["reconstruct"] = (STEP_WEAK, "There is a picture, but its spot is only weakly supported.")
+    elif has_result and _grade(state) == "not supported":
+        raw["reconstruct"] = (STEP_OPTIONAL, "There is a picture, but the paths do not agree on a spot.")
     elif has_result:
         raw["reconstruct"] = (STEP_DONE, "A reconstruction result is available.")
     elif not has_array:
@@ -163,7 +182,7 @@ class WorkflowStepper(QWidget):
         self.setObjectName("WorkflowStepper")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 4, 10, 4)
+        lay.setContentsMargins(4, 3, 4, 3)
         lay.setSpacing(6)
         self.chips: list[StepChip] = []
         for i, (sid, title, page_id, _desc) in enumerate(STEP_DEFS):

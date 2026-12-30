@@ -15,6 +15,7 @@ import logging
 import pkgutil
 from types import ModuleType
 import numpy as np
+from scipy.ndimage import binary_erosion
 from typing import Any
 
 from mwi_lab.algorithms._core.spec import LANES, ROLES, ParamSpec, default_params_from
@@ -197,12 +198,34 @@ def _check_output(entry: RegisteredAlgorithm, out: Any) -> Any:
     return out
 
 
+def _flag_useless(entry: RegisteredAlgorithm, result: ReconstructionResult, domain: ImagingDomain) -> None:
+    """A picture that shows nothing says so and why; otherwise it looks like a result."""
+    img = np.asarray(result.intensity, dtype=np.float64)
+    inside = domain.get_phantom_mask()
+    if img.shape != inside.shape or not inside.any():
+        inside = np.ones(img.shape, dtype=bool)
+    top = float(img[inside].max()) if img.size else 0.0
+    reason = None
+    if top <= 0.0 or float(np.ptp(img[inside])) <= 1e-9 * top:
+        reason = f"The picture is blank: {entry.manifest.name} found nothing that explains this scan. Try Quick Image or other settings."
+    elif img.ndim == 2:
+        core = binary_erosion(inside, iterations=2)
+        if core.any() and not np.any(img[core] >= 0.5 * top):
+            reason = "The picture is bright only at its edge: the target may lie outside it, or εr or the antenna positions are wrong."
+        elif core.any() and not np.any(img[core] >= top):
+            result.warnings.append("The brightest spot touches the edge of the picture. The target may lie outside: enlarge the grid.")
+    if reason is not None:
+        result.metadata["failed_reason"] = reason
+        result.warnings.append(reason)
+
+
 def execute_algorithm(
     registry: dict[str, RegisteredAlgorithm],
     algorithm_id: str,
     dataset: MWIDataset,
     domain: ImagingDomain,
     params: dict[str, Any] | None = None,
+    task_context: Any = None,
 ) -> ReconstructionResult:
     """Run an image-producing algorithm (KIND == 'image') with runtime/memory profiling."""
     if algorithm_id not in registry:
@@ -213,9 +236,17 @@ def execute_algorithm(
             f"'{algorithm_id}' is a {entry.kind!r} algorithm, not an imaging one; use run_entry() instead."
         )
     dataset = check_input(entry, dataset)
+    call_params = validate_params(entry, params)
+    if task_context is not None:
+        import inspect
+        sig = inspect.signature(entry.runner)
+        if "task_context" in sig.parameters:
+            call_params["task_context"] = task_context
     with _plain_errors(entry):
-        result = profile_execution(entry.runner, dataset, domain, **validate_params(entry, params))
-    return _check_output(entry, result)
+        result = profile_execution(entry.runner, dataset, domain, **call_params)
+    result = _check_output(entry, result)
+    _flag_useless(entry, result, domain)
+    return result
 
 
 def run_entry(

@@ -60,25 +60,20 @@ def resample_uniform_frequency(
             f"Extrapolating frequency range beyond measured [{f_old[0]/1e9:.3f}, {f_old[-1]/1e9:.3f}] GHz!"
         )
     f_new = np.linspace(f0, f1, n_pts, dtype=np.float64)
-    S_old = ds.S
-    S_new = np.empty((S_old.shape[0], S_old.shape[1], n_pts), dtype=np.complex128)
-    for i in range(S_old.shape[0]):
-        for j in range(S_old.shape[1]):
-            re_i = np.interp(f_new, f_old, S_old[i, j, :].real)
-            im_i = np.interp(f_new, f_old, S_old[i, j, :].imag)
-            S_new[i, j, :] = re_i + 1j * im_i
+    from mwi_lab.preprocessing.conditioning import resample_trace
+
+    up = np.argsort(f_old)  # a downward sweep comes out in the direction f0 -> f1 like before
+
+    def _regrid(cube: np.ndarray) -> np.ndarray:
+        """Straight lines between the points of a turning phasor would weaken late echoes."""
+        flat = resample_trace(f_new, f_old[up], cube.reshape(-1, cube.shape[2])[:, up])
+        return flat.reshape(cube.shape[0], cube.shape[1], n_pts)
 
     out = ds.copy()
     out.frequencies = f_new
-    out.S = S_new
-    if out.reference_S is not None:
-        ref_new = np.empty_like(S_new)
-        for i in range(S_old.shape[0]):
-            for j in range(S_old.shape[1]):
-                ref_new[i, j, :] = np.interp(f_new, f_old, out.reference_S[i, j, :].real) + 1j * np.interp(
-                    f_new, f_old, out.reference_S[i, j, :].imag
-                )
-        out.reference_S = ref_new
+    out.S = _regrid(ds.S)
+    if ds.reference_S is not None:
+        out.reference_S = _regrid(ds.reference_S)
     out.provenance = "derived"
     out.processing_history.append(f"resample_uniform_frequency(n={n_pts})")
     return out, warnings
@@ -137,46 +132,34 @@ def subtract_frequency_reference(
 
 
 def remove_frequency_outliers(ds: MWIDataset, z_thresh: float = 5.0) -> MWIDataset:
-    """Replace narrowband RFI spikes in S(f) using median-filtered local MAD interpolation."""
-    if ds.S is None:
+    """Replace narrowband RFI spikes in S(f), found by comparing each point with its neighbours."""
+    if ds.S is None or ds.frequencies is None:
         raise ValueError("Dataset requires S-parameters.")
+    from mwi_lab.preprocessing.conditioning import remove_spikes
+
     out = ds.copy()
-    S = out.S.copy()
-    mag = np.abs(S)
-    med = np.median(mag, axis=-1, keepdims=True)
-    mad = np.median(np.abs(mag - med), axis=-1, keepdims=True) + 1e-15
-    outliers = np.abs(mag - med) > (z_thresh * 1.4826 * mad)
-    nf = S.shape[-1]
-    f_idx = np.arange(nf)
-    for i in range(S.shape[0]):
-        for j in range(S.shape[1]):
-            bad = outliers[i, j]
-            if np.any(bad) and not np.all(bad):
-                good = ~bad
-                S[i, j, bad] = np.interp(f_idx[bad], f_idx[good], S[i, j, good].real) + 1j * np.interp(
-                    f_idx[bad], f_idx[good], S[i, j, good].imag
-                )
-    out.S = S
+    for name in ("S", "reference_S"):
+        cube = getattr(ds, name)
+        if cube is not None:
+            clean, _bad = remove_spikes(ds.frequencies, cube.reshape(-1, cube.shape[2]), z_thresh)
+            setattr(out, name, clean.reshape(cube.shape))
     out.provenance = "derived"
     out.processing_history.append(f"remove_frequency_outliers(z={z_thresh})")
     return out
 
 
 def detrend_linear_phase(ds: MWIDataset) -> MWIDataset:
-    """Estimate and remove average linear phase slope (time-zero equalization) per channel."""
+    """Move the strongest echo of every channel to time zero. Distances are lost, so never before imaging."""
     if ds.S is None or ds.frequencies is None:
         raise ValueError("Dataset requires S and frequencies.")
+    from mwi_lab.preprocessing.conditioning import trace_delays
+
     out = ds.copy()
     f = ds.frequencies
-    S = out.S.copy()
-    for i in range(S.shape[0]):
-        for j in range(S.shape[1]):
-            if np.linalg.norm(S[i, j]) < 1e-15:
-                continue
-            unwrapped = np.unwrap(np.angle(S[i, j]))
-            slope, _ = np.polyfit(f, unwrapped, 1)
-            S[i, j] = S[i, j] * np.exp(-1j * slope * f)
-    out.S = S
+    flat = ds.S.reshape(-1, ds.S.shape[2])
+    # The arrival time of the strongest echo; an unwrapped phase loses count as soon as there is noise.
+    tau = trace_delays(f, flat) if f[-1] > f[0] else trace_delays(f[::-1], flat[:, ::-1])
+    out.S = (flat * np.exp(2j * np.pi * tau[:, None] * f[None, :])).reshape(ds.S.shape)
     out.provenance = "derived"
     out.processing_history.append("detrend_linear_phase")
     return out

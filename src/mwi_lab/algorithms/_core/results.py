@@ -7,6 +7,7 @@ from typing import Any
 from dataclasses import replace
 
 import numpy as np
+from scipy.constants import epsilon_0
 from scipy.interpolate import RegularGridInterpolator
 
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
@@ -41,6 +42,17 @@ def make_result(
     return res
 
 
+def _solved_frequency(ds: MWIDataset, config: dict[str, Any]) -> float | None:
+    """The frequency a contrast stands for: the last one of a hop, the middle of several solved together."""
+    if ds.frequencies is None or ds.frequencies.size == 0:
+        return None
+    if int(config.get("n_freqs_hop", 1)) > 1:
+        return float(ds.frequencies[-1])
+    if int(config.get("n_freqs", 1)) > 1:
+        return float(np.mean(ds.frequencies))
+    return float(ds.frequencies[int(config.get("freq_index", -1))])
+
+
 def finalize_chi_result(
     algo_id: str,
     algo_name: str,
@@ -54,6 +66,17 @@ def finalize_chi_result(
     """Wrap a contrast vector chi [P] into a quantitative result (permittivity + conductivity maps)."""
     chi_map = chi_vec.reshape(domain.grid_shape)
     er_map = ds.permittivity_bg * (1.0 + chi_map.real)
+    f_hz = _solved_frequency(ds, config)
+    warnings: list[str] = []
+    meta = dict(metadata) if metadata else {}
+    if ds.provenance == "measured" and ds.reference_S is None:
+        meta["scale_label"] = "relative, not εr"
+        warnings.append("No empty reference scan: values are relative, not calibrated εr.")
+    finite_er = er_map[np.isfinite(er_map)]
+    if finite_er.size > 0 and (float(np.min(finite_er)) < 0.5 or float(np.max(finite_er)) > 100.0):
+        warnings.append(
+            f"Permittivity is far outside the physical range 1–100 ({float(np.min(finite_er)):.2f} to {float(np.max(finite_er)):.2f})."
+        )
     # Under exp(+jwt): eps_tilde = eps_bg*(1+chi) = eps' - j*(sigma / (omega*eps0))
     res = ReconstructionResult(
         algorithm_id=algo_id,
@@ -65,11 +88,12 @@ def finalize_chi_result(
         magnitude=np.abs(chi_map),
         intensity=np.abs(chi_map) ** 2,
         permittivity_map=er_map,
-        conductivity_map=-chi_map.imag * ds.permittivity_bg,
+        conductivity_map=None if f_hz is None else -chi_map.imag * ds.permittivity_bg * 2.0 * np.pi * f_hz * epsilon_0,  # S/m
         config=config,
         convergence_history=history or [],
         processing_history=list(ds.processing_history) + [f"run({algo_id})"],
-        metadata=metadata or {},
+        warnings=warnings,
+        metadata=meta,
     )
     res.finalize_representations()
     return res

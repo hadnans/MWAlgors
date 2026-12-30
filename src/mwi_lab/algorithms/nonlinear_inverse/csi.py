@@ -70,6 +70,7 @@ def run_csi(
     n_iter: int = 25,
     freq_index: int = -1,
     n_freqs_hop: int = 3,
+    task_context: Any = None,
 ) -> ReconstructionResult:
     """Algorithm #7: Contrast Source Inversion (CSI) with Polak-Ribiere CG updates & optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
@@ -80,6 +81,8 @@ def run_csi(
     chi: np.ndarray | None = None
 
     for stage_idx, fi in enumerate(hop_indices):
+        if task_context is not None:
+            task_context.check_cancelled()
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
         F_mat, note = match_data_scale(ds, op, F_mat)
         scale_note = scale_note or note
@@ -104,6 +107,8 @@ def run_csi(
         g_prev = np.zeros_like(w)
 
         for it in range(max(1, n_iter)):
+            if task_context is not None:
+                task_context.check_cancelled()
             rho = F_mat - mask * (G_S @ w)
             r = chi[:, None] * E - w
             norm_d = float(np.sum(np.abs(chi[:, None] * E_inc) ** 2)) + 1e-18
@@ -147,6 +152,8 @@ def run_csi(
     return res
 
 
-def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
+def run(ds: MWIDataset, domain: ImagingDomain, task_context: Any = None, **params: Any) -> ReconstructionResult:
     """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
+    if task_context is not None:
+        params["task_context"] = task_context
     return run_on_solver_grid(run_csi, ds, domain, params)

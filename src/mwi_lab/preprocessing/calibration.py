@@ -15,9 +15,26 @@ from skrf.calibration.deembedding import IEEEP370_SE_NZC_2xThru
 from mwi_lab import C0
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.core.setup_ops import clear_time_data
+from mwi_lab.preprocessing.conditioning import resample_trace
 from mwi_lab.preprocessing.reference import SUBTRACTION_MARKS
 from mwi_lab.preprocessing.time_domain import apply_time_gate
 from mwi_lab.preprocessing.time_conversion import check_harmonic_grid, sparam_to_time
+
+
+def standard_on_grid(ntwk: rf.Network, frequencies: np.ndarray) -> rf.Network:
+    """A measured standard at the frequencies of the scan, which it must cover; the same object if they are equal."""
+    f, fs = np.asarray(frequencies, dtype=np.float64), np.asarray(ntwk.f, dtype=np.float64)
+    if fs.shape == f.shape and np.allclose(fs, f, rtol=1e-9, atol=1.0):
+        return ntwk
+    tol = 1e-6 * max(float(f[-1]), 1.0)
+    if fs[0] > f[0] + tol or fs[-1] < f[-1] - tol:
+        raise ValueError(
+            f"This standard covers {fs[0]/1e9:.4g} to {fs[-1]/1e9:.4g} GHz, "
+            f"the scan needs {f[0]/1e9:.4g} to {f[-1]/1e9:.4g} GHz."
+        )
+    s = np.asarray(ntwk.s, dtype=np.complex128)
+    traces = resample_trace(f, fs, s.reshape(fs.size, -1).T)
+    return rf.Network(f=f, s=traces.T.reshape(f.size, *s.shape[1:]), z0=ntwk.z0[0], f_unit="hz", name=ntwk.name)
 
 
 def _dataset_to_2port_network(ds: MWIDataset) -> rf.Network:
@@ -111,6 +128,11 @@ def apply_solt_calibration(
         )
     dut_ntwk = _dataset_to_2port_network(dut)
     freq = dut_ntwk.frequency
+    measured_short, measured_open, measured_load = (
+        standard_on_grid(m, freq.f) for m in (measured_short, measured_open, measured_load)
+    )
+    if measured_thru is not None:
+        measured_thru = standard_on_grid(measured_thru, freq.f)
     if ideal_short is None:
         ideal_short = rf.Network(frequency=freq, s=-np.eye(2)[None, :, :] * np.ones((len(freq), 1, 1)))
     if ideal_open is None:
@@ -156,6 +178,8 @@ def apply_trl_calibration(
         )
     dut_ntwk = _dataset_to_2port_network(dut)
     freq = dut_ntwk.frequency
+    measured_thru, measured_reflect = (standard_on_grid(m, freq.f) for m in (measured_thru, measured_reflect))
+    measured_lines = [standard_on_grid(m, freq.f) for m in measured_lines]
     if len(measured_lines) == 1:
         thru_s = np.zeros((len(freq), 2, 2), dtype=complex)
         thru_s[:, 0, 1] = 1.0
@@ -201,7 +225,7 @@ def apply_2x_thru_deembedding(
         raise ValueError(
             "IEEE P370 2x-Thru de-embedding requires a harmonic frequency grid (f_n = n * df)."
         )
-    dm = IEEEP370_SE_NZC_2xThru(dummy_2xthru=measured_2x_thru, z0=z0)
+    dm = IEEEP370_SE_NZC_2xThru(dummy_2xthru=standard_on_grid(measured_2x_thru, dut_ntwk.f), z0=z0)
     clean_dut = dm.deembed(dut_ntwk)
     return _network_to_dataset(clean_dut, dut, "2xThru_deembedded")
 
@@ -266,17 +290,7 @@ def apply_sol_1port_calibration(
     f = np.asarray(dut.frequencies, dtype=np.float64)
 
     def _on_grid(ntwk: rf.Network) -> np.ndarray:
-        s = _extract_s11(ntwk)
-        fs = np.asarray(ntwk.f, dtype=np.float64)
-        if fs.shape == f.shape and np.allclose(fs, f, rtol=1e-9, atol=1.0):
-            return s
-        tol = 1e-6 * max(float(f[-1]), 1.0)
-        if fs[0] > f[0] + tol or fs[-1] < f[-1] - tol:
-            raise ValueError(
-                f"Calibration standard covers {fs[0]/1e9:.3f}-{fs[-1]/1e9:.3f} GHz, "
-                f"which does not cover the data band {f[0]/1e9:.3f}-{f[-1]/1e9:.3f} GHz."
-            )
-        return np.interp(f, fs, s.real) + 1j * np.interp(f, fs, s.imag)
+        return _extract_s11(standard_on_grid(ntwk, f))
 
     m_s, m_o, m_l = _on_grid(measured_short), _on_grid(measured_open), _on_grid(measured_load)
     g_s = _on_grid(ideal_short) if ideal_short is not None else np.full_like(m_s, -1.0)

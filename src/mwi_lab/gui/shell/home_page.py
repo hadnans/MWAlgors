@@ -1,4 +1,4 @@
-"""Home workspace page (Phase 6): Start / Recent / Guide cards in a 3-column grid.
+"""Home workspace page (Phase 6): one large button, the recent scans, and the rest under More.
 
 Every button calls an existing main-window handler passed in as a callback;
 the page itself holds no application logic.
@@ -12,9 +12,8 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
-from mwi_lab.gui.shell.stepper import STEP_DEFS
 from mwi_lab.gui.widgets import make_card, make_page_header, make_primary_button, make_secondary_button
 
 
@@ -52,94 +51,74 @@ class HomePage(QWidget):
         self.setObjectName("HomePage")
         self._on_open_recent = on_open_recent
 
-        grid = QGridLayout(self)
-        grid.setContentsMargins(16, 12, 16, 12)
-        grid.setSpacing(12)
-        grid.addWidget(
-            make_page_header("Welcome to mwi_lab", "Microwave imaging & sensing laboratory. Start here, then follow the stepper."),
-            0, 0, 1, 3,
-        )
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 12)
+        column = QWidget()
+        column.setMaximumWidth(640)
+        col = QVBoxLayout(column)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(12)
+        outer.addStretch(1)
+        outer.addWidget(column, 3)
+        outer.addStretch(1)
+        col.addWidget(make_page_header("Welcome to mwi_lab", "Make a picture from your scan."))
 
-        # ---- Start ----
-        start, sl = make_card("Start")
         self.btn_quick_image = None
         if on_quick_image is not None:
-            self.btn_quick_image = make_primary_button(
-                "Quick Image", "Files to picture in one click (F6).", on_quick_image
-            )
-            sl.addWidget(self.btn_quick_image)
-        self.btn_open_file = make_primary_button("Open file...", "Touchstone, CSV, NPZ, MAT or HDF5.", on_open_file)
-        self.btn_open_folder = make_secondary_button(
-            "Open folder of Touchstone...", "Assemble a multi-S2P folder.", on_open_folder
-        )
-        self.btn_open_session = make_secondary_button("Open session...", "Restore a .mwisession file.", on_open_session)
-        for b in (self.btn_open_file, self.btn_open_folder, self.btn_open_session):
-            sl.addWidget(b)
+            self.btn_quick_image = make_primary_button("Make an image", "Files to picture in one click (F6).", on_quick_image)
+            self.btn_quick_image.setMinimumHeight(56)
+            col.addWidget(self.btn_quick_image)
         self.btn_restore = make_primary_button(
             "Restore unsaved work", "The app did not close normally last time.", lambda *_: self._on_restore()
         )
         self.btn_restore.setVisible(False)
         self._on_restore: Callable[[], None] = lambda: None
-        sl.addWidget(self.btn_restore)
-        sl.addWidget(QLabel("Demo datasets"))
-        self.btn_demo_point = make_secondary_button("Point scatterer", "Synthetic point scatterer.", on_demo_point)
-        self.btn_demo_2d = make_secondary_button("2-D MoM phantom", "Synthetic 2-D MoM phantom.", on_demo_2d)
-        self.btn_demo_tissue = make_secondary_button("Tissue phantom", "Dispersive tissue phantom.", on_demo_tissue)
-        for b in (self.btn_demo_point, self.btn_demo_2d, self.btn_demo_tissue):
-            sl.addWidget(b)
-        self.btn_tutorial = None
-        if on_tutorial is not None:
-            self.btn_tutorial = make_secondary_button("Step-by-step tutorial", "7-step walkthrough.", on_tutorial)
-            sl.addWidget(self.btn_tutorial)
-        sl.addStretch(1)
-        grid.addWidget(start, 1, 0)
+        col.addWidget(self.btn_restore)
 
         # ---- Recent ----
         recent, rl = make_card("Recent")
         self.lst_recent = QListWidget()
         self.lst_recent.setToolTip("Click to open.")
         self.lst_recent.itemClicked.connect(self._on_recent_clicked)
-        self.lbl_no_recent = QLabel("No recent files yet.")
+        self.lbl_no_recent = QLabel("Files you open appear here.")
         self.lbl_no_recent.setProperty("role", "muted")
         rl.addWidget(self.lst_recent, 1)
-        rl.addWidget(self.lbl_no_recent)
-        grid.addWidget(recent, 1, 1)
+        rl.addWidget(self.lbl_no_recent, 0, Qt.AlignmentFlag.AlignTop)
+        col.addWidget(recent, 1)
 
-        # ---- Guide ----
-        guide, gl = make_card("Guide: 7 steps")
-        guide_scroll = QScrollArea()
-        guide_scroll.setWidgetResizable(True)
-        guide_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        guide_inner = QWidget()
-        guide_lay = QVBoxLayout(guide_inner)
-        guide_lay.setContentsMargins(2, 2, 6, 2)
-        guide_lay.setSpacing(8)
-        for _sid, title, page_id, desc in STEP_DEFS:
-            row_w = QWidget()
-            row_l = QHBoxLayout(row_w)
-            row_l.setContentsMargins(0, 0, 0, 0)
-            row_l.setSpacing(8)
-            txt_col = QVBoxLayout()
-            txt_col.setContentsMargins(0, 0, 0, 0)
-            txt_col.setSpacing(2)
-            row_title = QLabel(f"<b>{title}</b>")
-            row_desc = QLabel(desc)
-            row_desc.setWordWrap(True)
-            row_desc.setProperty("role", "muted")
-            txt_col.addWidget(row_title)
-            txt_col.addWidget(row_desc)
-            btn = make_secondary_button("Show me", f"Go to {title}.", lambda _=False, p=page_id: on_show_step(p))
-            row_l.addLayout(txt_col, 1)
-            row_l.addWidget(btn, 0, Qt.AlignmentFlag.AlignTop)
-            guide_lay.addWidget(row_w)
-        guide_lay.addStretch(1)
-        guide_scroll.setWidget(guide_inner)
-        gl.addWidget(guide_scroll, 1)
-        grid.addWidget(guide, 1, 2)
+        # ---- More ----
+        self.btn_more = make_secondary_button("More", "Open files and folders, sessions, demo data and the tutorial.", lambda *_: None)
+        self.btn_more.setCheckable(True)
+        col.addWidget(self.btn_more, 0, Qt.AlignmentFlag.AlignLeft)
+        self.more = QWidget()
+        sl = QGridLayout(self.more)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(8)
+        self.more.setVisible(False)
+        self.btn_more.toggled.connect(self.more.setVisible)
+        col.addWidget(self.more)
 
-        for col in range(3):
-            grid.setColumnStretch(col, 1)
-        grid.setRowStretch(1, 1)
+        self.btn_open_file = make_secondary_button("Open file...", "Touchstone, CSV, NPZ, MAT or HDF5.", on_open_file)
+        self.btn_open_folder = make_secondary_button(
+            "Open folder of Touchstone...", "Assemble a multi-S2P folder.", on_open_folder
+        )
+        self.btn_open_session = make_secondary_button("Open session...", "Restore a .mwisession file.", on_open_session)
+        self.btn_workbench = make_secondary_button(
+            "Workbench", "Every step from scan to image on one screen (Ctrl+8).",
+            lambda *_: on_show_step("workbench.recipe"),
+        )
+        self.btn_demo_point = make_secondary_button("Demo: point scatterer", "Synthetic point scatterer.", on_demo_point)
+        self.btn_demo_2d = make_secondary_button("Demo: 2-D phantom", "Synthetic 2-D MoM phantom.", on_demo_2d)
+        self.btn_demo_tissue = make_secondary_button("Demo: tissue phantom", "Dispersive tissue phantom.", on_demo_tissue)
+        items = [self.btn_open_file, self.btn_open_folder, self.btn_open_session, self.btn_workbench,
+                 self.btn_demo_point, self.btn_demo_2d, self.btn_demo_tissue]
+        self.btn_tutorial = None
+        if on_tutorial is not None:
+            self.btn_tutorial = make_secondary_button("Step-by-step tutorial", "7-step walkthrough.", on_tutorial)
+            items.append(self.btn_tutorial)
+        for n, b in enumerate(items):
+            sl.addWidget(b, n // 2, n % 2)
+        col.addStretch(0)
         self.refresh_recent([])
 
     def show_restore(self, on_restore: Callable[[], None]) -> None:
@@ -156,6 +135,7 @@ class HomePage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, p)
             self.lst_recent.addItem(item)
         self.lbl_no_recent.setVisible(not recent_files)
+        self.lst_recent.setVisible(bool(recent_files))
 
     def _on_recent_clicked(self, item: QListWidgetItem) -> None:
         path = item.data(Qt.ItemDataRole.UserRole)

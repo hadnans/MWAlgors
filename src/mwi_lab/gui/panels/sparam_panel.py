@@ -29,7 +29,11 @@ from PySide6.QtWidgets import (
 
 from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.core.dataset import MWIDataset
+from mwi_lab.gui.panels.sparam_analysis_view import SParamAnalysisView
 from mwi_lab.gui.plotting import CURVE_COLORS, MarkerPlotWidget, make_plot_detachable
+from mwi_lab.gui.theme.active import color as role
+from mwi_lab.gui.theme.active import readable
+from mwi_lab.physics.sparam_analysis import input_impedance, vswr
 from mwi_lab.gui.widgets import (
     EmptyStateWidget,
     constrain_input,
@@ -72,8 +76,8 @@ class SParamCurvesPanel(QWidget):
         root.setSpacing(8)
         root.addWidget(
             make_page_header(
-                "S11 / S21 File Curves",
-                "Overlay reflection (S11/S22) and transmission (S21/S12) across frequency with markers, delta cursors, and Smith chart.",
+                "S11 / S21 Curves",
+                "Pick files on the left. Analysis finds resonances, bandwidth, impedance and signal quality for you.",
             )
         )
 
@@ -132,6 +136,8 @@ class SParamCurvesPanel(QWidget):
                 "Phase (deg, wrapped)",
                 "Real & Imag",
                 "Group Delay (ns)",
+                "VSWR",
+                "Impedance R & X (Ω)",
             ]
         )
         self.cb_metric.setToolTip("Y-axis representation for S11 and S21 curves.")
@@ -174,12 +180,12 @@ class SParamCurvesPanel(QWidget):
         right_split = QSplitter(Qt.Orientation.Vertical)
 
         c_s11, l_s11 = make_card("S11 / S22 Reflection Curves")
-        self.plot_s11 = MarkerPlotWidget(title="S11 Reflection", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_s11 = MarkerPlotWidget(name="S11 Reflection", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
         self.plot_s11.setMinimumHeight(180)
         l_s11.addWidget(self.plot_s11)
 
         c_s21, l_s21 = make_card("S21 / S12 Transmission Curves")
-        self.plot_s21 = MarkerPlotWidget(title="S21 Transmission", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_s21 = MarkerPlotWidget(name="S21 Transmission", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
         self.plot_s21.setMinimumHeight(180)
         l_s21.addWidget(self.plot_s21)
 
@@ -189,8 +195,9 @@ class SParamCurvesPanel(QWidget):
         right_split.addWidget(c_s11)
         right_split.addWidget(c_s21)
         right_split.setSizes([340, 340])
+        self.btn_mark_res = make_secondary_button("Mark resonances", "Find the main resonance of each shown curve and put a marker on it.", self.mark_resonances)
         self.btn_split = make_split_toggle(right_split, "Show S11 and S21 plots side by side.")
-        curves_lay.addLayout(right_aligned_row(self.btn_split))
+        curves_lay.addLayout(right_aligned_row(self.btn_mark_res, self.btn_split))
         curves_lay.addWidget(right_split)
 
         smith_tab = QWidget()
@@ -207,6 +214,11 @@ class SParamCurvesPanel(QWidget):
 
         self.plot_tabs.addTab(curves_tab, safe_text("Frequency Curves"))
         self.plot_tabs.addTab(smith_tab, safe_text("Smith Chart / Polar"))
+        self.analysis = SParamAnalysisView()
+        self.analysis.mark_requested.connect(self.mark_resonances)
+        self.plot_tabs.addTab(self.analysis, "Analysis")
+        self._analysis_stale = True
+        self.plot_tabs.currentChanged.connect(self._refresh_analysis)
 
         splitter.addWidget(left_w)
         splitter.addWidget(self.plot_tabs)
@@ -334,6 +346,11 @@ class SParamCurvesPanel(QWidget):
             return np.rad2deg(np.angle(s_vals)), None, "Wrapped Phase", "deg"
         if metric == "Real & Imag":
             return s_vals.real, s_vals.imag, "Amplitude", ""
+        if metric == "VSWR":
+            return np.minimum(vswr(s_vals), 50.0), None, "VSWR", ""
+        if metric.startswith("Impedance"):
+            z = input_impedance(s_vals)
+            return np.clip(z.real, -1000, 1000), np.clip(z.imag, -1000, 1000), "Impedance", "Ω"
         # Group Delay (ns) — guard against single-frequency datasets (<2 pts)
         if freqs.size < 2:
             return np.zeros_like(freqs, dtype=np.float64), None, "Group Delay", "ns"
@@ -341,7 +358,7 @@ class SParamCurvesPanel(QWidget):
 
     def _draw_smith_grid(self) -> None:
         self.plot_smith.clear()
-        grid_pen = pg.mkPen("#475569", width=0.8, style=Qt.PenStyle.DotLine)
+        grid_pen = pg.mkPen(role("text_disabled"), width=0.8, style=Qt.PenStyle.DotLine)
         theta = np.linspace(0.0, 2.0 * np.pi, 181)
         # Constant resistance circles: center r/(r+1), radius 1/(r+1)
         for r in (0.0, 0.5, 1.0, 2.0):
@@ -358,6 +375,9 @@ class SParamCurvesPanel(QWidget):
             gy = np.where(mask, gy, np.nan)
             self.plot_smith.plot(gx, gy, pen=grid_pen)
         self.plot_smith.plot([-1.0, 1.0], [0.0, 0.0], pen=grid_pen)
+        matched = pg.mkPen(readable("#22C55E"), width=1.2, style=Qt.PenStyle.DashLine)
+        edge = 10.0 ** -0.5  # |S11| = -10 dB
+        self.plot_smith.plot(edge * np.cos(theta), edge * np.sin(theta), pen=matched, name="matched: inside -10 dB")
 
     def _replot(self) -> None:
         self.plot_s11.clear_curves()
@@ -369,6 +389,7 @@ class SParamCurvesPanel(QWidget):
         freqs = self.dataset.frequencies
         f_ghz = freqs / 1e9
         metric = self.cb_metric.currentText()
+        through = "Magnitude (dB)" if metric == "VSWR" or metric.startswith("Impedance") else metric  # those need a reflection
         sel = self._selected_indices()[:16]  # cap legend clutter at 16 overlays
 
         for k, row_i in enumerate(sel):
@@ -386,14 +407,14 @@ class SParamCurvesPanel(QWidget):
 
                 ok = np.isfinite(ent.s11)
                 if np.any(ok):
-                    self.plot_smith.plot(ent.s11[ok].real, ent.s11[ok].imag, pen=pg.mkPen(col, width=1.8), name=f"{ent.label} S11")
+                    self.plot_smith.plot(ent.s11[ok].real, ent.s11[ok].imag, pen=pg.mkPen(readable(col), width=1.8), name=f"{ent.label} S11")
 
             if self.chk_s22.isChecked() and ent.s22 is not None:
                 y1, _, _, _ = self._transform_y(freqs, ent.s22, metric)
                 self.plot_s11.plot_curve(f_ghz, y1, f"{ent.label} S22", color=col, width=1.5, style=Qt.PenStyle.DotLine)
 
             if self.chk_s21.isChecked() and ent.s21 is not None:
-                y1, y2, lbl_y, unit = self._transform_y(freqs, ent.s21, metric)
+                y1, y2, lbl_y, unit = self._transform_y(freqs, ent.s21, through)
                 self.plot_s21.y_unit = unit
                 self.plot_s21.plot_curve(f_ghz, y1, f"{ent.label} S21", color=col, width=2.0)
                 if y2 is not None:
@@ -403,11 +424,48 @@ class SParamCurvesPanel(QWidget):
 
                 ok = np.isfinite(ent.s21)
                 if np.any(ok):
-                    self.plot_smith.plot(ent.s21[ok].real, ent.s21[ok].imag, pen=pg.mkPen(col, width=1.5, style=Qt.PenStyle.DashLine), name=f"{ent.label} S21")
+                    self.plot_smith.plot(ent.s21[ok].real, ent.s21[ok].imag, pen=pg.mkPen(readable(col), width=1.5, style=Qt.PenStyle.DashLine), name=f"{ent.label} S21")
 
             if self.chk_s12.isChecked() and ent.s12 is not None:
-                y1, _, _, _ = self._transform_y(freqs, ent.s12, metric)
+                y1, _, _, _ = self._transform_y(freqs, ent.s12, through)
                 self.plot_s21.plot_curve(f_ghz, y1, f"{ent.label} S12", color=col, width=1.5, style=Qt.PenStyle.DashLine)
+
+        self._analysis_stale = True
+        self._refresh_analysis()
+
+    # ---------------------------------------------------------------- analysis
+    def _refresh_analysis(self, *_args: Any) -> None:
+        """Analyse the selected curves, only while the tab is open."""
+        if self.plot_tabs.currentWidget() is self.analysis:
+            self._update_analysis()
+
+    def _update_analysis(self) -> None:
+        ds = self.dataset
+        if not self._analysis_stale or ds is None or ds.frequencies is None:
+            return
+        self._analysis_stale = False
+        chosen = [self.entries[i] for i in self._selected_indices()[:16]]
+        self.analysis.set_curves(ds.frequencies, chosen, ds.propagation_velocity, self._processed_note(ds))
+
+    @staticmethod
+    def _processed_note(ds: MWIDataset) -> str:
+        """Without the reflected wave itself, S11 no longer describes the antenna."""
+        if (ds.metadata or {}).get("S11_matrix") is not None:
+            return ""  # the curves are the files as measured
+        words = ("subtract", "background", "clutter", "calib", "average_trace")
+        if any(w in step.lower() for step in ds.processing_history for w in words):
+            return "This scan was already processed (background or calibration removed), so S11 no longer shows the antenna itself. Use the raw scan for resonance and match."
+        return ""
+
+    def mark_resonances(self) -> None:
+        """Put a marker on the main resonance of each shown S11 curve."""
+        self._update_analysis()
+        self.plot_tabs.setCurrentIndex(0)
+        self.plot_s11.remove_markers()
+        for label, f0 in self.analysis.main_resonances()[:10]:
+            name = f"{label} S11"
+            if name in self.plot_s11.curve_names():
+                self.plot_s11.add_marker(f0 / 1e9, curve=name)
 
     def _on_export_curves_csv(self) -> None:
         if self.dataset is None or self.dataset.frequencies is None or not self.entries:

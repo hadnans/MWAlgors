@@ -60,8 +60,10 @@ class SuiteStatusBar(QStatusBar):
         self.addWidget(self.lbl_status_msg, 1)
         self.addPermanentWidget(self.progress_bar)
         for w in (self.lbl_sb_cursor, self.lbl_sb_dataset, self.lbl_sb_ports,
-                  self.lbl_sb_freq, self.lbl_sb_compute, self.lbl_sb_ml):
+                  self.lbl_sb_freq, self.lbl_sb_compute):
             self.addPermanentWidget(w)
+        self.lbl_sb_ml.setParent(self)
+        self.lbl_sb_ml.hide()  # optional packages are listed under About
 
     def set_state(self, state: str) -> None:
         """LED: ready (green) / busy (amber) / error (red); styled by the theme."""

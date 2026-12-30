@@ -70,3 +70,17 @@ def test_activity_bar_has_one_button_per_workspace(main_window):
 
     win = main_window
     assert len(win.shell.activity_bar._buttons) == len(WORKSPACES)
+
+
+def test_geometry_step_is_green_only_with_positions_from_a_file_or_the_user():
+    """The program never guesses a ring, so a scan without positions leaves the step open."""
+    from types import SimpleNamespace
+
+    from mwi_lab.gui.shell.stepper import compute_steps
+
+    ds = SimpleNamespace(name="scan", antenna_positions=None, time_signals=None, reference_S=None)
+    state = SimpleNamespace(dataset=ds, last_result=None, undo_stack=[])
+    step = next(s for s in compute_steps(state, False, 0, "Valid") if s.id == "geometry")
+    assert step.state != "done"
+    step = next(s for s in compute_steps(state, True, 0, "Valid") if s.id == "geometry")
+    assert step.state == "done" and "entered by you" in step.tooltip

@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from mwi_lab.algorithms._core.backprojection import backproject, path_delays
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
@@ -54,14 +55,14 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("chunk_size", "int", 2048, min=64, max=65536, step=256, unit="px", help="Pixels processed per block (memory vs speed)."),
+    ParamSpec("chunk_size", "int", 16384, min=64, max=65536, step=256, unit="px", help="Pixels processed per block (memory vs speed)."),
 ]
 
 
 def run_bpa(
     ds: MWIDataset,
     domain: ImagingDomain,
-    chunk_size: int = 2048,
+    chunk_size: int = 16384,
 ) -> ReconstructionResult:
     """Algorithm #5: Exact Frequency-Domain Backprojection Algorithm (BPA).
 
@@ -73,27 +74,15 @@ def run_bpa(
     ch_S = ds.get_channel_S()  # [M, Nf]
     assert ch_S is not None
     tx_pos, rx_pos = ds.get_tx_rx_positions()  # [M, 3]
-    k = 2.0 * np.pi * ds.frequencies / float(ds.propagation_velocity)  # [Nf]
     pts = domain.points  # [P, 3]
     n_pix = pts.shape[0]
     img_complex = np.zeros(n_pix, dtype=np.complex128)
 
     for start in range(0, n_pix, chunk_size):
         end = min(start + chunk_size, n_pix)
-        p_c = pts[start:end]  # [Pc, 3]
-        r_tot = (
-            np.linalg.norm(p_c[:, None, :] - tx_pos[None, :, :], axis=-1)
-            + np.linalg.norm(p_c[:, None, :] - rx_pos[None, :, :], axis=-1)
-        )  # [Pc, M]
-        # Sum over channels and frequencies: sum_n sum_m S[m, n] * exp(+j * k[n] * r_tot[p, m])
-        # Compute per-channel sum efficiently: for each freq n or vectorized [Pc, M, Nf] in small chunks
-        pc = end - start
-        acc = np.zeros(pc, dtype=np.complex128)
-        for m_idx in range(ch_S.shape[0]):
-            # phase: [Pc, Nf]
-            phase = np.exp(1j * r_tot[:, m_idx : m_idx + 1] * k[None, :])
-            acc += phase @ ch_S[m_idx, :]
-        img_complex[start:end] = acc
+        # sum_n sum_m S[m, n] * exp(+j * k[n] * r_tot[p, m]), by FFT where the frequencies are evenly spaced
+        delays = path_delays(pts[start:end], tx_pos, rx_pos, ds.propagation_velocity)  # [Pc, M]
+        img_complex[start:end] = backproject(ch_S, ds.frequencies, delays)
 
     intensity = np.abs(img_complex) ** 2
     return make_result(

@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -32,9 +31,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from mwi_lab.gui.error_box import show_problem
+from mwi_lab.gui.words import pair_label
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.geometry.lengths import array_positions, parse_length_mm
-from mwi_lab.gui.dialogs import MultiFilePairDialog
+from mwi_lab.gui.dialogs import CsvColumnsDialog, MultiFilePairDialog
 from mwi_lab.gui.import_dialog import ImportScanDialog
 from mwi_lab.gui.session import load_session
 from mwi_lab.io.loader import CSVColumnMapping, is_touchstone_path, load_coordinates, load_dataset
@@ -47,6 +48,8 @@ from mwi_lab.io.scan_folder import (
     suggested_antennas,
     touchstone_files,
 )
+from mwi_lab.metrics.evidence import search_permittivity
+from mwi_lab.preprocessing.propagation import set_medium
 from mwi_lab.preprocessing.reference import attach_reference
 from mwi_lab.synthetic.demo_vna import write_demo_scan
 from mwi_lab.synthetic.forward_2d import simulate_2d_dielectric_phantom, simulate_tissue_phantom
@@ -171,7 +174,7 @@ class AntennaCoordinatesDialog(QDialog):
             remember_dir("coordinates", path)
             self._set_positions(pos)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Import Failed", str(exc))
+            show_problem(self, "Import Failed", str(exc))
 
     def _on_export_csv(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save Antenna Coordinates CSV", os.path.join(start_dir("coordinates"), "antenna_coords.csv"), "CSV (*.csv)")
@@ -191,6 +194,9 @@ class AntennaCoordinatesDialog(QDialog):
 
 class DataController:
     """Loading and generating datasets: files, Touchstone sets, drag and drop, synthetic phantoms."""
+
+    _picture_after_import = False  # Quick Image was pressed without data: go on when the import is done
+    _assembling = False  # a set of files is being put together in the background
 
     # ---- Drag & Drop ----
     def dragEnterEvent(self, ev: QDragEnterEvent) -> None:  # noqa: N802
@@ -243,6 +249,7 @@ class DataController:
             else:
                 self._import_set(paths, preset, coord_path, pair_overrides)
         except Exception as exc:  # noqa: BLE001
+            self._assembling = self._picture_after_import = False
             _log.warning("Load failed for %s: %s", paths[0], exc)
             self._show_error("Load Error", str(exc))
 
@@ -269,8 +276,11 @@ class DataController:
         )
 
     def _open_session_file(self, p: Path) -> None:
-        meta = load_session(p, self.state, self._all_marker_plots())
+        meta = load_session(p, self.state, self._all_marker_plots(), self._refresh_hidden_pages)
         self._apply_session_extra(meta.get("extra") or {})
+        self.experiment_mgr.records[:] = meta["records"]  # so that runs can be compared again
+        self.comparison_panel.refresh_history(self.experiment_mgr.records)
+        self.algorithms_panel.strip.set_records(self.experiment_mgr.records)
         if self.state.last_result is not None:
             self._update_result_buttons(True)
             self._redraw_image()
@@ -340,7 +350,7 @@ class DataController:
                     empty_group=split["empty_group"],
                     coords_path=coords,
                     last_positions=current if current is not None else last.get("positions"),
-                    eps_r=last.get("eps_r") or 1.0,
+                    eps_r=last.get("eps_r"),
                 )
                 if dlg.exec() != QDialog.DialogCode.Accepted:
                     return
@@ -391,7 +401,7 @@ class DataController:
                 target, pair_overrides=overrides, antenna_positions=positions, allow_frequency_interpolation=True
             )
             if eps_r:
-                ds.permittivity_bg = float(eps_r)
+                set_medium(ds, float(eps_r), confirmed=True)
             notes: list[str] = []
             if empty:
                 try:
@@ -406,15 +416,28 @@ class DataController:
                     notes.append(f"Empty scan attached ({len(empty)} files). Subtract it before imaging.")
                 except Exception as exc:  # noqa: BLE001
                     notes.append(f"The empty scan was not attached: {exc} Load another one in Preprocessing.")
+            if preset.get("medium") == "search":
+                found = search_permittivity(ds)
+                if found is None:
+                    notes.append("The medium was not searched: the antennas have no positions yet.")
+                else:
+                    set_medium(ds, found.eps_r, confirmed=False)
+                    stored["eps_r"] = round(found.eps_r, 2)
+                    sure = "" if found.grade == "supported" else ", but it is not certain" if found.grade == "weak" else (
+                        ", but no value makes the paths agree: enter it if you can"
+                    )
+                    notes.append(f"Medium searched: permittivity {found.eps_r:.1f} fits best{sure}.")
             del keep_extracted
             return ds, rep, notes
 
         def _done(res: Any) -> None:
+            self._assembling = False
             ds, rep, notes = res
             self.state.recent_sets[key] = {"paths": paths, "preset": stored}
             self.state.last_layout = stored
             self._report_assembly(ds, rep, label, recent_key=key, notes=notes)
 
+        self._assembling = True
         self._run_async(
             _task,
             _done,
@@ -513,79 +536,8 @@ class DataController:
         if len(cols) < 3:
             raise ValueError(f"CSV file must have at least 3 columns (freq, a, b), found: {cols}")
 
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Configure CSV / TXT Columns")
-        form = QFormLayout(dlg)
-        cb_freq = QComboBox(); cb_freq.addItems(cols)
-        cb_funit = QComboBox(); cb_funit.addItems(["hz", "khz", "mhz", "ghz"])
-        cb_rep = QComboBox(); cb_rep.addItems(["re_im", "mag_phase"])
-        cb_a = QComboBox(); cb_a.addItems(cols); cb_a.setCurrentIndex(min(1, len(cols) - 1))
-        cb_b = QComboBox(); cb_b.addItems(cols); cb_b.setCurrentIndex(min(2, len(cols) - 1))
-        cb_mag = QComboBox(); cb_mag.addItems(["linear", "db"])
-        cb_ph = QComboBox(); cb_ph.addItems(["rad", "deg"])
-        cb_tx = QComboBox(); cb_tx.addItems(["(none)"] + cols)
-        cb_rx = QComboBox(); cb_rx.addItems(["(none)"] + cols)
-        cb_ch = QComboBox(); cb_ch.addItems(["(none)"] + cols)
-
-        for idx, c in enumerate(cols):
-            cl = c.lower()
-            if "freq" in cl:
-                cb_freq.setCurrentIndex(idx)
-                if "ghz" in cl:
-                    cb_funit.setCurrentText("ghz")
-                elif "mhz" in cl:
-                    cb_funit.setCurrentText("mhz")
-            elif cl in ("tx", "tx_idx"):
-                cb_tx.setCurrentIndex(idx + 1)
-            elif cl in ("rx", "rx_idx"):
-                cb_rx.setCurrentIndex(idx + 1)
-            elif cl in ("ch", "channel"):
-                cb_ch.setCurrentIndex(idx + 1)
-            elif cl in ("re", "real", "s_real"):
-                cb_a.setCurrentIndex(idx)
-            elif cl in ("im", "imag", "s_imag"):
-                cb_b.setCurrentIndex(idx)
-            elif "mag" in cl:
-                cb_rep.setCurrentText("mag_phase")
-                cb_a.setCurrentIndex(idx)
-                if "db" in cl:
-                    cb_mag.setCurrentText("db")
-            elif "phase" in cl or "ang" in cl:
-                cb_rep.setCurrentText("mag_phase")
-                cb_b.setCurrentIndex(idx)
-                if "deg" in cl:
-                    cb_ph.setCurrentText("deg")
-
-        form.addRow("Frequency Column:", cb_freq)
-        form.addRow("Frequency Unit:", cb_funit)
-        form.addRow("Representation:", cb_rep)
-        form.addRow("Real / Mag Column:", cb_a)
-        form.addRow("Imag / Phase Column:", cb_b)
-        form.addRow("Mag Unit (if mag_phase):", cb_mag)
-        form.addRow("Phase Unit (if mag_phase):", cb_ph)
-        form.addRow("Tx Index Column (opt):", cb_tx)
-        form.addRow("Rx Index Column (opt):", cb_rx)
-        form.addRow("Channel Column (opt):", cb_ch)
-
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        form.addRow(btns)
-
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        return CSVColumnMapping(
-            freq_col=cb_freq.currentText(),
-            freq_unit=cb_funit.currentText(),  # type: ignore[arg-type]
-            representation=cb_rep.currentText(),  # type: ignore[arg-type]
-            col_a=cb_a.currentText(),
-            col_b=cb_b.currentText(),
-            mag_unit=cb_mag.currentText(),  # type: ignore[arg-type]
-            phase_unit=cb_ph.currentText(),  # type: ignore[arg-type]
-            tx_col=None if cb_tx.currentText() == "(none)" else cb_tx.currentText(),
-            rx_col=None if cb_rx.currentText() == "(none)" else cb_rx.currentText(),
-            channel_col=None if cb_ch.currentText() == "(none)" else cb_ch.currentText(),
-        )
+        dlg = CsvColumnsDialog(df_head, Path(path).name, self)
+        return dlg.mapping() if dlg.exec() == QDialog.DialogCode.Accepted else None
 
     def _on_load_single_file(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -631,12 +583,15 @@ class DataController:
             f"Antennas: {rep.n_antennas}",
             f"Antenna Positions: {'Attached' if ds.antenna_positions is not None else 'None'}",
             *(notes or []),
-            f"Missing pairs (0-based): {rep.missing_pairs}",
+            f"Missing pairs: {', '.join(pair_label(i, j) for i, j in rep.missing_pairs) or 'none'}",
             f"Duplicate pairs: {rep.duplicate_pairs}",
             f"Max reciprocity error: {format_error(rep.reciprocity_max_rel_error)}",
             f"Warnings: {rep.warnings}",
         ]
         self.data_panel.txt_data_info.setPlainText("\n".join(lines))
+        if self._picture_after_import:  # Quick Image was pressed without data
+            self._picture_after_import = False
+            self._on_quick_image()
 
     def _on_load_demo_scan(self) -> None:
         """Write the demo VNA scan to a temporary folder and load it with its empty scan attached."""

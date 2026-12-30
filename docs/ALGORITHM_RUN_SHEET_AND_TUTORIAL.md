@@ -17,7 +17,7 @@ All CLI commands run from the repository root with `.\.venv\Scripts\python.exe -
 | `micf_dmas` | 36 | Beamforming | Complex/RF `time_signals`, $\ge 2$ ch | `run-synthetic --algorithm micf_dmas` | `window_half_samples=3, max_pairs=60` | High-SCR multiplicative CF DMAS |
 | `mvdr` | 4 | Beamforming | Complex/RF `time_signals`, $\ge 2$ ch | `run-synthetic --algorithm mvdr` | `diagonal_loading=0.05` | Adaptive Capon pseudospectrum |
 | `robust_capon` | - | Beamforming | Complex/RF `time_signals`, $\ge 2$ ch | `run-synthetic --algorithm robust_capon` | `robust_uncertainty_eps=0.15` | Steering-tolerant Capon map |
-| `bpa` | 5 | Frequency-Domain | Complex `S`, `frequencies`, geometry | `run-synthetic --algorithm bpa` | `chunk_size=2048` | Exact complex matched-filter image |
+| `bpa` | 5 | Frequency-Domain | Complex `S`, `frequencies`, geometry | `run-synthetic --algorithm bpa` | `chunk_size=16384` | Exact complex matched-filter image |
 | `itdas` | 3 | Beamforming | Nonnegative `time_signals` | `run-synthetic --algorithm itdas` | `n_iter=6` | MLEM-deconvolved image + residuals |
 | `itdmas` | 3 | Beamforming | Nonnegative `time_signals` | `run-synthetic --algorithm itdmas` | `n_iter=6` | MLEM-DMAS deconvolved image |
 | `rma` | 12 | Tomographic | Complex `S` on uniform planar grid | Python / GUI Tab 5 | `oversample=2` | Fast Stolt-migrated 2D slice |

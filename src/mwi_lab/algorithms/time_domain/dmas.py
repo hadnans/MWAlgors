@@ -60,7 +60,7 @@ SPEC = AlgorithmManifest(
 
 PARAMS = [
     ParamSpec("bandpass_low_frac", "float", 0.2, min=0.01, max=0.9, step=0.01, help="F-DMAS spatial high-pass cutoff (fraction of the spatial Nyquist)."),
-    ParamSpec("complex_mode", "choice", "real_rf", choices=("real_rf", "phasor"), help="real_rf: classic signed-sqrt DMAS on Re{s}. phasor: sqrt(|s|) e^{j angle(s)} keeps complex phase."),
+    ParamSpec("complex_mode", "choice", "phasor", choices=("phasor", "real_rf"), help="phasor: sqrt(|s|) e^{j angle(s)} keeps the phase. real_rf: classic signed-sqrt DMAS on Re{s}; its picture changes with the signal phase."),
 ]
 
 
@@ -69,7 +69,7 @@ def run_dmas(
     domain: ImagingDomain,
     filtered: bool = False,
     bandpass_low_frac: float = 0.2,
-    complex_mode: Literal["real_rf", "phasor"] = "real_rf",
+    complex_mode: Literal["real_rf", "phasor"] = "phasor",
 ) -> ReconstructionResult:
     """Algorithm #2: Delay-Multiply-And-Sum (DMAS) and Filtered-DMAS (F-DMAS).
 
@@ -99,7 +99,7 @@ def run_dmas(
         b = 0.5 * ((np.sum(s_root, axis=1) ** 2) - np.sum(s_root ** 2, axis=1))
     else:
         if complex_mode == "phasor":
-            warnings.append("complex_mode='phasor' needs complex traces; used real_rf instead.")
+            warnings.append("The time signals are real-valued, so the classic form (real_rf) was used.")
         s_rf = samp.real if np.iscomplexobj(samp) else samp
         s_root = np.sign(s_rf) * np.sqrt(np.abs(s_rf))
         b = 0.5 * ((np.sum(s_root, axis=1) ** 2) - np.sum(np.abs(s_rf), axis=1))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from dataclasses import dataclass
 from typing import Any, Optional
 import numpy as np
@@ -130,9 +132,10 @@ def suggest_domain(positions: np.ndarray, velocity: float, f_max: Optional[float
         ranges = [(0.0, 0.0), (0.0, 0.0)]
         ranges[along] = (float(xy[:, along].min()), float(xy[:, along].max()))
         ranges[1 - along] = (float(centre[1 - along]) + gap, float(centre[1 - along]) + length)
-        half = length / 2.0
+        half, mask = length / 2.0, 0.45 * length
     else:
-        half = 0.75 * float(np.min(np.linalg.norm(xy - centre, axis=1)))
+        # All of it counts. A larger share finds targets near the ring, but with few paths and drift it costs many hits.
+        half = mask = 0.75 * float(np.min(np.linalg.norm(xy - centre, axis=1)))
         ranges = [(float(c) - half, float(c) + half) for c in centre]
     if half <= 0:
         return None
@@ -148,6 +151,17 @@ def suggest_domain(positions: np.ndarray, velocity: float, f_max: Optional[float
         y_range=ranges[1],
         nx=pixels(ranges[0][1] - ranges[0][0]),
         ny=pixels(ranges[1][1] - ranges[1][0]),
-        phantom_radius_m=round(0.9 * half, 3),
+        phantom_radius_m=round(mask, 3),
         phantom_center=(round(sum(ranges[0]) / 2.0, 4), round(sum(ranges[1]) / 2.0, 4)),
     )
+
+
+def finer_domain(domain: ImagingDomain, runtime_s: float, pixel_m: float = 0.002) -> Optional[ImagingDomain]:
+    """The same area with pixels of at most `pixel_m`, if that picture can be made in under a second; else None."""
+    nx = int(np.ceil((domain.x_range[1] - domain.x_range[0]) / pixel_m - 1e-9)) + 1
+    ny = int(np.ceil((domain.y_range[1] - domain.y_range[0]) / pixel_m - 1e-9)) + 1
+    if domain.nz > 1 or (nx <= domain.nx and ny <= domain.ny):
+        return None
+    if runtime_s * (nx * ny) / (domain.nx * domain.ny) >= 1.0:
+        return None
+    return dataclasses.replace(domain, nx=max(nx, domain.nx), ny=max(ny, domain.ny))

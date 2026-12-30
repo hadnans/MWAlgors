@@ -27,15 +27,16 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from mwi_lab.gui.words import pair_label
 from mwi_lab.gui.paths import remember_dir, start_path
-from mwi_lab.metrics.fidelity import compute_fidelity_pair
+from mwi_lab.metrics.antenna_fidelity import typical_fidelity
+from mwi_lab.metrics.fidelity import compute_fidelity_pair, spectral_fidelity
 from mwi_lab.algorithms.signal.features import (
     compute_cwt_scalogram,
     compute_stft_spectrogram,
@@ -47,6 +48,7 @@ from mwi_lab.algorithms.signal.features import (
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.plotting import MarkerPlotWidget, make_plot_detachable
 from mwi_lab.gui.widgets import (
+    PageTabs,
     add_form_row,
     EmptyStateWidget,
     constrain_input,
@@ -108,7 +110,7 @@ class DSPToolboxPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "DSP Toolbox (MWI Signal Processing)",
-                "Windowing, IFFT/ICZT/TDR, gating, phase/RFI conditioning, wavelet/NLMS/SVD/RPCA clutter DSP, and STFT/CWT time-frequency analysis.",
+                "Filter one signal, turn it into pulses and measure them.",
             )
         )
 
@@ -182,8 +184,8 @@ class DSPToolboxPanel(QWidget):
         self.sp_delay_ps.valueChanged.connect(self._schedule_recompute)
 
         add_form_row(f_ch, "Channel / Pair", self.cb_channel)
-        add_form_row(f_ch, "Crop f_min", self.sp_fmin)
-        add_form_row(f_ch, "Crop f_max", self.sp_fmax)
+        add_form_row(f_ch, "From", self.sp_fmin)
+        add_form_row(f_ch, "To", self.sp_fmax)
         add_form_row(f_ch, "Ref Plane Shift", self.sp_delay_ps)
         f_ch.addRow("", self.chk_rfi)
         f_ch.addRow("", self.chk_detrend)
@@ -229,8 +231,10 @@ class DSPToolboxPanel(QWidget):
         f_tx.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.cb_mode = QComboBox()
-        self.cb_mode.addItems(["bandpass", "lowpass_impulse", "lowpass_step", "iczt", "tdr_impulse", "tdr_step"])
-        self.cb_mode.setToolTip("Bandpass works on any band; lowpass/tdr_step require harmonic grid f_n = n*df; ICZT zooms.")
+        for key, label in (("bandpass", "bandpass"), ("lowpass_impulse", "Lowpass, impulse"), ("lowpass_step", "Lowpass, step"), ("iczt", "iczt"),
+                           ("tdr_impulse", "Pulse response"), ("tdr_step", "Step response")):
+            self.cb_mode.addItem(label, userData=key)
+        self.cb_mode.setToolTip("Bandpass works on any band; lowpass and Step response require harmonic grid f_n = n*df; ICZT zooms.")
         constrain_input(self.cb_mode)
         self.cb_mode.currentIndexChanged.connect(self.recompute)
 
@@ -344,7 +348,7 @@ class DSPToolboxPanel(QWidget):
         left_lay.addStretch(1)
 
         # Right column: Tabs for Freq/Time+TDR vs Time-Frequency (STFT/CWT/Cyclo)
-        self.right_tabs = QTabWidget()
+        self.right_tabs = PageTabs()
 
         tab_ft = QWidget()
         ft_lay = QVBoxLayout(tab_ft)
@@ -362,20 +366,21 @@ class DSPToolboxPanel(QWidget):
         self.btn_commit_time = make_primary_button("Compute & Apply s(t)", "Compute time-domain s(t) from S(f)/Δf and save to active dataset (enables time-domain algorithms).", self._on_commit)
         self.dataset_buttons.append(self.btn_commit_time)
         tb_row.addWidget(self.lbl_dsp_metrics, 1)
-        for b in (self.btn_pk_time, self.btn_first_arr, self.btn_bw3, self.btn_region, self.btn_commit_time):
-            tb_row.addWidget(b)
+        tb_row.addLayout(
+            right_aligned_row(self.btn_pk_time, self.btn_first_arr, self.btn_bw3, self.btn_region, self.btn_commit_time)
+        )
         ft_lay.addLayout(tb_row)
 
         right_split = QSplitter(Qt.Orientation.Vertical)
 
         c_freq, l_freq = make_card("Frequency Domain S(f) & Spectral Window")
-        self.plot_freq = MarkerPlotWidget(title="Frequency Domain", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
+        self.plot_freq = MarkerPlotWidget(name="Frequency Domain", x_label="Frequency", x_unit="GHz", y_label="Magnitude", y_unit="dB")
         self.plot_freq.setMinimumHeight(180)
         self.plot_freq.region_action_requested.connect(self._on_region_action)
         l_freq.addWidget(self.plot_freq)
 
         c_time, l_time = make_card("Time Domain s(t) = IFFT{W(f) S(f)} / TDR")
-        self.plot_time = MarkerPlotWidget(title="Time Domain", x_label="Time", x_unit="ns", y_label="Amplitude")
+        self.plot_time = MarkerPlotWidget(name="Time Domain", x_label="Time", x_unit="ns", y_label="Amplitude")
         self.plot_time.setMinimumHeight(180)
         self.plot_time.region_action_requested.connect(self._on_region_action)
         l_time.addWidget(self.plot_time)
@@ -425,7 +430,9 @@ class DSPToolboxPanel(QWidget):
         fid_bar = QHBoxLayout()
         fid_bar.addWidget(QLabel("Reference:"))
         self.cb_fid_ref = QComboBox()
-        self.cb_fid_ref.addItems(["Channel 0", "Unwindowed s(t)", "Gaussian UWB Pulse"])
+        for text, key in (("Most typical curve at the same distance", "typical"), ("First channel", "first"),
+                          ("Unwindowed s(t)", "unwindowed"), ("Ideal pulse (scan band)", "ideal")):
+            self.cb_fid_ref.addItem(text, userData=key)
         constrain_input(self.cb_fid_ref, 145, 200)
         fid_bar.addWidget(self.cb_fid_ref)
 
@@ -444,28 +451,29 @@ class DSPToolboxPanel(QWidget):
         self.btn_fid_run = make_primary_button("Compute Fidelity", "Compute normalized cross-correlation Fidelity Factor F = max_τ |<s1, s2(t+τ)>| / (||s1|| ||s2||).", self._recompute_fidelity)
         self.btn_fid_export = make_secondary_button("Export CSV...", "Export Fidelity Factor table to CSV.", self._on_export_fidelity_csv)
         self.dataset_buttons.extend([self.btn_fid_run, self.btn_fid_export])
-        fid_bar.addWidget(self.btn_fid_run)
-        fid_bar.addWidget(self.btn_fid_export)
         fid_bar.addStretch(1)
         fid_lay.addLayout(fid_bar)
 
         self.lbl_fid_summary = QLabel("Fidelity Factor F: click Compute Fidelity to evaluate pulse fidelity.")
         self.lbl_fid_summary.setProperty("role", "status_pill")
         self.lbl_fid_summary.setWordWrap(True)
-        fid_lay.addWidget(self.lbl_fid_summary)
+        fid_row = QHBoxLayout()
+        fid_row.addWidget(self.lbl_fid_summary, 1)
+        fid_row.addLayout(right_aligned_row(self.btn_fid_export, self.btn_fid_run))
+        fid_lay.addLayout(fid_row)
 
         fid_split = QSplitter(Qt.Orientation.Vertical)
         fid_plots = QSplitter(Qt.Orientation.Horizontal)
-        self.plot_fid_wave = MarkerPlotWidget(title="Normalized Aligned Waveforms", x_label="Time", x_unit="ns", y_label="Normalized", y_unit="")
+        self.plot_fid_wave = MarkerPlotWidget(title="Aligned pulses", x_label="Time", x_unit="ns", y_label="Normalized", y_unit="")
         self.plot_fid_wave.setMinimumHeight(180)
-        self.plot_fid_xcorr = MarkerPlotWidget(title="Normalized Cross-Correlation R(τ)", x_label="Lag τ", x_unit="ns", y_label="Correlation", y_unit="")
+        self.plot_fid_xcorr = MarkerPlotWidget(title="Cross-correlation R(τ)", x_label="Lag τ", x_unit="ns", y_label="Correlation", y_unit="")
         self.plot_fid_xcorr.setMinimumHeight(180)
         fid_plots.addWidget(self.plot_fid_wave)
         fid_plots.addWidget(self.plot_fid_xcorr)
         fid_split.addWidget(fid_plots)
 
         self.tbl_fidelity = QTableWidget(0, 5)
-        self.tbl_fidelity.setHorizontalHeaderLabels(["Channel", "Fidelity F", "Fidelity (%)", "Optimal Lag τ (ps)", "Equiv. Δd (mm)"])
+        self.tbl_fidelity.setHorizontalHeaderLabels(["Channel", "Fidelity F", "Fidelity (%)", "Optimal Lag τ (ps)", "Path difference (mm)"])
         self.tbl_fidelity.verticalHeader().setVisible(False)
         self.tbl_fidelity.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c_idx in (1, 2, 3, 4):
@@ -534,7 +542,7 @@ class DSPToolboxPanel(QWidget):
             for idx, (tx, rx) in enumerate(pairs[:256]):
                 lbl = f"Ch {idx} (Tx {tx} -> Rx {rx})"
                 if isinstance(file_recs, list) and idx < len(file_recs):
-                    lbl = f"{file_recs[idx]['filename']} ({tx}->{rx})"
+                    lbl = f"{file_recs[idx]['filename']} ({pair_label(tx, rx)})"
                 self.cb_channel.addItem(lbl, userData=idx)
             if ds.frequencies is not None and ds.frequencies.size >= 2:
                 self.sp_fmin.blockSignals(True)
@@ -629,7 +637,7 @@ class DSPToolboxPanel(QWidget):
         win_name = self.cb_window.currentText()
         beta = self.sp_beta.value()
         pad = self.sp_pad.value()
-        mode = self.cb_mode.currentText()
+        mode = self.cb_mode.currentData()
 
         sub_ch_S = sub.get_channel_S()
         assert sub_ch_S is not None
@@ -780,7 +788,6 @@ class DSPToolboxPanel(QWidget):
         self.lbl_dsp_metrics.setText(
             f"Peak @ t={t[pk_i]*1e9:.3f} ns (d={0.5*v*t[pk_i]*1e3:.1f} mm) | Est SNR={snr_est:.1f} dB"
         )
-        self.plot_time.setTitle(f"Time Domain (Peak @ t={t[pk_i]*1e9:.3f} ns, d={0.5*v*t[pk_i]*1e3:.1f} mm)")
         self.plot_time.setLabel("bottom", x_label, units=x_unit)
         self.plot_time.setLabel("left", ty_mode, units=y_u or None)
 
@@ -919,83 +926,131 @@ class DSPToolboxPanel(QWidget):
         def _extract(sig: np.ndarray) -> np.ndarray:
             return np.abs(sig) if use_env else np.real(sig)
 
-        ref_mode = self.cb_fid_ref.currentIndex()
-        if ref_mode == 0:
-            s_ref = _extract(traces[0])
-            ref_label = "Ch 0"
-        elif ref_mode == 1:
-            if ds.S is not None and ds.frequencies is not None:
-                tmp_u = sparam_to_time(ds, mode="bandpass", pad_factor=int(self.sp_pad.value()), window="none", keep_complex=True)
-                ch_i = min(max(0, self.cb_channel.currentIndex()), tmp_u.time_signals.shape[0] - 1)
-                s_ref = _extract(tmp_u.time_signals.reshape(-1, tmp_u.time_signals.shape[-1])[ch_i])
-            else:
-                s_ref = _extract(traces[0])
-            ref_label = "Unwindowed s(t)"
-        else:
-            # Synthesized modulated Gaussian UWB reference pulse centered at peak of active channel
+        mode = self.cb_fid_ref.currentData()
+        f = ds.frequencies
+        pairs = getattr(ds, "tx_rx_pairs", None)
+
+        def _pair(idx: int) -> tuple[int, int] | None:
+            if ds.S is not None and ds.S.shape[0] * ds.S.shape[1] == traces.shape[0]:
+                return divmod(idx, ds.S.shape[1])
+            if pairs is not None and len(pairs) == traces.shape[0]:
+                return int(pairs[idx][0]), int(pairs[idx][1])
+            return None
+
+        spectra = None
+        if ds.S is not None and f is not None and f.size >= 8 and np.ptp(np.diff(f)) <= 1e-3 * np.mean(np.diff(f)):
+            found = [_pair(i) for i in range(traces.shape[0])]  # the traces may hold the measured paths only
+            if all(found):
+                spectra = np.array([ds.S[pair] for pair in found])
+        if mode == "typical" and spectra is None:
+            mode = "first"  # time signals only: there are no spectra to compare
+        typical = typical_fidelity(ds) if mode == "typical" else {}
+
+        def _name(idx: int) -> str:
+            pair = _pair(idx)
+            return f"Tx {pair[0] + 1} → Rx {pair[1] + 1}" if pair else f"Channel {idx + 1}"
+
+        def _wave(spectrum: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+            return _extract(np.exp(2j * np.pi * np.outer(t, freqs)) @ spectrum)
+
+        ref_label = {"first": _name(0), "unwindowed": "Unwindowed s(t)", "typical": "Most typical curve",
+                     "ideal": "Ideal pulse (scan band)"}[mode]
+        s_ref = _extract(traces[0])
+        if mode == "unwindowed" and ds.S is not None and f is not None:
+            tmp_u = sparam_to_time(ds, mode="bandpass", pad_factor=int(self.sp_pad.value()), window="none", keep_complex=True)
+            ch_i = min(max(0, self.cb_channel.currentIndex()), tmp_u.time_signals.shape[0] - 1)
+            s_ref = _extract(tmp_u.time_signals.reshape(-1, tmp_u.time_signals.shape[-1])[ch_i])
+        elif mode == "ideal" and spectra is None:
+            # time signals only: a bell at the band centre, at the peak of the active channel
             act = _extract(self._last_dsp["s_time"])
             t0 = float(t[int(np.argmax(np.abs(act)))]) if t.size else 0.0
-            bw = float(ds.frequencies[-1] - ds.frequencies[0]) if (ds.frequencies is not None and ds.frequencies.size > 1) else 3e9
-            sigma = 0.45 / max(bw, 1e6)
+            band = (float(f[0]), float(f[-1])) if f is not None and f.size > 1 else (2e9, 5e9)
+            sigma = 0.45 / max(band[1] - band[0], 1e6)
+            carrier = np.cos(2 * np.pi * 0.5 * (band[0] + band[1]) * (t - t0))
             s_ref = np.exp(-0.5 * ((t - t0) / sigma) ** 2)
-            ref_label = "Gaussian UWB"
+            s_ref = s_ref if use_env else s_ref * carrier
 
         ch_idx = min(max(0, self.cb_channel.currentIndex()), traces.shape[0] - 1)
         indices = [ch_idx] if self.cb_fid_test.currentIndex() == 0 else list(range(traces.shape[0]))
+        if spectra is not None and len(indices) > 1:
+            indices = [i for i in indices if np.any(spectra[i])] or indices  # empty paths are not measured
 
         rows: list[dict[str, Any]] = []
         best_plot = None
         for idx in indices:
-            s_tst = _extract(traces[idx])
-            f_val, tau_s, lags, xc, b_al = self._compute_fidelity_pair(s_ref, s_tst, dt_s)
+            s_tst, reference = _extract(traces[idx]), s_ref
+            known = None
+            if mode == "typical":
+                entry = typical.get(_pair(idx))
+                if entry is None or entry[2] is None:
+                    known = float("nan")
+                else:
+                    known = entry[1] if use_env else entry[0]
+                    reference, s_tst = _wave(entry[2], entry[4]), _wave(entry[3], entry[4])
+            elif mode == "ideal" and spectra is not None:
+                w = build_spectral_window(f.size, window=self.cb_window.currentText(), beta=float(self.sp_beta.value()))
+                value, envelope, delay = spectral_fidelity(np.ones(f.size), spectra[idx], f, w)
+                known = float(envelope[0] if use_env else value[0])
+                reference = _wave(w * np.exp(-2j * np.pi * f * delay[0]), f)
+            f_val, tau_s, lags, xc, b_al = self._compute_fidelity_pair(reference, s_tst, dt_s)
+            if known is not None:
+                f_val = known
+            if not np.isfinite(f_val):
+                tau_s = float("nan")
+            pair = _pair(idx)
+            way = 0.5 if pair and pair[0] == pair[1] else 1.0  # a reflection travels there and back
             rows.append({
-                "channel": f"Ch {idx}",
+                "channel": _name(idx),
                 "fidelity": f_val,
                 "fidelity_pct": f_val * 100.0,
                 "tau_ps": tau_s * 1e12,
-                "delta_d_mm": 0.5 * v * tau_s * 1e3,
+                "delta_d_mm": way * v * tau_s * 1e3,
             })
-            if idx == ch_idx or best_plot is None:
-                best_plot = (idx, s_ref, b_al, lags, xc, f_val, tau_s)
+            if np.isfinite(f_val) and (idx == ch_idx or best_plot is None):
+                best_plot = (idx, reference, b_al, lags, xc, f_val, tau_s)
 
         self._last_fidelity_rows = rows
         self.tbl_fidelity.setRowCount(len(rows))
         for r_i, row in enumerate(rows):
+            known = np.isfinite(row["fidelity"])
             vals = [
                 row["channel"],
-                f"{row['fidelity']:.4f}",
-                f"{row['fidelity_pct']:.2f}%",
-                f"{row['tau_ps']:.2f}",
-                f"{row['delta_d_mm']:.2f}",
+                f"{row['fidelity']:.4f}" if known else "–",
+                f"{row['fidelity_pct']:.2f}%" if known else "–",
+                f"{row['tau_ps']:.2f}" if known else "–",
+                f"{row['delta_d_mm']:.2f}" if known else "–",
             ]
             for c_i, val_s in enumerate(vals):
-                self.tbl_fidelity.setItem(r_i, c_i, QTableWidgetItem(val_s))
+                item = QTableWidgetItem(val_s)
+                if not known:
+                    item.setToolTip("No other curve at the same distance to compare with.")
+                self.tbl_fidelity.setItem(r_i, c_i, item)
 
-        f_vals = [r["fidelity"] for r in rows]
+        f_vals = [r["fidelity"] for r in rows if np.isfinite(r["fidelity"])]
+        self.plot_fid_wave.clear_curves()
+        self.plot_fid_xcorr.clear_curves()
         if best_plot is not None:
             idx, sr, ba, lags, xc, fv, ts = best_plot
             sr_n = sr[: t.size] / (np.max(np.abs(sr[: t.size])) + 1e-15)
             ba_n = ba[: t.size] / (np.max(np.abs(ba[: t.size])) + 1e-15)
-            self.plot_fid_wave.clear_curves()
             self.plot_fid_wave.plot_curve(t * 1e9, sr_n, f"Ref ({ref_label})", color="#94A3B8", width=1.4, style=Qt.PenStyle.DashLine)
-            self.plot_fid_wave.plot_curve(t * 1e9, ba_n, f"Ch {idx} (aligned, F={fv:.3f})", color="#38BDF8", width=2.0)
+            self.plot_fid_wave.plot_curve(t * 1e9, ba_n, f"{_name(idx)} (aligned, F={fv:.3f})", color="#38BDF8", width=2.0)
             self.plot_fid_wave.autoRange()
-
-            self.plot_fid_xcorr.clear_curves()
-            self.plot_fid_xcorr.plot_curve(lags * 1e9, xc, f"R(τ) Ch {idx}", color="#009E73", width=1.8)
+            self.plot_fid_xcorr.plot_curve(lags * 1e9, xc, f"R(τ) {_name(idx)}", color="#009E73", width=1.8)
             self.plot_fid_xcorr.autoRange()
 
-        mean_f = float(np.mean(f_vals)) if f_vals else 0.0
-        min_f = float(np.min(f_vals)) if f_vals else 0.0
-        max_f = float(np.max(f_vals)) if f_vals else 0.0
-        if len(rows) == 1:
+        if not f_vals:
+            self.lbl_fid_summary.setText("No curve has a partner at the same distance. Choose another reference.")
+        elif len(rows) == 1:
             r0 = rows[0]
             self.lbl_fid_summary.setText(
-                f"Fidelity Factor F = {r0['fidelity']:.4f} ({r0['fidelity_pct']:.2f}%) | Optimal Lag τ = {r0['tau_ps']:.2f} ps (Δd = {r0['delta_d_mm']:.2f} mm)"
+                f"{r0['channel']}: F = {r0['fidelity']:.4f} ({r0['fidelity_pct']:.2f}%) | Lag τ = {r0['tau_ps']:.2f} ps "
+                f"(path difference {r0['delta_d_mm']:.2f} mm)"
             )
         else:
+            mean_f = float(np.mean(f_vals))
             self.lbl_fid_summary.setText(
-                f"Across {len(rows)} channels — Mean F = {mean_f:.4f} ({mean_f*100:.2f}%) | Min = {min_f:.4f} | Max = {max_f:.4f}"
+                f"Across {len(f_vals)} channels — Mean F = {mean_f:.4f} ({mean_f*100:.2f}%) | Min = {min(f_vals):.4f} | Max = {max(f_vals):.4f}"
             )
 
     def _on_export_fidelity_csv(self) -> None:

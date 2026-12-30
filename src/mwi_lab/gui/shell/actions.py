@@ -16,7 +16,7 @@ from PySide6.QtCore import QObject
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QMainWindow
 
-from mwi_lab.gui.theme import icon as theme_icon
+from mwi_lab.gui.theme import set_icon
 from mwi_lab.gui.shell.workspace import WORKSPACES, WorkspaceSpec
 
 # Fixed menu order for `_build_menu_bar`.
@@ -65,7 +65,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         "file.export_image", "Export Image / Plot (PNG / SVG / PDF / HTML / CSV)...", "File", "_on_export_image",
         icon="download",
     ),
-    ActionSpec("file.exit", "Exit", "File", "close"),
+    ActionSpec("file.exit", "Exit", "File", "close", icon="x"),
     # ---- Edit ----
     ActionSpec(
         "edit.undo", "Undo Dataset Step", "Edit", "_on_undo_step",
@@ -77,7 +77,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
     ),
     ActionSpec(
         "edit.reset_raw", "Reset Dataset to Raw", "Edit", "_on_reset_raw",
-        needs=frozenset({"dataset"}),
+        icon="refresh-cw", needs=frozenset({"dataset"}),
     ),
     # ---- View ----
     ActionSpec(
@@ -90,7 +90,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
     ),
     ActionSpec(
         "imaging.quick", "Quick Image", "View", "_on_quick_image",
-        shortcut="F6", icon="play", needs=frozenset({"idle"}), toolbar=True,
+        shortcut="F6", icon="zap", needs=frozenset({"idle"}), toolbar=True,
     ),
     ActionSpec(
         "imaging.cancel", "Cancel Running Task", "View", "_on_cancel_algorithm",
@@ -103,6 +103,10 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec(
         "view.command_palette", "Command Palette...", "View", "_on_open_command_palette",
         shortcut="Ctrl+K", icon="search",
+    ),
+    ActionSpec(
+        "view.compare_antennas", "Compare Antennas...", "View", "_on_compare_antennas",
+        icon="search",
     ),
     ActionSpec("view.toggle_sidebar", "Toggle Project Explorer", "View", "_on_toggle_sidebar", icon="panel-left"),
     ActionSpec(
@@ -150,7 +154,7 @@ class ActionRegistry(QObject):
             if spec.tooltip:
                 action.setToolTip(spec.tooltip)
             if spec.icon:
-                action.setIcon(theme_icon(spec.icon))
+                set_icon(action, spec.icon)
             handler = getattr(window, spec.handler)
             action.triggered.connect(handler)
             self._specs[spec.id] = spec

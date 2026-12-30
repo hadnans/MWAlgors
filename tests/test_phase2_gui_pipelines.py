@@ -122,7 +122,8 @@ def test_pyside6_gui_launches_and_operates_offscreen():
 
     # Verify Educational Panel populates when selecting an algorithm
     win._on_algo_changed()
-    assert "Physical Intuition" in win.txt_edu.toPlainText()
+    chosen = win.registry[win.algorithms_panel.current_id()].manifest
+    assert chosen.documentation["physical_intuition"] in win.txt_edu.toPlainText()
 
     # Validate preset pipeline in GUI
     win._on_validate_pipeline()

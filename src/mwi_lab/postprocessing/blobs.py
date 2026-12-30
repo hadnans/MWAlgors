@@ -6,6 +6,7 @@ import dataclasses
 from typing import Any, Literal, Optional
 import numpy as np
 from scipy.ndimage import label, maximum_filter
+from scipy.optimize import linear_sum_assignment
 
 from mwi_lab.core.dataset import ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
@@ -24,6 +25,32 @@ def otsu_threshold_2d(image: np.ndarray, n_bins: int = 128) -> float:
     m2 = (np.cumsum((hist * centers)[::-1]) / np.maximum(w2[::-1], 1e-12))[::-1]
     var_between = w1[:-1] * w2[1:] * (m1[:-1] - m2[1:]) ** 2
     return float(centers[int(np.argmax(var_between))])
+
+
+def match_targets(
+    spots: list[dict[str, Any]], targets: list[dict[str, Any]], tolerance_m: float = 0.010
+) -> dict[str, Any]:
+    """Pair the found spots with all true targets, one to one, within a tolerance.
+
+    `spots` are peaks of `detect_targets`, `targets` the ground truth {x, y, z?}. As many pairs as possible are made,
+    then the ones with the least total distance. Without targets every spot is false.
+    """
+    errors: list[Optional[float]] = [None] * len(targets)
+    if spots and targets:
+        a = np.array([[s["x_m"], s["y_m"], s.get("z_m", 0.0)] for s in spots], dtype=np.float64)
+        b = np.array([[t["x"], t["y"], t.get("z", 0.0)] for t in targets], dtype=np.float64)
+        dist = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=-1)
+        for i, j in zip(*linear_sum_assignment(np.where(dist <= tolerance_m, dist, 1e6))):
+            if dist[i, j] <= tolerance_m:
+                errors[j] = float(dist[i, j])
+    found = sum(e is not None for e in errors)
+    return {
+        "found": found,
+        "missed": len(targets) - found,
+        "false_spots": len(spots) - found,
+        "target_errors_m": errors,
+        "match_tolerance_m": tolerance_m,
+    }
 
 
 def peak_slice(

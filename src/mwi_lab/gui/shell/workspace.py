@@ -37,6 +37,13 @@ class WorkspaceSpec:
 WORKSPACES: tuple[WorkspaceSpec, ...] = (
     WorkspaceSpec(id="home", title="Home", icon="home", pages=(), shortcut="Ctrl+1"),
     WorkspaceSpec(
+        id="workbench",
+        title="Workbench",
+        icon="list",
+        pages=(PageSpec("workbench.recipe", "Workbench", "list", "workbench_panel", -1),),
+        shortcut="Ctrl+8",
+    ),
+    WorkspaceSpec(
         id="data",
         title="Data",
         icon="database",
@@ -85,7 +92,7 @@ WORKSPACES: tuple[WorkspaceSpec, ...] = (
         id="ml",
         title="ML Lab",
         icon="cpu",
-        pages=(PageSpec("ml.mldl", "ML / DL Lab", "cpu", "mldl_panel", 12),),
+        pages=(PageSpec("ml.mldl", "Machine Learning", "cpu", "mldl_panel", 12),),
         shortcut="Ctrl+6",
     ),
     WorkspaceSpec(

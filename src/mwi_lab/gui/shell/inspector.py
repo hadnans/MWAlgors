@@ -6,9 +6,19 @@ from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QComboBox,
+    QFormLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-from mwi_lab.gui.widgets import make_scroll_column
+from mwi_lab.gui.widgets import FormRow, make_scroll_column
 
 
 @runtime_checkable
@@ -19,6 +29,32 @@ class ProvidesProperties(Protocol):
     """
 
     def properties_widget(self) -> QWidget | None: ...
+
+
+_COMBO_FRAME_PX = 44  # padding and arrow of a combo box
+_WIDEST_COMBO_PX = 230  # what the panel can show at its smallest width
+
+
+def fit_narrow(form: QWidget) -> None:
+    """Let a form use a narrow panel: a long label goes above its field, and lists shrink instead of the text."""
+    for lay in form.findChildren(QFormLayout):
+        lay.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        lay.setHorizontalSpacing(8)
+    for box in form.findChildren(QComboBox):
+        box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        box.setMinimumContentsLength(8)
+        box.setMinimumWidth(min(box.minimumWidth(), 110))
+        row = box.parentWidget()
+        if isinstance(row, FormRow) and row.widget is box:
+            # Room for the longest entry: beside its label if that fits, else on a line of its own.
+            box.ensurePolished()
+            longest = max((box.fontMetrics().horizontalAdvance(box.itemText(i)) for i in range(box.count())), default=0)
+            box.setMinimumWidth(max(box.minimumWidth(), min(longest + _COMBO_FRAME_PX, _WIDEST_COMBO_PX)))
+            box.view().setMinimumWidth(longest + _COMBO_FRAME_PX)  # the open list may be wider than the panel
+            box.setSizePolicy(QSizePolicy.Policy.Expanding, box.sizePolicy().verticalPolicy())
+            row.layout().setStretchFactor(box, 100)
+    for spin in form.findChildren(QAbstractSpinBox):
+        spin.setMinimumWidth(min(spin.minimumWidth(), 90))
 
 
 class PropertyInspector(QWidget):
@@ -38,10 +74,9 @@ class PropertyInspector(QWidget):
         summary = QWidget()
         sl = QVBoxLayout(summary)
         sl.setContentsMargins(12, 12, 12, 12)
-        self._lbl_title = QLabel("Properties")
+        self._lbl_title = QLabel("At a glance")
         self._lbl_title.setProperty("role", "section_header")
         self._lbl_summary = QLabel("")
-        self._lbl_summary.setProperty("role", "muted")
         self._lbl_summary.setWordWrap(True)
         self._lbl_summary.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         sl.addWidget(self._lbl_title)
@@ -85,6 +120,7 @@ class PropertyInspector(QWidget):
         if w not in self._hosts:
             # Re-parents the panel's own widget; objects are unchanged. A long form scrolls
             # instead of widening the dock, unless it already is a scroll area.
+            fit_narrow(w)
             self._hosts[w] = w if isinstance(w, QScrollArea) else make_scroll_column(w, 240)
             self._stack.addWidget(self._hosts[w])
         self._stack.setCurrentWidget(self._hosts[w])

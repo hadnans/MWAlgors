@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.key_combo import KeyCombo
 from mwi_lab.gui.widgets import (
     constrain_input,
     make_card,
@@ -47,7 +48,7 @@ class RecommenderPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Algorithm Recommender",
-                "Select your imaging goal and compute budget to rank compatible algorithms and launch the best fit in one click.",
+                "Say what you want to find and get the algorithms that fit.",
             )
         )
 
@@ -56,14 +57,14 @@ class RecommenderPanel(QWidget):
         f_q.setSpacing(8)
         f_q.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        self.cb_obj = QComboBox()
+        self.cb_obj = KeyCombo()
         self.cb_obj.addItems(
             ["localize_target", "quantify_permittivity", "suppress_clutter", "classify_signal", "metrology_calibration"]
         )
         self.cb_obj.setToolTip("Primary scientific objective.")
         constrain_input(self.cb_obj, 180, 240)
 
-        self.cb_speed = QComboBox()
+        self.cb_speed = KeyCombo()
         self.cb_speed.addItems(["balanced", "real_time", "offline_high_accuracy"])
         self.cb_speed.setToolTip("Acceptable compute latency trade-off.")
         constrain_input(self.cb_speed, 180, 240)

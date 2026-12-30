@@ -23,6 +23,7 @@ from scipy import sparse
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
+from mwi_lab.algorithms._core.regularization import LAMBDA_RULES, choose_lambda
 from mwi_lab.algorithms._core.results import finalize_chi_result
 from mwi_lab.algorithms._core.operators import (
     build_linear_system,
@@ -69,6 +70,8 @@ PARAMS = [
     ParamSpec("n_iter", "int", 12, min=1, max=500, step=1, help="Iterations. For MLEM/early-stopping methods this IS the regularizer (Qwen: ~6 optimal for itDAS)."),
     ParamSpec("freq_index", "int", 0, min=-4096, max=4096, step=1, help="Frequency sample used (negative counts from the end: -1 = last)."),
     ParamSpec("n_freqs", "int", 3, min=1, max=256, step=1, help="Frequencies stacked into one linear system (1 = single frequency; >1 = evenly spread over the band)."),
+    ParamSpec("lambda_rule", "choice", "manual", choices=LAMBDA_RULES, label="Auto lambda", help="manual = use reg_lambda; l_curve / gcv / discrepancy."),
+    ParamSpec("noise_level", "optional_float", None, min=0.0, max=1.0, help="Relative noise ||n||/||d|| for discrepancy principle."),
 ]
 
 
@@ -79,14 +82,24 @@ def run_tv_regularization(
     n_iter: int = 12,
     freq_index: int = 0,
     n_freqs: int = 3,
+    lambda_rule: str = "manual",
+    noise_level: float | None = None,
 ) -> ReconstructionResult:
     """2D Total Variation (TV) Regularization via Iteratively Reweighted Least Squares (IRLS)."""
     require_2d(domain, SPEC.name)
     A, d = build_linear_system(ds, domain, freq_index=freq_index, n_freqs=n_freqs)
+    if lambda_rule != "manual":
+        reg_lambda = choose_lambda(A, d, rule=lambda_rule, noise_level=noise_level).lam_rel
     ny, nx = domain.grid_shape[:2]
     n_cells = ny * nx
 
-    Dx, Dy = difference_operators(ny, nx)
+    Dx_f, Dy_f = difference_operators(ny, nx)
+    def _backward(n: int) -> sparse.csr_matrix:
+        main = np.ones(n)
+        main[0] = 0.0
+        return sparse.diags([-np.ones(n - 1), main], [-1, 0], format="csr")
+    Dx_b = sparse.kron(sparse.eye(ny), _backward(nx), "csr")
+    Dy_b = sparse.kron(_backward(ny), sparse.eye(nx), "csr")
     ATd = A.conj().T @ d
     scale = float(np.sum(np.abs(A) ** 2)) / max(1, n_cells)
     lam = reg_lambda * scale
@@ -96,13 +109,20 @@ def run_tv_regularization(
 
     eye_n = sparse.eye(n_cells)
     for _ in range(n_iter):
-        gx = Dx @ chi
-        gy = Dy @ chi
-        g_mag = np.sqrt(np.abs(gx) ** 2 + np.abs(gy) ** 2)
+        g_mag = np.sqrt(
+            0.5
+            * (
+                np.abs(Dx_f @ chi) ** 2
+                + np.abs(Dy_f @ chi) ** 2
+                + np.abs(Dx_b @ chi) ** 2
+                + np.abs(Dy_b @ chi) ** 2
+            )
+        )
         g_ref = max(float(np.max(g_mag)), 1e-12)
         eps_eff = max(eps * g_ref, 1e-12)
         w = g_ref / np.sqrt(g_mag ** 2 + eps_eff ** 2)
-        chi = solve_data_plus_sparse(A, lam * weighted_smoothing(Dx, Dy, w) + 1e-4 * scale * eye_n, ATd)
+        R_tv = 0.5 * (weighted_smoothing(Dx_f, Dy_f, w) + weighted_smoothing(Dx_b, Dy_b, w))
+        chi = solve_data_plus_sparse(A, lam * R_tv + 1e-4 * scale * eye_n, ATd)
         hist.append(float(np.linalg.norm(A @ chi - d)))
 
     return finalize_chi_result(
@@ -111,7 +131,7 @@ def run_tv_regularization(
         chi,
         ds,
         domain,
-        {"reg_lambda": reg_lambda, "n_iter": n_iter},
+        {"reg_lambda": reg_lambda, "n_iter": n_iter, "freq_index": freq_index, "n_freqs": n_freqs},
         history=hist,
     )
 

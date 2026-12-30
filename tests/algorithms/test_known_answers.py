@@ -103,7 +103,7 @@ def test_mvdr_low_rank_solution_equals_the_full_matrix_solution(forward_backward
         X = ds.time_signals[np.arange(m)[:, None], np.clip(idx, 0, ds.time.size - 1)]
         R = X @ X.conj().T / 9
         if forward_backward:
-            R = 0.5 * (R + R.conj()[::-1, ::-1])
+            R = 0.5 * (R + R.conj())
         R = R + 0.05 * np.trace(R).real / m * np.eye(m)
         assert got[p] == pytest.approx(1 / np.sum(np.linalg.solve(R, np.ones(m))).real, rel=1e-8)
 

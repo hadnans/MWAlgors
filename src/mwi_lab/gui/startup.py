@@ -35,7 +35,7 @@ COLORS = {
     "bg_window": "#11161D",
     "border": "#2B3647",
     "text": "#E6EDF5",
-    "text_muted": "#94A3B8",
+    "text_muted": "#9FB0C3",
     "accent_hover": "#14B8A6",
 }
 INTERFACE_DONE = 65  # the rest, up to 100 %, is the main window itself
@@ -170,11 +170,12 @@ def load_main_window(app: QApplication, splash: LoadingScreen) -> Any:
         done = after
     splash.set_progress("Loading plots and panels", done)
     from mwi_lab.gui.app import MWILabMainWindow  # GUI thread: pyqtgraph sets up Qt on import
+    from mwi_lab.gui.shell import LayoutStore
 
     def _window_step(message: str, fraction: float) -> None:
         splash.set_progress(message, round(INTERFACE_DONE + fraction * (100 - INTERFACE_DONE)))
 
-    return MWILabMainWindow(initial_theme="dark", on_progress=_window_step)
+    return MWILabMainWindow(initial_theme=LayoutStore().theme(), on_progress=_window_step)
 
 
 def launch_gui(argv: Optional[list[str]] = None) -> int:

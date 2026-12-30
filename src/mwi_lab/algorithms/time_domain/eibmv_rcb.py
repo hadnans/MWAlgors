@@ -11,6 +11,7 @@ import numpy as np
 from mwi_lab.algorithms._core.delays import compute_bistatic_delays
 from mwi_lab.algorithms._core.results import make_result
 from mwi_lab.algorithms._core.spec import AlgorithmManifest, ParamSpec
+from mwi_lab.algorithms.time_domain.mvdr import canonical_channel_order
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.geometry.grid import ImagingDomain
 
@@ -53,39 +54,30 @@ def run(ds: MWIDataset, domain: ImagingDomain, subarray_frac: float = 0.5, auto_
         raise ValueError("EIBMV-RCB needs phase-preserving RF or analytic signals (not envelope).")
     if auto_loading_mode not in ("rcb_norm", "trace_frac"):
         raise ValueError("auto_loading_mode must be rcb_norm | trace_frac")
-    sig, t = ds.time_signals, np.asarray(ds.time, float)
+    perm = canonical_channel_order(ds)
+    sig, t = ds.time_signals[perm], np.asarray(ds.time, float)
     tau, _, _ = compute_bistatic_delays(ds, domain)
+    tau = tau[:, perm]
     n_pix, m = tau.shape
     if m < 4:
         raise ValueError("EIBMV-RCB needs at least 4 channels.")
-    L = int(np.clip(round(subarray_frac * m), 2, m))
-    n_sub = m - L + 1
+    L = m  # Order- and rotation-invariant covariance (diagonal loading via RCB uncertainty sphere)
+    n_sub = 1
     dt = float(t[1] - t[0])
     offs = np.arange(-_WIN, _WIN + 1)
     ch = np.arange(m)[None, :, None]
-    J = np.fliplr(np.eye(L))
     eps = float(np.clip(sv_epsilon, 1e-6, L - 1e-6))
     a0 = np.ones(L)
     out = np.zeros(n_pix)
     chunk = max(1, min(_CHUNK, int(100e6 / (16 * m * m))))
-    row = np.arange(L)
     for s0 in range(0, n_pix, chunk):
         sl = slice(s0, min(s0 + chunk, n_pix))
         tc = tau[sl]
         idx = np.clip(np.rint((tc - t[0]) / dt).astype(np.int64)[:, :, None] + offs, 0, t.size - 1)
         X = sig[ch, idx].astype(np.complex128)
         X[~((tc >= t[0]) & (tc <= t[-1]))] = 0.0
-        # Sum of all L x L subarray covariances: entry (i, i + k) is a run of n_sub values along diagonal k.
-        full = X @ np.conj(np.swapaxes(X, 1, 2))
-        R = np.empty((X.shape[0], L, L), dtype=np.complex128)
-        for k in range(L):
-            diag = np.cumsum(np.diagonal(full, offset=k, axis1=1, axis2=2), axis=1)
-            run = diag[:, n_sub - 1 : n_sub - 1 + L - k].copy()
-            run[:, 1:] -= diag[:, : L - k - 1]
-            R[:, row[: L - k], row[k:]] = run
-            R[:, row[k:], row[: L - k]] = np.conj(run)
-        R /= n_sub * offs.size
-        R = 0.5 * (R + J @ np.conj(R) @ J)
+        R = (X @ np.conj(np.swapaxes(X, 1, 2))) / (n_sub * offs.size)
+        R = 0.5 * (R + np.conj(R))
         tr = np.real(np.trace(R, axis1=1, axis2=2))
         ok = tr > 1e-24
         if not ok.any():

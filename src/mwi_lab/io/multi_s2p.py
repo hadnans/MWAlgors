@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 import io
 import json
 import re
+import os
 import tempfile
 import zipfile
 import numpy as np
@@ -122,6 +123,13 @@ def _load_s2p_networks(
     return networks, tmpdir
 
 
+def scan_name(paths: list[str]) -> str:
+    """What a scan made of several files is called: the start their names share, else their folder."""
+    stems = [Path(p).stem for p in paths]
+    shared = re.sub(r"([_ -]+(?:T|Tx|R|Rx|P|Ant)?\d*)+$|[_ -]+$", "", os.path.commonprefix(stems), flags=re.I)
+    return shared if len(shared) >= 3 and not re.fullmatch(r"(?:T|Tx|S|Ant)\d*", shared, re.I) else Path(paths[0]).parent.name
+
+
 def assemble_multi_s2p(
     sources: list[str | Path] | str | Path,
     pair_overrides: Optional[dict[str, tuple[int, int]]] = None,
@@ -144,6 +152,8 @@ def assemble_multi_s2p(
         All four S11, S21, S12, S22 are independently preserved in metadata/arrays.
     """
     networks, tmpdir = _load_s2p_networks(sources)
+    if name == "assembled_multi_s2p" and tmpdir is None:
+        name = scan_name([path for path, _ in networks])
     try:
         # Handle single multiport (>2 port) simulation Touchstone file directly
         if len(networks) == 1 and networks[0][1].nports > 2:
@@ -291,6 +301,7 @@ def assemble_multi_s2p(
         diag_s11: list[np.ndarray] = []
         diag_tr: list[Optional[np.ndarray]] = []
         used_pairs: list[tuple[int, int]] = []
+        repeats: dict[tuple[int, int], list[np.ndarray]] = {}
 
         for (_, ntwk), rec in zip(networks, records):
             tx = int(rec.tx_idx)  # type: ignore[arg-type]
@@ -332,9 +343,11 @@ def assemble_multi_s2p(
                 diag_tr.append(tr_sig if tx != rx else None)
 
                 if tx == rx:
-                    S_assembled[tx, rx, :] = s11
+                    repeats.setdefault((tx, rx), []).append(s11.copy())
+                    S_assembled[tx, rx, :] = np.mean(repeats[(tx, rx)], axis=0)
                 else:
-                    S_assembled[tx, rx, :] = tr_sig
+                    repeats.setdefault((tx, rx), []).append(tr_sig.copy())
+                    S_assembled[tx, rx, :] = np.mean(repeats[(tx, rx)], axis=0)
                     rec_err = pair_error(s21, s12)
                     if rec_err is not None:
                         rec_errors.append(rec_err)
@@ -360,7 +373,12 @@ def assemble_multi_s2p(
             (i, j) for i in range(n_ant) for j in range(n_ant) if counts[i, j] > 1
         ]
         if duplicate_pairs:
-            warnings.append(f"Duplicate measurements found for pairs: {duplicate_pairs} (latest kept).")
+            warnings.append(f"Duplicate measurements found for pairs: {duplicate_pairs} (averaged and repeatability stored).")
+        repeatability: dict[str, list[float]] = {
+            f"{tx+1}_{rx+1}": np.std(np.stack(vals, axis=0), axis=0).tolist()
+            for (tx, rx), vals in repeats.items()
+            if len(vals) > 1
+        }
 
         rec_mean = float(np.mean(rec_errors)) if rec_errors else None
         rec_max = max(rec_errors) if rec_errors else None
@@ -408,6 +426,12 @@ def assemble_multi_s2p(
                 "S22_matrix": S22_all,
                 "reciprocity_mean_rel_error": rec_mean,
                 "reciprocity_max_rel_error": rec_max,
+                "repeatability": repeatability,
+                "repeat_change": {
+                    f"{tx+1}→{rx+1}": float(np.linalg.norm(vals[-1] - vals[0]) / max(np.linalg.norm(vals[0]), 1e-30))
+                    for (tx, rx), vals in repeats.items()
+                    if len(vals) > 1
+                },
             },
         )
         report = MultiS2PAssemblyReport(
@@ -426,3 +450,39 @@ def assemble_multi_s2p(
     finally:
         if tmpdir is not None:
             tmpdir.cleanup()
+
+
+def include_reflection_paths(ds: MWIDataset) -> MWIDataset:
+    """Expose stored S11/S22 diagonal reflections as monostatic (i, i) paths in a copy of ds (5.5)."""
+    if ds.S is None:
+        raise ValueError("Dataset requires S-parameters.")
+    out = ds.copy()
+    S11 = ds.metadata.get("S11_matrix")
+    S22 = ds.metadata.get("S22_matrix")
+    if S11 is None and S22 is None:
+        return out
+    n_ant = out.S.shape[0]
+    existing = set((int(t), int(r)) for t, r in (out.tx_rx_pairs if out.tx_rx_pairs is not None else []))
+    added: list[tuple[int, int]] = []
+    for i in range(n_ant):
+        if (i, i) in existing:
+            continue
+        samples: list[np.ndarray] = []
+        if S11 is not None:
+            row = np.asarray(S11[i, :, :], dtype=np.complex128)
+            for j in range(row.shape[0]):
+                if np.any(np.abs(row[j]) > 0):
+                    samples.append(row[j])
+        if S22 is not None:
+            col = np.asarray(S22[:, i, :], dtype=np.complex128)
+            for j in range(col.shape[0]):
+                if np.any(np.abs(col[j]) > 0):
+                    samples.append(col[j])
+        if samples:
+            out.S[i, i, :] = np.mean(samples, axis=0)
+            added.append((i, i))
+    if added:
+        base = list((int(t), int(r)) for t, r in (out.tx_rx_pairs if out.tx_rx_pairs is not None else []))
+        out.tx_rx_pairs = np.array(base + added, dtype=np.int64)
+        out.processing_history.append(f"include_reflection_paths(added={len(added)})")
+    return out

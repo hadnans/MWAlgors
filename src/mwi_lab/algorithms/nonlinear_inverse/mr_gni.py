@@ -68,21 +68,23 @@ SPEC = AlgorithmManifest(
 )
 
 PARAMS = [
-    ParamSpec("n_iter", "int", 8, min=1, max=500, step=1, help="Iterations per frequency stage."),
+    ParamSpec("n_iter", "int", 4, min=1, max=500, step=1, help="Iterations per frequency stage."),
     ParamSpec("freq_index", "int", -1, min=-4096, max=4096, step=1, help="Frequency sample used when n_freqs_hop=1 (negative counts from the end: -1 = last)."),
-    ParamSpec("n_freqs_hop", "int", 1, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
+    ParamSpec("n_freqs_hop", "int", 3, min=1, max=16, step=1, help="Frequency-hopping stages from lowest to highest frequency (1 = single frequency)."),
 ]
 
 
 def run_mr_gni(
     ds: MWIDataset,
     domain: ImagingDomain,
-    n_iter: int = 8,
+    n_iter: int = 4,
     freq_index: int = -1,
-    n_freqs_hop: int = 1,
+    n_freqs_hop: int = 3,
+    task_context: Any = None,
 ) -> ReconstructionResult:
     """Algorithm #8: Multiplicative Regularized Gauss-Newton Inversion (MR-GNI) with optional frequency hopping."""
     from mwi_lab.algorithms._core.operators import select_frequency_indices
+    from mwi_lab.algorithms._core.operators import unexplained_share, warn_if_unexplained
     require_2d(domain, SPEC.name)
     hop_indices = select_frequency_indices(ds, freq_index=freq_index, n_freqs=int(n_freqs_hop))
     scale_note: str | None = None
@@ -96,6 +98,8 @@ def run_mr_gni(
     chi: np.ndarray | None = None
 
     for stage_idx, fi in enumerate(hop_indices):
+        if task_context is not None:
+            task_context.check_cancelled()
         op, F_mat, _ = extract_data_and_operator(ds, domain, freq_index=fi)
         F_mat, note = match_data_scale(ds, op, F_mat)
         scale_note = scale_note or note
@@ -124,6 +128,8 @@ def run_mr_gni(
         E_tot, G_S_tot, r_vec, f_data = simulate(chi)
         M = op.n_sensors
         for _ in range(max(1, n_iter)):
+            if task_context is not None:
+                task_context.check_cancelled()
             hist.append(f_data)
             J = np.empty((M * M, n_cells), dtype=np.complex128)
             for j in range(M):
@@ -166,9 +172,12 @@ def run_mr_gni(
 
     if scale_note:
         res.warnings.append(scale_note)
+    warn_if_unexplained(res, SPEC.name, unexplained_share(ds, domain, chi, hop_indices))
     return res
 
 
-def run(ds: MWIDataset, domain: ImagingDomain, **params: Any) -> ReconstructionResult:
+def run(ds: MWIDataset, domain: ImagingDomain, task_context: Any = None, **params: Any) -> ReconstructionResult:
     """Entry point used by the registry. ``params`` are the merged ``PARAMS`` defaults + user values."""
+    if task_context is not None:
+        params["task_context"] = task_context
     return run_on_solver_grid(run_mr_gni, ds, domain, params)

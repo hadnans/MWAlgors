@@ -74,6 +74,12 @@ class CompatibilityResult:
         return self.status in ("Compatible", "Compatible with Warnings")
 
 
+def is_planar_grid(positions: np.ndarray) -> bool:
+    """Whether the antennas form a full rectangular grid in one plane of constant z."""
+    ux, uy, uz = (np.unique(np.round(positions[:, k], 6)).size for k in range(3))
+    return uz == 1 and ux >= 2 and uy >= 2 and ux * uy == positions.shape[0]
+
+
 def check_algorithm_compatibility(
     manifest: AlgorithmManifest,
     dataset: MWIDataset,
@@ -124,11 +130,7 @@ def check_algorithm_compatibility(
         if dataset.antenna_positions is None:
             reasons.append("Requires uniform planar rectilinear antenna grid.")
         else:
-            pos = dataset.antenna_positions
-            ux = np.unique(np.round(pos[:, 0], 6))
-            uy = np.unique(np.round(pos[:, 1], 6))
-            uz = np.unique(np.round(pos[:, 2], 6))
-            if uz.size > 1 or ux.size * uy.size != pos.shape[0] or ux.size < 2 or uy.size < 2:
+            if not is_planar_grid(dataset.antenna_positions):
                 reasons.append(
                     "RMA requires a uniform 2D rectilinear planar grid (constant z, N_x * N_y == n_antennas)."
                 )

@@ -27,7 +27,7 @@ def _select(panel, names):
 
     panel.list_tissues.clearSelection()
     for n in names:
-        for it in panel.list_tissues.findItems(n, Qt.MatchFlag.MatchExactly):
+        for it in [panel.list_tissues.item(i) for i in range(panel.list_tissues.count()) if panel.list_tissues.item(i).data(Qt.ItemDataRole.UserRole) == n]:
             it.setSelected(True)
 
 
@@ -60,8 +60,10 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     tp.chk_log.setChecked(False)
 
     # Search filter
+    from PySide6.QtCore import Qt
+
     tp.ed_search.setText("brain")
-    assert {tp.list_tissues.item(i).text() for i in range(tp.list_tissues.count())} == {"brain_grey", "brain_white"}
+    assert {tp.list_tissues.item(i).data(Qt.ItemDataRole.UserRole) for i in range(tp.list_tissues.count())} == {"brain_grey", "brain_white"}
     tp.ed_search.clear()
 
     # Custom, CSV, mixture, temperature
@@ -84,7 +86,7 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     assert "muscle_T39.0C" in tp.selected_tissues()
 
     # Layered media: echo markers sit at predicted echo times
-    tp.tabs.setCurrentIndex(1)
+    tp.tabs.setCurrentIndex(2)
     tp.compute_layers()
     assert len(tp.last_echoes) == 3
     xs = sorted(m.x for m in tp.plot_echo.markers)
@@ -93,7 +95,7 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     qapp.processEvents()
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
     win.grab().save(str(SHOT_DIR / "feature1_layers_dark.png"))
-    tp.tabs.setCurrentIndex(0)
+    tp.tabs.setCurrentIndex(1)
 
     # Background medium -> AppState -> dataset step -> other panels
     win.data_panel.sp_nant.setValue(16)
@@ -109,11 +111,13 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     assert win.preprocessing_panel.sp_er_bg.value() == pytest.approx(win.dataset.permittivity_bg, abs=0.01)
     import json
 
+    win._goto_page("imaging.geometry")  # a page takes over the data when it is opened
     geo = json.loads(win.geometry_panel.txt_geom_checks.toPlainText())
+    win._goto_page("signal.tissue")
     assert geo["velocity_m_s"] == pytest.approx(win.dataset.propagation_velocity)
 
     tp.btn_compensate.click()
-    assert "compensate_dispersion" in win.dataset.processing_history[-1]
+    assert "remap_dispersion" in win.dataset.processing_history[-1]
     win._on_undo_step()
     assert "set_propagation_medium_from_tissue" in win.dataset.processing_history[-1]
 
@@ -121,7 +125,7 @@ def test_tissue_panel_end_to_end(qapp, tmp_path: Path):
     assert idx >= 0
     win.algorithms_panel.cb_algo.setCurrentIndex(idx)
     win._on_algo_changed()
-    assert "Compatible" in win.algorithms_panel.lbl_compat.text()
+    assert "Can run" in win.algorithms_panel.lbl_compat.text()
     win.geometry_panel.sp_nx.setValue(41)
     win.geometry_panel.sp_ny.setValue(41)
     win._on_run_algorithm()

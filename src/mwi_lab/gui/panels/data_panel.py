@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Callable, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QLabel,
     QListWidget,
@@ -23,6 +25,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mwi_lab.gui.paths import remember_dir, start_path
+from mwi_lab.gui.theme import color as theme_color
+from mwi_lab.io.measurement_checklist import check_folder, checklist_lines
+from mwi_lab.core.scan_check import check_scan
 from mwi_lab.core.dataset import MWIDataset
 from mwi_lab.gui.widgets import (
     constrain_input,
@@ -61,7 +67,7 @@ class DataPanel(QWidget):
         root.addWidget(
             make_page_header(
                 "Data & Multi-S2P Assembler",
-                "Generate known-answer synthetic benchmarks or drag-and-drop / load Touchstone (.s1p-.sNp, .sxp), CSV, HDF5, MAT, or NPZ datasets.",
+                "Load a scan, or simulate one with a known answer.",
             )
         )
 
@@ -73,8 +79,43 @@ class DataPanel(QWidget):
         left_lay.setContentsMargins(0, 0, 8, 0)
         left_lay.setSpacing(10)
 
-        # Card 1: Synthetic Generator
-        card_synth, l_synth = make_card("Synthetic Forward-Model Generator")
+        # Real & Simulation Import / Multi-Touchstone Assembler
+        card_file, l_file = make_card("Simulation & Measurement Import (sXp / CSV / Arrays)")
+        lbl_hint = QLabel(
+            "Supports multiport Touchstone (.s1p, .s2p, ..., .sNp, .sxp), CSV/TXT, NPZ, MAT, HDF5, "
+            "or multi-file folders/ZIPs. Drag and drop files directly onto the window."
+        )
+        lbl_hint.setProperty("role", "muted")
+        lbl_hint.setWordWrap(True)
+        l_file.addWidget(lbl_hint)
+
+        self.btn_load_file = make_secondary_button(
+            "Open File(s) (.sXp / CSV / Array)...",
+            "Select one file or multi-select (Ctrl/Shift-click) multiple Touchstone (.s1p/.s2p/.sNp/.sxp) files.",
+            on_load_file,
+        )
+        self.btn_load_multi_s2p = make_secondary_button(
+            "Select Multiple .s2p / .s1p Files...",
+            "Multi-select Touchstone files directly and assemble them into one multistatic/monostatic dataset.",
+            on_select_multi_files or on_load_file,
+        )
+        self.btn_load_s2p_dir = make_secondary_button(
+            "Assemble Touchstone Folder...",
+            "Assemble a directory of .s1p/.s2p/.sNp/.sxp files plus optional antenna coordinate CSV/JSON.",
+            on_assemble_folder,
+        )
+        self.btn_load_s2p_zip = make_secondary_button(
+            "Assemble Touchstone ZIP...",
+            "Assemble a compressed .zip archive of Touchstone (.s1p/.s2p/.sNp/.sxp) files.",
+            on_assemble_zip,
+        )
+        l_file.addLayout(right_aligned_row(self.btn_load_file))
+        l_file.addLayout(right_aligned_row(self.btn_load_multi_s2p))
+        l_file.addLayout(right_aligned_row(self.btn_load_s2p_zip, self.btn_load_s2p_dir))
+        left_lay.addWidget(card_file)
+
+        # Practice data
+        card_synth, l_synth = make_card("Practice data")
         f_synth = QFormLayout()
         f_synth.setSpacing(8)
         f_synth.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -145,40 +186,14 @@ class DataPanel(QWidget):
         l_synth.addLayout(right_aligned_row(self.btn_gen_tissue))
         left_lay.addWidget(card_synth)
 
-        # Card 2: Real & Simulation Import / Multi-Touchstone Assembler
-        card_file, l_file = make_card("Simulation & Measurement Import (sXp / CSV / Arrays)")
-        lbl_hint = QLabel(
-            "Supports multiport Touchstone (.s1p, .s2p, ..., .sNp, .sxp), CSV/TXT, NPZ, MAT, HDF5, "
-            "or multi-file folders/ZIPs. Drag and drop files directly onto the window."
-        )
-        lbl_hint.setProperty("role", "muted")
-        lbl_hint.setWordWrap(True)
-        l_file.addWidget(lbl_hint)
-
-        self.btn_load_file = make_secondary_button(
-            "Open File(s) (.sXp / CSV / Array)...",
-            "Select one file or multi-select (Ctrl/Shift-click) multiple Touchstone (.s1p/.s2p/.sNp/.sxp) files.",
-            on_load_file,
-        )
-        self.btn_load_multi_s2p = make_secondary_button(
-            "Select Multiple .s2p / .s1p Files...",
-            "Multi-select Touchstone files directly and assemble them into one multistatic/monostatic dataset.",
-            on_select_multi_files or on_load_file,
-        )
-        self.btn_load_s2p_dir = make_secondary_button(
-            "Assemble Touchstone Folder...",
-            "Assemble a directory of .s1p/.s2p/.sNp/.sxp files plus optional antenna coordinate CSV/JSON.",
-            on_assemble_folder,
-        )
-        self.btn_load_s2p_zip = make_secondary_button(
-            "Assemble Touchstone ZIP...",
-            "Assemble a compressed .zip archive of Touchstone (.s1p/.s2p/.sNp/.sxp) files.",
-            on_assemble_zip,
-        )
-        l_file.addLayout(right_aligned_row(self.btn_load_file))
-        l_file.addLayout(right_aligned_row(self.btn_load_multi_s2p))
-        l_file.addLayout(right_aligned_row(self.btn_load_s2p_zip, self.btn_load_s2p_dir))
-        left_lay.addWidget(card_file)
+        card_list, l_list = make_card("Measurement Checklist")
+        self.lbl_checklist = QLabel("Shows which measurements a folder holds and what is missing.")
+        self.lbl_checklist.setWordWrap(True)
+        self.lbl_checklist.setTextFormat(Qt.TextFormat.PlainText)
+        l_list.addWidget(self.lbl_checklist)
+        self.btn_checklist = make_secondary_button("Check a folder…", "Reads the file names and files; changes nothing.", self.check_measurements)
+        l_list.addLayout(right_aligned_row(self.btn_checklist))
+        left_lay.addWidget(card_list)
 
         # Card 3: Recent Files
         card_rec, l_rec = make_card("Recent Files")
@@ -197,29 +212,48 @@ class DataPanel(QWidget):
         self.lbl_summary_badge.setWordWrap(True)
         r_lay.addWidget(self.lbl_summary_badge)
 
-        self.txt_data_info = QPlainTextEdit()
-        self.txt_data_info.setReadOnly(True)
-        self.txt_data_info.setPlaceholderText(
-            "No dataset loaded yet.\nUse the Synthetic Generator or Load / Drag-and-Drop Measurements on the left to start."
-        )
-        r_lay.addWidget(self.txt_data_info, 1)
+        self.lbl_check = QLabel("")
+        self.lbl_check.setWordWrap(True)
+        self.lbl_check.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_check.setVisible(False)
+        r_lay.addWidget(self.lbl_check)
 
         self.tbl_files = QTableWidget(0, 4)
         self.tbl_files.setHorizontalHeaderLabels(["File", "Reflection", "Transmission", "Cable Check"])
         self.tbl_files.verticalHeader().setVisible(False)
         self.tbl_files.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tbl_files.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for _c in (1, 2, 3):
+        self.tbl_files.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for _c in (0, 2, 3):  # the file name stays readable
             self.tbl_files.horizontalHeader().setSectionResizeMode(_c, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_files.setVisible(False)
-        r_lay.addWidget(self.tbl_files, 1)
+        self.tbl_files.setMinimumHeight(270)  # at least eight rows in view
+        r_lay.addWidget(self.tbl_files, 3)
+        self.txt_data_info = QPlainTextEdit()
+        self.txt_data_info.setReadOnly(True)
+        self.txt_data_info.setMinimumHeight(70)
+        self.txt_data_info.setPlaceholderText(
+            "No dataset loaded yet.\nUse the Synthetic Generator or Load / Drag-and-Drop Measurements on the left to start."
+        )
+        r_lay.addWidget(self.txt_data_info, 1)
 
-        splitter.addWidget(make_scroll_column(left_inner))
-        splitter.addWidget(right_card)
+        splitter.addWidget(make_scroll_column(left_inner, fit=True))
+        splitter.addWidget(make_scroll_column(right_card, 420, fit=True))
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([450, 650])
         root.addWidget(splitter, 1)
+
+    def check_measurements(self, folder: Optional[str] = None) -> None:
+        if not folder or isinstance(folder, bool):
+            folder = QFileDialog.getExistingDirectory(self, "Folder with measurements", start_path("open", ""))
+            remember_dir("open", folder)
+        if not folder:
+            return
+        try:
+            lines = checklist_lines(check_folder(folder))
+        except (OSError, ValueError) as exc:
+            lines = [f"The folder cannot be read. Choose another one. ({exc})"]
+        self.lbl_checklist.setText("\n".join(lines))
 
     def _handle_recent_double_click(self, item: object) -> None:
         if self._on_open_recent is not None and item is not None:
@@ -239,13 +273,18 @@ class DataPanel(QWidget):
             for j, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if j == 3:
-                    item.setForeground(QColor("#F59E0B" if status.startswith("WARN") else "#22C55E"))
+                    item.setForeground(QColor(theme_color("warning" if status.startswith("WARN") else "success")))
                     item.setToolTip(status)
                 self.tbl_files.setItem(i, j, item)
         self.tbl_files.setVisible(bool(recs))
 
     def refresh_summary(self, ds: Optional[MWIDataset]) -> None:
         self._refresh_file_table(ds)
+        found = check_scan(ds) if ds is not None else []
+        marks = {"ok": ("●", theme_color("success")), "warn": ("▲", theme_color("warning")), "bad": ("✖", theme_color("error"))}
+        self.lbl_check.setText("<b>Can this scan make an image?</b><br>" + "<br>".join(
+            f'<span style="color:{marks[lv][1]}">{marks[lv][0]}</span> {html.escape(text)}' for lv, text in found))
+        self.lbl_check.setVisible(bool(found))
         if ds is None:
             self.lbl_summary_badge.setText("No dataset loaded")
             return

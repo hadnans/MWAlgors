@@ -20,9 +20,11 @@ import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
+from mwi_lab.preprocessing.reference import has_subtraction
 from mwi_lab.core.dataset import MWIDataset, ReconstructionResult
 from mwi_lab.core.fingerprint import dataset_fingerprint
 from mwi_lab.core.setup_ops import antenna_labels, channel_pairs
+from mwi_lab.metrics.antenna_fidelity import typical_fidelity
 from mwi_lab.metrics.fidelity import compute_fidelity_pair
 
 MAX_CURVES = 8
@@ -95,10 +97,10 @@ def _time_traces(ds: MWIDataset) -> tuple[np.ndarray, np.ndarray, list[str]] | N
     """(time_s, real traces [n_channels, n_t], channel names) of the measured channels."""
     ds_t = ds
     if ds_t.time_signals is None and ds_t.S is not None and ds_t.frequencies is not None and ds_t.n_freq >= 4:
-        from mwi_lab.preprocessing.time_conversion import sparam_to_time
+        from mwi_lab.preprocessing.time_conversion import auto_time
 
         try:
-            ds_t = sparam_to_time(ds_t, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+            ds_t = auto_time(ds_t)
         except ValueError:
             return None
     if ds_t.time_signals is None or ds_t.time is None:
@@ -238,10 +240,15 @@ def _dataset_sections(rep: _Report, ds: MWIDataset) -> None:
     fig.tight_layout()
     rep.figure("5. Time-Domain Pulses", fig, f"{max(0, sig.shape[0] - MAX_CURVES)} channel(s) left out.")
     dt = float(time_s[1] - time_s[0]) if time_s.size > 1 else 1e-11
-    rows = [
-        (name, names[0], f"{compute_fidelity_pair(sig[0], trace, dt)[0]:.4f}")
-        for trace, name in zip(sig[:MAX_CURVES], names)
-    ]
+    typical = typical_fidelity(ds) if ds.S is not None and ds.frequencies is not None else {}
+    if typical:
+        labels = antenna_labels(ds, max(ds.n_antennas, ds.S.shape[0], ds.S.shape[1]))
+        of_name = {f"T{labels[t]}→R{labels[r]}": entry[0] for (t, r), entry in typical.items()}
+        rows = [(name, "Most typical curve at the same distance",
+                 f"{of_name[name]:.4f}" if np.isfinite(of_name.get(name, np.nan)) else "–") for name in names[:MAX_CURVES]]
+    else:
+        rows = [(name, names[0], f"{compute_fidelity_pair(sig[0], trace, dt)[0]:.4f}")
+                for trace, name in zip(sig[:MAX_CURVES], names)]
     rep.table("6. UWB Time-Domain Fidelity Factor", ["Channel", "Reference", "Fidelity Factor"], rows)
 
 
@@ -260,6 +267,9 @@ def _image_sections(rep: _Report, results: Sequence[ReconstructionResult], curre
             state = f"From a different dataset state ({meta.get('dataset_name', 'unknown')}): {history}"
         if res.warnings:
             state += " Warnings: " + " ".join(res.warnings)
+        evidence = (res.metadata or {}).get("evidence")
+        if evidence:
+            state = f"{evidence['sentence']} {state}"
         extra = ""
         if vol.ndim == 3 and res.grid_z is not None:
             gz = np.asarray(res.grid_z) * 1e3
@@ -295,6 +305,34 @@ def _image_sections(rep: _Report, results: Sequence[ReconstructionResult], curre
         rep.figure(f"Reconstruction {number}: {res.algorithm_name}", fig, state, extra)
 
 
+NOT_GOOD = "THIS PICTURE IS NOT SUPPORTED: the paths do not agree on the spot it shows. Do not read a target into it."
+
+
+def _trust_sections(rep: _Report, ds: MWIDataset, res: ReconstructionResult) -> None:
+    """Grade, reasons, what was not confirmed, setup and steps of one picture."""
+    from mwi_lab.pipelines.guidance import diagnose
+
+    evidence = (res.metadata or {}).get("evidence") or {}
+    rows = [("Grade", evidence.get("sentence", "Not graded."))]
+    rows += [("Reason", sentence) for _, sentence, _, _ in diagnose(ds, res)]
+    unconfirmed = []
+    if not ds.metadata.get("eps_confirmed"):
+        unconfirmed.append(f"medium (εr {ds.permittivity_bg:g} assumed)")
+    if ds.antenna_positions is None:
+        unconfirmed.append("antenna positions")
+    if ds.reference_S is None and not has_subtraction(ds):
+        unconfirmed.append("background (no empty scan)")
+    rows.append(("Not confirmed", ", ".join(unconfirmed) or "nothing"))
+    rep.table("How far to trust the picture", ["", ""], rows)
+    f = ds.frequencies
+    setup = [("Medium", f"εr {ds.permittivity_bg:g}"),
+             ("Antennas", str(0 if ds.antenna_positions is None else len(ds.antenna_positions))),
+             ("Channels", str(ds.n_channels)),
+             ("Band", "—" if f is None else f"{f[0] / 1e9:.2f} to {f[-1] / 1e9:.2f} GHz")]
+    rep.table("Setup", ["", ""], setup)
+    rep.table("Steps", ["#", "Step"], list(enumerate(res.processing_history or ds.processing_history, 1)))
+
+
 def generate_lab_report(
     dataset: MWIDataset | None,
     results: Sequence[ReconstructionResult] = (),
@@ -309,7 +347,10 @@ def generate_lab_report(
     html_path = out_dir / "LAB_REPORT.html"
     pdf_path = out_dir / "LAB_REPORT.pdf"
     rep = _Report()
+    poor = any(((r.metadata or {}).get("evidence") or {}).get("grade") == "not supported" for r in results)
     if dataset is not None:
+        if len(results) == 1:
+            _trust_sections(rep, dataset, results[0])
         _dataset_sections(rep, dataset)
     _image_sections(rep, results, dataset_fingerprint(dataset), db_floor)
 
@@ -324,11 +365,11 @@ def generate_lab_report(
                 v = flat.get(k)
                 return f"{float(v) * scale:.2f}" if isinstance(v, (int, float)) and np.isfinite(v) else "—"
 
-            rows.append((res.algorithm_name, _fmt("SCR_dB"), _fmt("CNR_dB"), _fmt("SMR_dB"), _fmt("fwhm_x_m", 1e3),
+            rows.append((res.algorithm_name, _fmt("peak_over_background_dB"), _fmt("CNR_dB"), _fmt("SMR_dB"), _fmt("fwhm_x_m", 1e3),
                          _fmt("fwhm_y_m", 1e3), _fmt("localization_error_m", 1e3), f"{res.runtime_s:.3f}"))
         rep.table(
             "Quantitative Metrics Summary",
-            ["Algorithm", "SCR (dB)", "CNR (dB)", "SMR (dB)", "FWHM x (mm)", "FWHM y (mm)", "Loc Err (mm)", "Runtime (s)"],
+            ["Algorithm", "Peak over background (dB)", "CNR (dB)", "SMR (dB)", "FWHM x (mm)", "FWHM y (mm)", "Loc Err (mm)", "Runtime (s)"],
             rows,
         )
 
@@ -339,6 +380,8 @@ def generate_lab_report(
             fig.text(0.5, 0.5, _plain(f"{title}\nGenerated {stamp}"), ha="center", va="center", fontsize=13)
             pdf.savefig(fig)
         for fig in rep.figures:
+            if poor:
+                fig.text(0.5, 1.02, "NOT SUPPORTED", ha="center", color="#b91c1c", fontsize=14, weight="bold")
             pdf.savefig(fig, bbox_inches="tight")
 
     page = f"""<!DOCTYPE html>
@@ -361,6 +404,7 @@ def generate_lab_report(
 </style>
 </head>
 <body>
+{f'<p style="background:#b91c1c;color:#fff;padding:12px 16px;font-weight:700">{NOT_GOOD}</p>' if poor else ""}
 <header>
   <h1>{_e(title)}</h1>
   <p>Generated on {stamp} &bull; MWI Lab</p>

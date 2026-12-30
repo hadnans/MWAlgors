@@ -84,9 +84,14 @@ def run_rma(
     nx_a, ny_a = xs.size, ys.size
     ch_S = ds.get_channel_S()
     assert ch_S is not None
-    # Sort antennas explicitly into (ny_a, nx_a, Nf) grid order without silent transposition
-    sort_idx = np.lexsort((np.round(pos[:, 0], 6), np.round(pos[:, 1], 6)))
-    S_grid = ch_S[sort_idx, :].reshape(ny_a, nx_a, ds.n_freq)
+    # One reflection per antenna, stored in any order: sort the channels by the place of their antenna
+    # into (ny_a, nx_a, Nf).
+    pairs = np.arange(ch_S.shape[0])[:, None].repeat(2, axis=1) if ds.tx_rx_pairs is None else np.asarray(ds.tx_rx_pairs)
+    own = np.flatnonzero(pairs[:, 0] == pairs[:, 1])
+    if not np.array_equal(np.sort(pairs[own, 0]), np.arange(pos.shape[0])):
+        raise ValueError("RMA needs the reflection (Sii) of every antenna of the grid.")
+    place = np.round(pos[pairs[own, 0]], 6)
+    S_grid = ch_S[own[np.lexsort((place[:, 0], place[:, 1]))], :].reshape(ny_a, nx_a, ds.n_freq)
 
     dx_a = float(xs[1] - xs[0])
     dy_a = float(ys[1] - ys[0])

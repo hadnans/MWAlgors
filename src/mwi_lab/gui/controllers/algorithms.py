@@ -13,6 +13,9 @@ import json
 import numpy as np
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from mwi_lab.geometry.grid import finer_domain
+from mwi_lab.metrics.evidence import assess_evidence
+from mwi_lab.gui.error_box import show_problem
 from mwi_lab.gui.paths import remember_dir, start_path
 from mwi_lab.algorithms.registry import check_input
 from mwi_lab.core.compatibility import CompatibilityResult, check_algorithm_compatibility
@@ -24,7 +27,10 @@ from mwi_lab.geometry.grid import ImagingDomain
 from mwi_lab.pipelines.builder import execute_pipeline, save_pipeline, validate_pipeline
 from mwi_lab.pipelines.chain import ChainSession
 from mwi_lab.pipelines.quick import quick_image
-from mwi_lab.preprocessing.time_conversion import check_sweep
+from mwi_lab.pipelines.recipe import ALGO_PREFIX, Step
+from mwi_lab.preprocessing.frequency import crop_frequency_band
+from mwi_lab.preprocessing.propagation import MODELS_DISPERSION, background_model_of, check_dispersion, dispersion_input, is_dispersion_corrected
+from mwi_lab.preprocessing.time_conversion import AUTO_TIME_SETTINGS, auto_time, check_sweep, remake_time_signals
 
 from mwi_lab.gui.controllers._common import os_headless
 from mwi_lab.gui.errors import action_text, explain_error
@@ -63,6 +69,10 @@ class AlgorithmsController:
         return any(r.status == "running" and r.task_id == self._active_algo_task_id for r in self.tasks.records.values())
 
     def _refresh_run_bar(self) -> None:
+        self._show_run_state()
+        self._refresh_workbench_algorithm()
+
+    def _show_run_state(self) -> None:
         """Say on the page whether the selected algorithm can run now, and if not, why."""
         panel = self.algorithms_panel
         entry = self.registry.get(self._selected_algo_id())
@@ -125,31 +135,32 @@ class AlgorithmsController:
         self._refresh_run_bar()
         aid = self._selected_algo_id()
         lbl = self.algorithms_panel.lbl_compat
+        self.algorithms_panel.show_requirements(self.dataset, self.context_flags)
         if self.dataset is None or aid not in self.registry:
-            lbl.setText("Compatibility: Load a dataset first")
-            lbl.setToolTip("Load or generate a dataset to inspect compatibility rules.")
+            lbl.setText("Load a dataset first.")
+            lbl.setToolTip("")
             return
-        comp = check_algorithm_compatibility(self.registry[aid].manifest, self.dataset, context=self.context_flags)
+        comp = self._run_compatibility(self.registry[aid])
         if self.registry[aid].manifest.requires_calibration_standards:
-            lbl.setText("Compatibility: opens calibration dialog")
-            lbl.setToolTip("Run opens the calibration dialog, where the measured standards are chosen.")
+            lbl.setText("Run opens the calibration dialog.")
+            lbl.setToolTip("The measured standards are chosen there.")
             lbl.setProperty("severity", "Valid")
             lbl.style().unpolish(lbl)
             lbl.style().polish(lbl)
             return
-        txt = f"Compatibility: {comp.status}"
         if comp.reasons:
-            txt += f" ({'; '.join(comp.reasons)})"
+            txt = f"Does not fit this scan. {' '.join(comp.reasons)}"
             lbl.setProperty("severity", "Critical")
         elif comp.warnings:
-            txt += f" (Warnings: {'; '.join(comp.warnings)})"
+            txt = f"Can run on this scan. Note: {' '.join(comp.warnings)}"
             lbl.setProperty("severity", "Warning")
         else:
+            txt = "Can run on this scan."
             lbl.setProperty("severity", "Valid")
         lbl.style().unpolish(lbl)
         lbl.style().polish(lbl)
         lbl.setText(txt)
-        lbl.setToolTip("\n".join(comp.reasons or comp.warnings or ["Compatible"]))
+        lbl.setToolTip("The tab Needs lists every requirement.")
 
     def _current_domain(self) -> ImagingDomain:
         return self.geometry_panel.current_domain()
@@ -158,15 +169,53 @@ class AlgorithmsController:
         """Compute time-domain s(t) from S(f)/Δf via bandpass IFFT and commit to the active dataset."""
         if self.dataset is None or self.dataset.S is None or self.dataset.frequencies is None:
             return
-        from mwi_lab.preprocessing.time_conversion import sparam_to_time
-        ds_t = sparam_to_time(self.dataset, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
-        self._push_dataset_step(ds_t)
+        self._apply_steps(Step("to_time", dict(AUTO_TIME_SETTINGS)))
         self.state.status_message.emit("Auto-computed time-domain s(t) from S(f)/Δf (press Ctrl+Z to undo).")
 
-    def _time_domain_version(self, entry: Any) -> MWIDataset:
+    def _in_chosen_band(self, ds: MWIDataset, entry: Any) -> MWIDataset:
+        """`ds` limited to the bandwidth bar, with its time signals made again from that band."""
+        band = self.algorithms_panel.bandwidth.band()
+        if band is None or ds.S is None or ds.frequencies is None:
+            return ds
+        if ds.time_signals is not None:
+            return remake_time_signals(crop_frequency_band(ds, *band), ds)
+        return self._time_domain_version(entry, crop_frequency_band(ds, *band))
+
+    def _refresh_dispersion(self) -> None:
+        """Tell the run manager whether every imaging algorithm reads dispersion-corrected data."""
+        bar, ds = self.algorithms_panel.bandwidth, self.dataset
+        medium, problem = "", "Load a dataset first."
+        if ds is not None:
+            model = background_model_of(ds)
+            medium = str(getattr(model, "name", "") or "")
+            if ds.S is None:
+                problem = "Dispersion correction needs frequency-domain S-parameters."
+            elif is_dispersion_corrected(ds):
+                problem = "The loaded data is already corrected (Tissue & Physics)."
+            else:
+                problem = "" if model is not None else "Set the medium first: Tissue & Physics, My Setup, Apply to data."
+        bar.set_dispersion(medium, problem)
+        gain = float(self.tissue_panel.sp_maxgain.value())
+        self.experiment_mgr.prepare = (
+            (lambda data, aid: dispersion_input(data, aid, gain)) if bar.dispersion_on() else None
+        )
+
+    def _on_band_changed(self) -> None:
+        """Make the image again when the bar or the dispersion switch changes, once there is an image to update."""
+        self._refresh_dispersion()
+        entry = self.registry.get(self._selected_algo_id())
+        if (
+            self.algorithms_panel.bandwidth.chk_live.isChecked()
+            and self.last_result is not None
+            and entry is not None
+            and entry.kind == "image"
+        ):
+            self._on_run_algorithm()
+
+    def _time_domain_version(self, entry: Any, ds: MWIDataset | None = None) -> MWIDataset:
         """The active dataset, converted to time signals when `entry` needs them. Nothing is committed."""
-        assert self.dataset is not None
-        ds = self.dataset
+        ds = ds if ds is not None else self.dataset
+        assert ds is not None
         if (
             entry is not None
             and entry.manifest.requires_domain == "time"
@@ -174,14 +223,13 @@ class AlgorithmsController:
             and ds.S is not None
             and ds.frequencies is not None
         ):
-            from mwi_lab.preprocessing.time_conversion import sparam_to_time
-            return sparam_to_time(ds, mode="bandpass", pad_factor=4, window="hann", keep_complex=True)
+            return auto_time(ds)
         return ds
 
     def _ensure_time_domain_if_needed(self, entry: Any) -> MWIDataset:
         ds = self._time_domain_version(entry)
         if ds is not self.dataset:
-            self._push_dataset_step(ds)
+            self._push_dataset_step(ds, [Step("to_time", dict(AUTO_TIME_SETTINGS))])
             self.state.status_message.emit(f"Auto-computed s(t) from S(f)/Δf for {entry.manifest.name}.")
         return ds
 
@@ -198,7 +246,7 @@ class AlgorithmsController:
             params = json.loads(self.algorithms_panel.txt_params.toPlainText() or "{}")
         except Exception as exc:  # noqa: BLE001
             if not os_headless():
-                QMessageBox.warning(self, "Invalid Parameters JSON", str(exc))
+                show_problem(self, "Invalid Parameters JSON", str(exc))
             return
 
         entry = self.registry.get(aid)
@@ -217,10 +265,26 @@ class AlgorithmsController:
         if entry is not None and entry.kind != "image":
             self._run_non_image_algorithm(aid, params)
             return
+        try:
+            ds = self._in_chosen_band(ds, entry)
+        except ValueError as exc:
+            self._show_error("Bandwidth", str(exc))
+            return
+        gain = self.tissue_panel.sp_maxgain.value() if self.algorithms_panel.bandwidth.dispersion_on() else None
+        if gain is not None and aid not in MODELS_DISPERSION:
+            try:
+                check_dispersion(ds)
+            except ValueError as exc:
+                self._show_error("Correct dispersion", str(exc))
+                return
+        band = self.algorithms_panel.bandwidth.band()
+        full_hash = self.state.dataset_hash()
         domain = self._current_domain()
         ctx = dict(self.context_flags)
         cache_key = (
-            self.state.dataset_hash(),
+            full_hash,
+            band,
+            gain,
             aid,
             json.dumps(params, sort_keys=True, default=str),
             f"{domain.x_range}:{domain.y_range}:{domain.z_range}:{domain.nx}:{domain.ny}:{domain.nz}:{domain.phantom_radius_m}",
@@ -234,11 +298,19 @@ class AlgorithmsController:
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
 
-        def _task() -> Any:
-            return self.experiment_mgr.run_and_record(ds, domain, aid, params=params, context=ctx)
+        def _task(task_context: Any = None) -> Any:
+            rec = self.experiment_mgr.run_and_record(ds, domain, aid, params=params, context=ctx, task_context=task_context)
+            fine = finer_domain(domain, rec.result.runtime_s)
+            if fine is not None:
+                self.experiment_mgr.records.remove(rec)
+                rec = self.experiment_mgr.run_and_record(ds, fine, aid, params=params, context=ctx, task_context=task_context)
+            return rec
 
         def _done(rec: Any) -> None:
             self.algorithms_panel.btn_cancel.setEnabled(False)
+            if band is not None:  # made from the active data, so it is not stale
+                rec.result.metadata.update(dataset_hash=full_hash, band_hz=list(band))
+                rec.result.warnings.append(f"Bandwidth used: {band[0]/1e9:.2f} to {band[1]/1e9:.2f} GHz.")
             self._algo_cache[cache_key] = rec
             self._apply_algo_record(rec, ds)
             self._show_algorithms_page()
@@ -254,9 +326,17 @@ class AlgorithmsController:
     def _on_quick_image(self) -> None:
         """One click from data to picture, as a single undo step."""
         if self.dataset is None:
+            self._picture_after_import = True
             self._on_load_single_file()
-            return
+            if self.dataset is None:  # cancelled, or a set is still being assembled: _report_assembly goes on then
+                self._picture_after_import = self._assembling
+                return
+            self._picture_after_import = False
         original = ds = self.dataset
+        steps: list[Step] = []
+        if self.algorithms_panel.bandwidth.band() is not None and ds.frequencies is not None:
+            bar = self.algorithms_panel.bandwidth
+            bar.set_band(float(ds.frequencies.min()), float(ds.frequencies.max()))  # Quick Image uses all of it
         if ds.antenna_positions is None:
             if os_headless():
                 self._show_error("Quick Image", "Quick Image needs antenna positions, and none are loaded.")
@@ -265,24 +345,37 @@ class AlgorithmsController:
             dlg = ImportScanDialog(parent=self, layout_only=True, n_antennas=n_antennas_of(ds), last_positions=last)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
-            ds = ds.copy()
-            ds.antenna_positions = np.asarray(dlg.values()["positions"], dtype=np.float64)
-            ds.processing_history.append("set_antenna_positions(quick image)")
+            steps.append(Step("positions", {"positions": np.asarray(dlg.values()["positions"], dtype=float).tolist()}))
+            try:
+                ds = self.recipe_runner.apply(ds, steps[0])
+            except ValueError as exc:
+                self._show_error("Quick Image", str(exc))
+                return
             self.geometry_panel.auto_fit(ds)
         domain = self._current_domain()
         ctx = dict(self.context_flags)
 
-        def _task() -> Any:
-            return quick_image(ds, self.registry, self.experiment_mgr, domain, ctx)
+        def _task(task_context: Any = None) -> Any:
+            from mwi_lab.pipelines.auto_image import auto_image
+
+            auto = auto_image(ds, self.registry, self.experiment_mgr, domain, ctx, task_context=task_context)
+            notes = list(auto.reasons) + list(auto.advice)
+            return auto.dataset, auto.record, notes
 
         def _done(out: Any) -> None:
             self.algorithms_panel.btn_cancel.setEnabled(False)
             prepared, rec, notes = out
             if prepared is not original:
-                self._push_dataset_step(prepared)
+                added = prepared.processing_history[len(ds.processing_history):]
+                if any("subtract" in h for h in added):
+                    steps.append(Step("subtract", {"mode": "empty_reference"}))
+                if any("to_time(" in h for h in added):
+                    steps.append(Step("to_time", dict(AUTO_TIME_SETTINGS)))
+                self.state.know_hash(prepared, rec.result.metadata["dataset_hash"])
+                self._push_dataset_step(prepared, steps)
             self._apply_algo_record(rec, prepared)
             self.algorithms_panel.set_run_notes(notes)
-            self._show_algorithms_page()
+            self._goto_page("workbench.recipe")  # the largest picture
             self.state.status_message.emit("Quick Image is ready.")
 
         self.algorithms_panel.btn_cancel.setEnabled(True)
@@ -292,6 +385,9 @@ class AlgorithmsController:
         self._refresh_run_bar()
 
     def _show_algorithms_page(self) -> None:
+        if self._on_workbench():  # the image is on that page too
+            self.workbench_panel.tabs.setCurrentIndex(0)
+            return
         idx = self.stack.indexOf(self.algorithms_panel)
         if idx >= 0:
             self.tabs.setCurrentIndex(idx)
@@ -308,7 +404,7 @@ class AlgorithmsController:
         if entry.kind == "unavailable":
             msg = f"{entry.manifest.name}: {entry.manifest.implementation_status}"
             self.state.status_message.emit(msg)
-            self._show_error("Not runnable here", msg + "\n\n" + self.algorithms_panel.txt_req.toPlainText())
+            self._show_error("Not runnable here", msg + "\n\n" + self.algorithms_panel.req_list.text())
             return
         ds = self.dataset
         assert ds is not None
@@ -328,13 +424,16 @@ class AlgorithmsController:
         def _done(out: Any) -> None:
             self.algorithms_panel.btn_cancel.setEnabled(False)
             if entry.kind == "transform" and isinstance(out, MWIDataset):
-                self._push_dataset_step(out)
+                self._push_dataset_step(out, [Step(ALGO_PREFIX + aid, dict(params))])
                 self.state.status_message.emit(f"Applied {aid}: dataset updated ({len(out.processing_history)} steps)")
             elif entry.kind == "analysis" and isinstance(out, dict):
                 self.algorithms_panel.show_analysis(out)
                 self.state.status_message.emit(f"{aid}: analysis ready")
             elif isinstance(out, ReconstructionResult):
+                made_from = (last.metadata or {}).get("dataset_hash") if last is not None else None
                 stamp_result(out, ds, domain)
+                if made_from is not None:  # improving an old image does not make it up to date
+                    out.metadata["dataset_hash"] = made_from
                 self.last_result = out
                 self._update_result_buttons(True)
                 self._redraw_image()
@@ -347,12 +446,28 @@ class AlgorithmsController:
         )
         self._refresh_run_bar()
 
+    def _grade_picture(self, result: Any, ds: MWIDataset, domain: Any = None) -> None:
+        """Every 2-D picture says whether the paths agree on its spot (`metrics/evidence.py`)."""
+        if "evidence" in result.metadata or result.grid_z is not None and len(result.grid_z) > 1:
+            return
+        try:
+            found = assess_evidence(ds, domain or self._current_domain(), eps_confirmed=bool(ds.metadata.get("eps_confirmed")), scrambles=200)
+        except Exception:  # noqa: BLE001 - no frequency data or no positions: the picture stays ungraded
+            return
+        result.metadata["evidence"] = found.as_dict()
+
     def _apply_algo_record(self, rec: Any, ds: MWIDataset) -> None:
+        ds_now = self.dataset
+        if ds_now is not None and ds_now.frequencies is not None and ds_now.frequencies.size > 1:
+            span = float(np.ptp(ds_now.frequencies))
+            self.algorithms_panel.best_width_m = ds_now.propagation_velocity / (2 * span) if span > 0 else 0.0
+        self._grade_picture(rec.result, ds)
         notes = list(rec.result.warnings)
         img = rec.result.normalized_image
         if img is not None and not np.any(img):
             notes.append("The image is empty: nothing was found with these settings.")
         self.algorithms_panel.set_run_notes(notes)
+        self._settings_dirty = False
         self.state.set_result(rec.result, rec.metrics)
         self._update_result_buttons(True)
         gt_xy: list[tuple[float, float]] = []
@@ -361,6 +476,8 @@ class AlgorithmsController:
         self.algorithms_panel.redraw_image(self.last_result, ground_truth_xy=gt_xy)
         self.algorithms_panel.show_metrics(rec.metrics)
         self.comparison_panel.refresh_history(self.experiment_mgr.records)
+        self.algorithms_panel.strip.set_records(self.experiment_mgr.records)
+        self._refresh_stepper()
         if getattr(self.algorithms_panel, "chk_multi_window", None) is not None and self.algorithms_panel.chk_multi_window.isChecked():
             self._on_popout_result_window(result=rec.result, metrics=rec.metrics)
 
@@ -379,7 +496,9 @@ class AlgorithmsController:
         self._result_windows = []
 
     def _on_cancel_algorithm(self) -> None:
-        if self._active_algo_task_id is not None:
+        if self._active_algo_task_id is None:
+            self.tasks.cancel_all()  # Esc also stops the other background computations
+        else:
             self.tasks.cancel(self._active_algo_task_id)
             self.algorithms_panel.btn_cancel.setEnabled(False)
             self.algorithms_panel.btn_cancel_main.setEnabled(False)
@@ -390,6 +509,7 @@ class AlgorithmsController:
         if self.dataset and self.dataset.ground_truth and isinstance(self.dataset.ground_truth.get("targets"), list):
             gt_xy = [(float(t["x"]), float(t["y"])) for t in self.dataset.ground_truth["targets"] if "x" in t and "y" in t]
         self.algorithms_panel.redraw_image(self.last_result, ground_truth_xy=gt_xy)
+        self._refresh_stepper()  # also shows or hides the out-of-date note
 
     def _on_popout_result_window(
         self,
@@ -536,7 +656,10 @@ class AlgorithmsController:
             except Exception as exc:  # noqa: BLE001
                 self._show_error("Next step", str(exc))
                 return
-            self._push_dataset_step(session.dataset)
+            self._push_dataset_step(session.dataset, [
+                Step("to_time" if s.op_name == "sparam_to_time" else ALGO_PREFIX + s.op_name, dict(s.params))
+                for s in session.stages
+            ])
             return
         self._on_chain_run(aid, session)
 
@@ -562,6 +685,13 @@ class AlgorithmsController:
         ds = self.dataset
         domain = self._current_domain()
         ctx = dict(self.context_flags)
+        active_hash = self.state.dataset_hash()
+        if self.experiment_mgr.prepare is not None:
+            try:
+                ds = self.experiment_mgr.prepare(ds, "pipeline")
+            except ValueError as exc:
+                self._show_error("Correct dispersion", str(exc))
+                return
 
         def _task() -> Any:
             return execute_pipeline(p, ds, domain, self.registry, context=ctx)
@@ -569,6 +699,7 @@ class AlgorithmsController:
         def _done(out: Any) -> None:
             fused, branches, rep = out
             self._pipeline_done = True
+            fused.metadata["dataset_hash"] = active_hash  # made from the active data, so it is not stale
             self.last_result = fused
             self._update_result_buttons(True)
             self._redraw_image()

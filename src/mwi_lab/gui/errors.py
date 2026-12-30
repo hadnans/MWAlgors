@@ -125,32 +125,38 @@ def enable_faulthandler(log_dir: Optional[Path] = None) -> Path:
 
 def _create_and_show_dialog(text: str, title: str = "Unexpected Error") -> None:
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import (
-        QApplication,
-        QDialog,
-        QHBoxLayout,
-        QLabel,
-        QPlainTextEdit,
-        QPushButton,
-        QVBoxLayout,
-    )
+    from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout
 
     app = QApplication.instance()
     if app is None:
         return
-    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
-    summary = lines[-1][:320] if lines else "An unexpected error occurred."
+    heading, summary, _action = explain_error(text)
+    if len(summary) > 320:
+        summary = summary[:319] + "…"
+
+    from mwi_lab.gui.dialog_kit import dialog_head
+    from mwi_lab.gui.theme.windows import style_window
+    from mwi_lab.gui.widgets import make_primary_button, make_secondary_button
 
     dlg = QDialog()
+    style_window(dlg)
     dlg.setWindowTitle(title)
     dlg.setModal(False)
     dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    dlg.resize(620, 220)
+    dlg.resize(600, 190)
 
     lay = QVBoxLayout(dlg)
-    lbl = QLabel(f"{summary}\n\nDetails were logged to logs/mwi_lab.log.")
+    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setSpacing(10)
+    lay.addWidget(dialog_head("alert-triangle", heading, "The app keeps running. If something looks odd afterwards, save the session and restart."))
+    lbl = QLabel(summary)
     lbl.setWordWrap(True)
+    lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     lay.addWidget(lbl)
+    where = QLabel(f"The details are also in {default_log_dir() / 'mwi_lab.log'}.")
+    where.setProperty("role", "muted")
+    where.setWordWrap(True)
+    lay.addWidget(where)
 
     tb_box = QPlainTextEdit()
     tb_box.setReadOnly(True)
@@ -160,9 +166,9 @@ def _create_and_show_dialog(text: str, title: str = "Unexpected Error") -> None:
     lay.addWidget(tb_box, 1)
 
     row = QHBoxLayout()
-    btn_toggle = QPushButton("Show Details")
-    btn_copy = QPushButton("Copy Details")
-    btn_close = QPushButton("Dismiss")
+    btn_toggle = make_secondary_button("Show details")
+    btn_copy = make_secondary_button("Copy details")
+    btn_close = make_primary_button("Close")
     row.addWidget(btn_toggle)
     row.addWidget(btn_copy)
     row.addStretch(1)
@@ -172,8 +178,8 @@ def _create_and_show_dialog(text: str, title: str = "Unexpected Error") -> None:
     def _toggle() -> None:
         vis = not tb_box.isVisible()
         tb_box.setVisible(vis)
-        btn_toggle.setText("Hide Details" if vis else "Show Details")
-        dlg.resize(620, 420 if vis else 220)
+        btn_toggle.setText("Hide details" if vis else "Show details")
+        dlg.resize(600, 420 if vis else 190)
 
     def _copy() -> None:
         cb = QApplication.clipboard()

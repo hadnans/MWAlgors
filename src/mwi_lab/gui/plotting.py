@@ -15,14 +15,16 @@ Provides:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import html
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QAction, QCursor, QKeyEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QCursor, QFont, QFontMetrics, QKeyEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QApplication,
     QBoxLayout,
     QFileDialog,
@@ -47,6 +49,11 @@ from scipy.signal import find_peaks
 
 from mwi_lab import C0
 
+from mwi_lab.gui.markers import CHIP_GAP_PX, GRAB_PX, ImageCursor, Marker
+from mwi_lab.gui.widgets import ElidedLabel
+from mwi_lab.gui.theme import set_icon
+from mwi_lab.gui.theme.active import color as role
+from mwi_lab.gui.theme.active import readable
 from mwi_lab.gui.paths import remember_dir, start_path
 
 MARKER_COLORS = ["#f5c542", "#ff6b9a", "#4dd4ac", "#9c8cff", "#ff9f43", "#56ccf2", "#a3e635", "#f472b6", "#38bdf8", "#fb7185"]
@@ -156,7 +163,7 @@ class FloatingLegendWindow(QFrame):
         self.owner = owner
         self._grab = None  # cursor offset inside the box while it is being dragged
         self.setCursor(Qt.CursorShape.SizeAllCursor)
-        self.setWindowTitle(f"Legend — {owner.getPlotItem().titleLabel.text or 'Plot'}")
+        self.setWindowTitle(f"Legend — {owner.plot_name()}")
         self.setMinimumWidth(190)
         self.setFrameShape(QFrame.Shape.StyledPanel)
         lay = QVBoxLayout(self)
@@ -167,7 +174,7 @@ class FloatingLegendWindow(QFrame):
         self._items_lay.setContentsMargins(0, 0, 0, 0)
         self._items_lay.setSpacing(4)
         lay.addWidget(self._items_host)
-        btn_dock = QPushButton("Dock Back Inside Plot", self)
+        btn_dock = QPushButton("Back to the plot", self)
         btn_dock.clicked.connect(owner.dock_legend)
         lay.addWidget(btn_dock)
 
@@ -182,7 +189,7 @@ class FloatingLegendWindow(QFrame):
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(6)
             swatch = QLabel("━━")
-            swatch.setStyleSheet(f"color: {c.color}; font-weight: bold;")
+            swatch.setStyleSheet(f"color: {readable(c.color)}; font-weight: bold;")
             cb = QCheckBox(name)
             cb.setChecked(c.visible)
             cb.toggled.connect(lambda on, n=name: self.owner.set_curve_visible(n, on))
@@ -261,54 +268,16 @@ class _Curve:
     color: str
     width: float = 1.8
     visible: bool = True
+    _sorted: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = field(default=None, repr=False)
 
-
-class Marker:
-    """One vertical cursor with a coloured sample dot and text readout."""
-
-    def __init__(self, owner: "MarkerPlotWidget", marker_id: int, x_pos: float, color: str) -> None:
-        self.owner = owner
-        self.marker_id = marker_id
-        self.color = color
-        self.line = pg.InfiniteLine(
-            pos=x_pos,
-            angle=90,
-            movable=True,
-            pen=pg.mkPen(color, width=1.6, style=Qt.PenStyle.DashLine),
-        )
-        self.dot = pg.ScatterPlotItem(
-            size=9,
-            brush=pg.mkBrush(color),
-            pen=pg.mkPen("#FFFFFF", width=1.2),
-        )
-        self.label = pg.TextItem(anchor=(0, 0), color=color, fill=pg.mkBrush(17, 22, 29, 215), border=pg.mkPen(color, width=1))
-        f = self.label.textItem.font()
-        f.setPointSizeF(8.5)
-        self.label.setFont(f)
-        self.label.setZValue(60)
-        self.line.sigPositionChanged.connect(self._moved)
-        self.line.sigPositionChangeFinished.connect(self._move_finished)
-
-    def _moved(self) -> None:
-        self.owner._on_marker_moved(self)
-
-    def _move_finished(self) -> None:
-        if self.owner.snap_to_samples:
-            self.owner._snap_marker(self)
-
-    def set_color(self, color: str) -> None:
-        self.color = color
-        self.line.setPen(pg.mkPen(color, width=1.6, style=Qt.PenStyle.DashLine))
-        self.dot.setBrush(pg.mkBrush(color))
-        self.label.setColor(color)
-        self.owner._update_label(self)
-        self.owner.markers_changed.emit()
-
-    @property
-    def x(self) -> float:
-        """Marker position in data units (handles a logarithmic x-axis)."""
-        v = float(self.line.value())
-        return float(10.0 ** v) if self.owner.log_x else v
+    def finite_sorted(self) -> tuple[np.ndarray, np.ndarray]:
+        """Finite samples in x order, kept until new data arrives (a drag asks for them on every move)."""
+        if self._sorted is None or self._sorted[0] is not self.x or self._sorted[1] is not self.y:
+            ok = np.isfinite(self.x) & np.isfinite(self.y)
+            xs, ys = self.x[ok], self.y[ok]
+            order = np.argsort(xs, kind="stable")
+            self._sorted = (self.x, self.y, xs[order], ys[order])
+        return self._sorted[2], self._sorted[3]
 
 
 class _DetachedPlaceholder(QFrame):
@@ -331,7 +300,7 @@ class _DetachedPlaceholder(QFrame):
         row.setSpacing(8)
         btn_focus = QPushButton("Bring to Front")
         btn_focus.clicked.connect(on_focus)
-        btn_dock = QPushButton("Dock Back Here")
+        btn_dock = QPushButton("Back to the page")
         btn_dock.setProperty("variant", "primary")
         btn_dock.clicked.connect(on_dock)
         row.addStretch(1)
@@ -368,18 +337,24 @@ class FloatingPlotWindow(QMainWindow):
         spacer.setSizePolicy(spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred)
         tb.addWidget(spacer)
 
-        self.btn_ontop = QPushButton("Stay on Top")
+        self.btn_ontop = QPushButton(" Stay on top")
         self.btn_ontop.setCheckable(True)
+        self.btn_ontop.setToolTip("Keep this window in front of all others.")
+        set_icon(self.btn_ontop, "pin", "text", "accent_fg")
         self.btn_ontop.toggled.connect(self._toggle_on_top)
         tb.addWidget(self.btn_ontop)
 
-        self.btn_fs = QPushButton("Fullscreen (F11)")
+        self.btn_fs = QPushButton(" Full screen")
         self.btn_fs.setCheckable(True)
+        self.btn_fs.setToolTip("Fill the screen (F11). Esc goes back.")
+        set_icon(self.btn_fs, "maximize", "text", "accent_fg")
         self.btn_fs.clicked.connect(self.toggle_fullscreen)
         tb.addWidget(self.btn_fs)
 
-        self.btn_dock = QPushButton("Dock Back")
+        self.btn_dock = QPushButton(" Back to the page")
         self.btn_dock.setProperty("variant", "primary")
+        self.btn_dock.setToolTip("Close this window and put the plot back where it was.")
+        set_icon(self.btn_dock, "minimize", "accent_text")
         self.btn_dock.clicked.connect(self.close)
         tb.addWidget(self.btn_dock)
 
@@ -472,18 +447,14 @@ class PlotDetachController:
             self._install_corner_buttons()
 
     def _install_corner_buttons(self) -> None:
+        from mwi_lab.gui.shell.plot_toolbar import dress_plot_button  # lazy: avoids import cycle
+
         self._btn_pop = _DragDetachButton(self.toggle_detach, self._pop_at_cursor, self.target)
-        self._btn_pop.setObjectName("PlotCornerBtn")
-        self._btn_pop.setText("↗")
-        self._btn_pop.setToolTip("Pop out plot (or drag out onto another monitor)")
+        dress_plot_button(self._btn_pop, "external-link", "Pop out plot (or drag out onto another monitor)")
         self._btn_pop.setCursor(Qt.CursorShape.SizeAllCursor)
-        self._btn_pop.setFixedSize(26, 22)
 
         self._btn_fs = QToolButton(self.target)
-        self._btn_fs.setObjectName("PlotCornerBtn")
-        self._btn_fs.setText("⛶")
-        self._btn_fs.setToolTip("Fullscreen plot (F11)")
-        self._btn_fs.setFixedSize(26, 22)
+        dress_plot_button(self._btn_fs, "maximize", "Fullscreen plot (F11)")
         self._btn_fs.clicked.connect(self.toggle_fullscreen)
 
         self._btn_pop.raise_()
@@ -496,8 +467,8 @@ class PlotDetachController:
         w = self.target.width()
         if w < 80:
             return
-        self._btn_fs.move(w - 32, 6)
-        self._btn_pop.move(w - 62, 6)
+        self._btn_fs.move(w - 32, 2)
+        self._btn_pop.move(w - 58, 2)
         self._btn_fs.raise_()
         self._btn_pop.raise_()
 
@@ -577,7 +548,7 @@ class PlotDetachController:
         self.target.show()
         self._floating = win
         if self._btn_pop is not None:
-            self._btn_pop.setText("↙")
+            set_icon(self._btn_pop, "minimize", "text_muted", "accent_fg")
             self._btn_pop.setToolTip("Dock plot back into main workspace")
 
         if fullscreen:
@@ -625,7 +596,7 @@ class PlotDetachController:
             ph.deleteLater()
         self.target.show()
         if self._btn_pop is not None:
-            self._btn_pop.setText("↗")
+            set_icon(self._btn_pop, "external-link", "text_muted", "accent_fg")
             self._btn_pop.setToolTip("Pop out plot (or drag out onto another monitor)")
         if win is not None:
             win.close()
@@ -658,6 +629,9 @@ def make_plot_detachable(widget: QWidget, title: str = "Plot") -> PlotDetachCont
     return ctrl
 
 
+_NO_SI_PREFIX = ("dB", "GHz", "ns", "ps", "mm", "deg", "°", "%")
+
+
 class MarkerPlotWidget(pg.PlotWidget):
     """Reusable PlotWidget with crosshair, persistent & auto markers, region selection, and linking."""
 
@@ -675,9 +649,12 @@ class MarkerPlotWidget(pg.PlotWidget):
         y_label: str = "",
         x_unit: str = "",
         y_unit: str = "",
+        name: str = "",  # what windows and lists call the plot when a title above the curves would only repeat the card's
     ) -> None:
         super().__init__(parent=parent)
         self.x_unit, self.y_unit = x_unit, y_unit
+        self._name = name
+        self._title = ""
         self.velocity_m_s: float = C0
         self.snap_to_samples: bool = True
         self.crosshair_enabled: bool = True
@@ -719,11 +696,21 @@ class MarkerPlotWidget(pg.PlotWidget):
         self.legend.setZValue(90)
         self.legend.sigSampleClicked.connect(self._on_legend_sample_clicked)
         self.legend_position: str = "top-right"
+        self._legend_auto = True  # until the user picks a corner
+        self._legend_timer = QTimer(self)  # after the curves have their final range
+        self._legend_timer.setSingleShot(True)
+        self._legend_timer.setInterval(40)
+        self._legend_timer.timeout.connect(self._find_legend_corner)
         self.legend.setVisible(False)  # shown once a curve exists
 
         self._curves: dict[str, _Curve] = {}
         self.markers: list[Marker] = []
         self._next_id = 1
+        self._changed_timer = QTimer(self)  # while a marker is dragged, tables follow at 20 Hz and not on every move
+        self._changed_timer.setSingleShot(True)
+        self._changed_timer.setInterval(50)
+        self._changed_timer.timeout.connect(self.markers_changed)
+        self._follows_drag = False  # a linked plot is dragging this plot's marker
 
         # Crosshair lines + compact readout chip
         self._ch_v = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen("#94A3B8", width=1.0, style=Qt.PenStyle.DotLine))
@@ -742,20 +729,82 @@ class MarkerPlotWidget(pg.PlotWidget):
         self.scene().sigMouseClicked.connect(self._on_scene_click)
         self.scene().sigMouseMoved.connect(self._on_mouse_moved)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._detach = PlotDetachController(self, title=title or x_label or "Plot", corner_buttons=True)
+        self._detach = PlotDetachController(self, title=name or title or x_label or "Plot", corner_buttons=True)
         self._install_menu()
         from mwi_lab.gui.shell.plot_toolbar import install_plot_toolbar  # lazy: avoids import cycle
 
         self.plot_toolbar = install_plot_toolbar(self, overlay=True)
         self.destroyed.connect(self._on_destroyed)
 
+    def plot_name(self) -> str:
+        return self._name or self._title or "Plot"
+
+    def setTitle(self, title: Optional[str] = None, **args: Any) -> None:  # noqa: N802 - pyqtgraph API
+        self._title = title or ""
+        self.getPlotItem().setTitle(title, **args)
+        self._place_toolbar()
+
+    def setLabel(self, axis: str, text: Optional[str] = None, units: Optional[str] = None, **args: Any) -> None:  # noqa: N802
+        """No 'ndB' or 'kGHz', and no '(x0.001)' beside a plain number."""
+        self.getAxis(axis).enableAutoSIPrefix(bool(units) and units not in _NO_SI_PREFIX)
+        if axis in ("bottom", "left"):  # markers say the unit the axis shows, also after a relabel
+            setattr(self, "x_unit" if axis == "bottom" else "y_unit", units or "")
+        self.getPlotItem().setLabel(axis, text=text, units=units, **args)
+
+    def _place_toolbar(self) -> None:
+        """Put the toolbar in the corner and end the title before it."""
+        item = self.getPlotItem()
+        if item is None or not hasattr(self, "plot_toolbar"):  # a closed plot is resized once more
+            return
+        label = item.titleLabel
+        if self._title and label.text != self._title:
+            label.setText(self._title)  # the toolbar hides buttons for a long title first
+        self.plot_toolbar.reposition()
+        if self._title:
+            room = self.plot_toolbar.x() - max(48, self.getAxis("left").width()) - 8
+            font = QFont(label.item.font())
+            font.setPointSize(11)
+            short = QFontMetrics(font).elidedText(self._title, Qt.TextElideMode.ElideRight, int(room))
+            if 2 * len(short) < len(self._title):  # not worth reading; the axes still say what is drawn
+                short = ""
+            if short != self._title:
+                label.setText(short)
+                self.plot_toolbar.reposition()
+            label.setToolTip(self._title if short != self._title else "")
+
+    def set_hint(self, text: str) -> None:
+        """The sentence shown while the plot has no curve."""
+        self._hint_text = text
+        self._show_hint()
+
+    def _show_hint(self) -> None:
+        hint = getattr(self, "lbl_empty", None)
+        if hint is None:
+            hint = self.lbl_empty = QLabel(self)
+            hint.setProperty("role", "muted")
+            hint.setWordWrap(True)
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        hint.setText(getattr(self, "_hint_text", "Nothing to show yet."))
+        hint.setGeometry(self.width() // 8, self.height() // 2 - 30, 3 * self.width() // 4, 60)
+        hint.setVisible(not getattr(self, "_curves", None))
+
     def resizeEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
+        self._show_hint()
         super().resizeEvent(ev)
         if hasattr(self, "_detach"):
             self._detach.position_corner_buttons()
         if hasattr(self, "plot_toolbar"):
-            self.plot_toolbar.reposition()
+            self._place_toolbar()
             self.plot_toolbar.sync_state()
+            self._name_legend_entries()
+            self._legend_timer.start()
+
+    def close(self) -> None:
+        self._legend_timer.stop()
+        for m in self.markers:
+            m.stop_animations()  # pyqtgraph drops the plot item here
+        super().close()
 
     def pop_out(self, fullscreen: bool = False) -> None:
         self._detach.pop_out(fullscreen=fullscreen)
@@ -795,7 +844,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         existing = self._curves.get(name)
         if existing is not None:
             col = color or existing.color
-            pen = pg.mkPen(col, width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(col, width=width * self._line_width_scale)
+            pen = pg.mkPen(readable(col), width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(readable(col), width=width * self._line_width_scale)
             existing.x = x_full
             existing.y = y_full
             existing.color = col
@@ -806,18 +855,73 @@ class MarkerPlotWidget(pg.PlotWidget):
             return existing.item
 
         col = color or CURVE_COLORS[len(self._curves) % len(CURVE_COLORS)]
-        pen = pg.mkPen(col, width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(col, width=width * self._line_width_scale)
+        pen = pg.mkPen(readable(col), width=width * self._line_width_scale, style=style) if style is not None else pg.mkPen(readable(col), width=width * self._line_width_scale)
         item = self.plot(x_draw, y_draw, pen=pen, name=name)
         self._curves[name] = _Curve(name=name, x=x_full, y=y_full, item=item, color=col, width=width)
+        self._show_hint()
         if self.legend is not None:
             self.legend.setColumnCount(_auto_legend_columns(len(self._curves)))
+            self._name_legend_entries()
             self.legend.setVisible(self.legend_position not in ("hidden", "floating"))
+            self._legend_timer.start()
         if self._floating_legend is not None:
             self._floating_legend.rebuild()
         self._refresh_labels()
         return item
 
     # ---- legend ----
+    def _name_legend_entries(self) -> None:
+        """Leave out what all names share, and the start of a name too long for the plot; its end tells curves apart."""
+        if self.legend is None or not self._curves:
+            return
+        short = short_curve_names(list(self._curves))
+        per_column = (self.width() - 110) / _auto_legend_columns(len(self._curves)) - 40  # without the axis and the swatch
+        limit = max(10, int(per_column / QFontMetrics(QFont(self.font().family(), 9)).averageCharWidth()))
+        changed = False
+        for sample, label in self.legend.items:
+            name = next((n for n, c in self._curves.items() if c.item is sample.item), None)
+            if name is None:
+                continue
+            text = short[name] if len(short[name]) <= limit else "…" + short[name][1 - limit:]
+            if label.text != text:
+                label.setText(text)
+                changed = True
+        if changed:  # the box was made for the old names, and only grows by itself
+            for _sample, label in self.legend.items:
+                label.resize(label.minimumSize())
+            self.legend.updateSize()
+            if self.legend_position not in ("hidden", "floating"):
+                self._anchor_legend(self.legend_position)
+
+    def _find_legend_corner(self) -> None:
+        """Move the legend to the corner where it covers least of the curves."""
+        item = self.getPlotItem()
+        if item is None or not self._legend_auto or self.legend is None or not self.legend.isVisible() or not self._curves:
+            return
+        item.vb.updateAutoRange()
+        area, box = item.vb.sceneBoundingRect(), self.legend.sceneBoundingRect()
+        (x0, x1), (y0, y1) = item.vb.viewRange()
+        if area.width() < 1 or area.height() < 1 or x1 <= x0 or y1 <= y0:
+            return
+        left, right = area.left() + 10, area.right() - 10 - box.width()
+        top, bottom = area.top() + 10, area.bottom() - 30 - box.height()
+        corners = {"top-right": (right, top), "top-left": (left, top), "bottom-right": (right, bottom), "bottom-left": (left, bottom)}
+        covered = dict.fromkeys(corners, 0.0)
+        for curve in self._curves.values():
+            x, y = curve.item.getData()
+            if not curve.visible or x is None or len(x) < 2:
+                continue
+            at = np.linspace(0, len(x) - 1, 400)  # a line between two far points can cross the box too
+            px = area.left() + (np.interp(at, np.arange(len(x)), x) - x0) / (x1 - x0) * area.width()
+            py = area.bottom() - (np.interp(at, np.arange(len(y)), y) - y0) / (y1 - y0) * area.height()
+            for name, (cx, cy) in corners.items():
+                covered[name] += float(np.mean((px >= cx) & (px <= cx + box.width()) & (py >= cy) & (py <= cy + box.height())))
+        best = min(covered, key=covered.__getitem__)
+        if covered[best] < covered.get(self.legend_position, np.inf) - 0.02:  # no jump for next to nothing
+            self.legend_position = best
+            self._anchor_legend(best)
+            self._layout_marker_labels()
+
     def _on_legend_drag(self, ev: Any) -> None:
         """Dragging the in-plot legend tears it off; the box then follows the cursor until release."""
         if ev.button() != Qt.MouseButton.LeftButton:
@@ -877,7 +981,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         self._floating_legend.raise_()
         self._layout_marker_labels()
 
-    def dock_legend(self, where: str = "top-right") -> None:
+    def dock_legend(self, where: str = "auto") -> None:
         """Dock the floating legend back inside the plot."""
         if self._floating_legend is not None:
             win = self._floating_legend
@@ -889,7 +993,7 @@ class MarkerPlotWidget(pg.PlotWidget):
     def _on_floating_legend_closed(self) -> None:
         if self._floating_legend is not None:
             self._floating_legend = None
-            self.set_legend_position("top-right")
+            self.set_legend_position("auto")
 
     def set_markers_frozen(self, frozen: bool) -> None:
         """Lock/unlock all markers so they cannot be accidentally dragged or nudged."""
@@ -904,7 +1008,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         return self.markers_frozen
 
     def set_legend_position(self, where: str) -> None:
-        """'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'floating' | 'hidden'."""
+        """'auto' (fewest curves behind it) | 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'floating' | 'hidden'."""
         if where == "floating":
             self.float_legend()
             return
@@ -913,13 +1017,18 @@ class MarkerPlotWidget(pg.PlotWidget):
             self._floating_legend = None
             win.close()
             win.deleteLater()
-        self.legend_position = where
+        self._legend_auto = where == "auto"
+        self.legend_position = "top-right" if self._legend_auto else where
         if self.legend is None:
             return
         if where == "hidden":
             self.legend.setVisible(False)
             return
         self.legend.setVisible(True)
+        self._anchor_legend(self.legend_position)
+        self._find_legend_corner()
+
+    def _anchor_legend(self, where: str) -> None:
         anchors = {
             "top-right": ((1, 0), (1, 0), (-10, 10)),
             "top-left": ((0, 0), (0, 0), (10, 10)),
@@ -933,6 +1042,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         for c in self._curves.values():
             self.removeItem(c.item)
         self._curves.clear()
+        self._show_hint()
         if self.legend is not None:
             self.legend.clear()
             self.legend.setVisible(False)
@@ -963,6 +1073,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         self.getPlotItem().setLogMode(x=on, y=False)
         self.log_x = bool(on)
         for m, x in zip(self.markers, xs):
+            m.stop_snap()
             m.line.setValue(np.log10(x) if on and x > 0 else x)
         self._refresh_labels()
 
@@ -977,12 +1088,9 @@ class MarkerPlotWidget(pg.PlotWidget):
         c = self._curves.get(name)
         if c is None:
             return float("nan")
-        ok = np.isfinite(c.x) & np.isfinite(c.y)
-        if not np.any(ok):
+        xs, ys = c.finite_sorted()
+        if xs.size == 0:
             return float("nan")
-        xs, ys = c.x[ok], c.y[ok]
-        order = np.argsort(xs)
-        xs, ys = xs[order], ys[order]
         if x < xs[0] or x > xs[-1]:
             return float("nan")
         return float(np.interp(x, xs, ys))
@@ -1001,12 +1109,10 @@ class MarkerPlotWidget(pg.PlotWidget):
         return float(xs[idx])
 
     # ---- markers ----
-    def add_marker(self, x: Optional[float] = None, snap: bool = False, color: Optional[str] = None) -> Marker:
+    def add_marker(self, x: Optional[float] = None, snap: bool = False, color: Optional[str] = None, curve: Optional[str] = None) -> Marker:
+        """Add a marker at ``x`` (data units). ``curve`` names the curve it belongs to; default: the first visible one."""
         if len(self.markers) >= MAX_MARKERS:
-            oldest = self.markers.pop(0)
-            self.removeItem(oldest.line)
-            self.removeItem(oldest.dot)
-            self.removeItem(oldest.label)
+            self.markers.pop(0).dispose()
         if x is None:
             (x0, x1), _ = self.viewRange()
             x = 0.5 * (x0 + x1)
@@ -1017,34 +1123,38 @@ class MarkerPlotWidget(pg.PlotWidget):
                 if c.x.size:
                     x = float(np.nanmedian(c.x))
         if snap:
-            x = self._nearest_sample_x(x)
+            x = self._nearest_sample_x(x, curve)
         col = color or MARKER_COLORS[(self._next_id - 1) % len(MARKER_COLORS)]
         pos = float(np.log10(x)) if self.log_x and x > 0 else float(x)
-        m = Marker(self, self._next_id, pos, col)
+        m = Marker(self, self._next_id, pos, col, curve)
         m.line.setMovable(not self.markers_frozen)
         self._next_id += 1
-        self.addItem(m.line)
-        self.addItem(m.dot)
-        self.addItem(m.label, ignoreBounds=True)
+        for item in (m.line, m.dot, m.label):
+            self.addItem(item, ignoreBounds=True)  # a marker must not make the plot rescale
         self.markers.append(m)
-        self.selected_marker_id = m.marker_id
+        self.select_marker(m.marker_id)
         self._update_label(m)
+        m.pop_in()
         self.markers_changed.emit()
         self._propagate_linked_marker(m.x)
         return m
+
+    def select_marker(self, marker_id: Optional[int]) -> None:
+        """The selected marker is drawn stronger; arrow keys and Delete act on it."""
+        self.selected_marker_id = marker_id
+        for m in self.markers:
+            m.set_selected(m.marker_id == marker_id)
 
     def delete_marker(self, marker_id: int) -> None:
         m = next((mk for mk in self.markers if mk.marker_id == marker_id), None)
         if m is None:
             return
-        self.removeItem(m.line)
-        self.removeItem(m.dot)
-        self.removeItem(m.label)
         self.markers.remove(m)
+        m.dispose()
         if self.delta_ref_id == marker_id:
             self.delta_ref_id = None
         if self.selected_marker_id == marker_id:
-            self.selected_marker_id = self.markers[-1].marker_id if self.markers else None
+            self.select_marker(self.markers[-1].marker_id if self.markers else None)
         self._refresh_labels()
         self.markers_changed.emit()
 
@@ -1055,7 +1165,7 @@ class MarkerPlotWidget(pg.PlotWidget):
         if c.y.size == 0 or not np.any(np.isfinite(c.y)):
             return None
         idx = int(np.nanargmax(c.y) if kind == "max" else np.nanargmin(c.y))
-        return self.add_marker(float(c.x[idx]))
+        return self.add_marker(float(c.x[idx]), curve=c.name)
 
     def auto_peak_search(self, n_peaks: int = 3, curve: Optional[str] = None, kind: str = "max") -> list[Marker]:
         """Drop up to N markers at the highest peaks (kind='max') or deepest notches (kind='min')."""
@@ -1142,9 +1252,7 @@ class MarkerPlotWidget(pg.PlotWidget):
 
     def remove_markers(self) -> None:
         for m in self.markers:
-            self.removeItem(m.line)
-            self.removeItem(m.dot)
-            self.removeItem(m.label)
+            m.dispose()
         self.markers.clear()
         self.delta_ref_id = None
         self.selected_marker_id = None
@@ -1198,11 +1306,14 @@ class MarkerPlotWidget(pg.PlotWidget):
                     other._updating_sync = True
                     x_other = fn(x_val)
                     if other.markers:
+                        other._follows_drag = any(m.dragging for m in self.markers)
+                        other.markers[-1].stop_snap()
                         pos = float(np.log10(x_other)) if other.log_x and x_other > 0 else float(x_other)
                         other.markers[-1].line.setValue(pos)
                     else:
                         other.add_marker(x_other)
                 finally:
+                    other._follows_drag = False
                     other._updating_sync = False
         finally:
             self._updating_sync = False
@@ -1270,6 +1381,7 @@ class MarkerPlotWidget(pg.PlotWidget):
                 "id": m.marker_id,
                 "x": m.x,
                 "color": m.color,
+                "curve": m.curve,
                 "is_delta_ref": m.marker_id == self.delta_ref_id,
             }
             for m in self.markers
@@ -1278,7 +1390,7 @@ class MarkerPlotWidget(pg.PlotWidget):
     def import_markers_state(self, items: list[dict[str, Any]]) -> None:
         self.remove_markers()
         for item in items:
-            m = self.add_marker(float(item["x"]), color=item.get("color"))
+            m = self.add_marker(float(item["x"]), color=item.get("color"), curve=item.get("curve"))
             if item.get("is_delta_ref"):
                 self.set_delta_reference(m.marker_id)
 
@@ -1287,34 +1399,49 @@ class MarkerPlotWidget(pg.PlotWidget):
         return format_si(v, unit)
 
     def _snap_marker(self, m: Marker) -> None:
-        x_snap = self._nearest_sample_x(m.x)
+        x_snap = self._nearest_sample_x(m.x, m.curve if m.curve in self._curves else None)
         pos = float(np.log10(x_snap)) if self.log_x and x_snap > 0 else float(x_snap)
         if abs(pos - float(m.line.value())) > 1e-15:
-            m.line.blockSignals(True)
-            m.line.setValue(pos)
-            m.line.blockSignals(False)
-            self._update_label(m)
-            self.markers_changed.emit()
+            m.glide_to(pos)
+
+    def _marker_curves(self, m: Marker) -> list[str]:
+        """Curves shown in the marker's chip, its own curve first."""
+        visible = [n for n, c in self._curves.items() if c.visible]
+        if m.curve in visible:
+            visible.remove(m.curve)
+            visible.insert(0, m.curve)
+        return visible if len(visible) <= self.max_label_curves else visible[:1]
 
     def _update_label(self, m: Marker) -> None:
-        prefix = "🔒 " if self.markers_frozen else ""
-        lines = [f"{prefix}M{m.marker_id}: {self._fmt(m.x, self.x_unit)}"]
-        ref = next((r for r in self.markers if r.marker_id == self.delta_ref_id), None)
-        visible_names = [n for n, c in self._curves.items() if c.visible]
-        names = visible_names if len(visible_names) <= self.max_label_curves else visible_names[:1]
-        short = short_curve_names(visible_names)
+        self._fill_label(m)
+        self._layout_marker_labels()
 
-        first_y = float("nan")
-        for idx_n, name in enumerate(names):
+    def _fill_label(self, m: Marker) -> None:
+        """Set the marker's chip text and its dots from the curves' values at its position."""
+        muted = role("text_muted")
+        ink = readable(m.color.upper(), 4.5)
+        ref = next((r for r in self.markers if r.marker_id == self.delta_ref_id), None)
+        if ref is m:
+            ref = None
+        lock = "🔒 " if self.markers_frozen else ""
+        lines = [f'{lock}<b style="color:{ink}">M{m.marker_id}</b>&nbsp; <b>{html.escape(self._fmt(m.x, self.x_unit))}</b>']
+        short = short_curve_names([n for n, c in self._curves.items() if c.visible])
+        x_draw = float(m.line.value())
+        points: list[tuple[float, float, str]] = []
+        for name in self._marker_curves(m):
             y = self.value_at(name, m.x)
-            if idx_n == 0:
-                first_y = y
-            txt = f"{short.get(name, name)}: {self._fmt(y, self.y_unit)}"
-            if ref is not None and ref is not m:
+            curve_color = self._curves[name].color
+            if np.isfinite(y):
+                points.append((x_draw, y, curve_color))
+            txt = (
+                f'<span style="color:{readable(curve_color)}">●</span> '
+                f'<span style="color:{muted}">{html.escape(short.get(name, name))}</span>&nbsp; {html.escape(self._fmt(y, self.y_unit))}'
+            )
+            if ref is not None:
                 dy = y - self.value_at(name, ref.x)
-                txt += f" (Δy {self._fmt(dy, self.y_unit)})"
+                txt += f' <span style="color:{muted}">(Δy {html.escape(self._fmt(dy, self.y_unit))})</span>'
             lines.append(txt)
-        if ref is not None and ref is not m:
+        if ref is not None:
             dx = m.x - ref.x
             kind, scale = _unit_scale_to_si(self.x_unit)
             extra = ""
@@ -1323,114 +1450,122 @@ class MarkerPlotWidget(pg.PlotWidget):
                 extra = f" | 1/Δf={1.0 / dx_si * 1e9:.2f} ns"
             elif kind == "time" and dx_si > 0:
                 extra = f" | ΔR={0.5 * self.velocity_m_s * dx_si * 1e3:.1f} mm"
-            lines.append(f"Δx: {self._fmt(dx, self.x_unit)}{extra}")
-
-        m.label.setText("\n".join(lines))
-        m._n_lines = len(lines)  # type: ignore[attr-defined]
-        m._n_chars = max((len(t) for t in lines), default=1)  # type: ignore[attr-defined]
-        x_draw = float(m.line.value())
-        if np.isfinite(first_y):
-            m.dot.setData([x_draw], [first_y])
-            m.dot.setVisible(True)
-        else:
-            m.dot.setVisible(False)
-        self._layout_marker_labels()
+            lines.append(f'<span style="color:{muted}">Δx: {html.escape(self._fmt(dx, self.x_unit) + extra)}</span>')
+        m.label.setHtml(f'<div style="color:{role("text")}; white-space:nowrap; margin-left:5px">' + "<br>".join(lines) + "</div>")
+        m.set_points(points)
 
     def _layout_marker_labels(self) -> None:
-        """Greedy non-overlapping placement of marker chips (rows from the top, flip left at the right edge)."""
+        """Give each chip the highest free place beside its line, clear of the other chips and the legend."""
         if not self.markers:
             return
-        try:
-            px_w, px_h = self.getPlotItem().vb.viewPixelSize()
-        except Exception:  # noqa: BLE001 - view not laid out yet
-            return
-        (x0, x1), (_, y1) = self.viewRange()
         vb = self.getPlotItem().vb
-        leg_box: tuple[float, float, float, float] | None = None
+        px_w = vb.viewPixelSize()[0]
+        (x0, _), _ = self.viewRange()
+        width, height = vb.width(), vb.height()
+        if not px_w or width <= 0:  # view not laid out yet
+            return
+        gap = 4.0
+        taken: list[QRectF] = []
         if self.legend is not None and self.legend.isVisible() and self._curves:
-            r = self.legend.sceneBoundingRect()
-            p0 = vb.mapSceneToView(r.topLeft())
-            p1 = vb.mapSceneToView(r.bottomRight())
-            leg_box = (min(p0.x(), p1.x()), max(p0.x(), p1.x()), min(p0.y(), p1.y()), max(p0.y(), p1.y()))
-        rows: list[list[tuple[float, float]]] = []
+            taken.append(vb.mapFromScene(self.legend.sceneBoundingRect()).boundingRect())
         for m in sorted(self.markers, key=lambda mk: float(mk.line.value())):
-            xd = float(m.line.value())
-            w = (6.4 * getattr(m, "_n_chars", 12) + 14) * px_w
-            h = (13.5 * getattr(m, "_n_lines", 1) + 8) * px_h
-            flip = xd + w > x1 and xd - w >= x0
-            a, b = (xd - w, xd) if flip else (xd, xd + w)
-            def _blocked(row: int) -> bool:
-                if row < len(rows) and any(not (b < lo or a > hi) for lo, hi in rows[row]):
-                    return True
-                if leg_box is not None and not (b < leg_box[0] or a > leg_box[1]):
-                    top, bot = y1 - row * h, y1 - (row + 1) * h
-                    return not (bot > leg_box[3] or top < leg_box[2])
-                return False
-
-            r = 0
-            while _blocked(r) and r < 40:
-                r += 1
-            while len(rows) <= r:
-                rows.append([])
-            rows[r].append((a, b))
-            m.label.setAnchor((1, 0) if flip else (0, 0))
-            m.label.setPos(xd, y1 - r * h)
+            line_px = (float(m.line.value()) - x0) / px_w
+            w, h = m.label.size_px()
+            fits_right = line_px + CHIP_GAP_PX + w <= width
+            fits_left = line_px - CHIP_GAP_PX - w >= 0
+            sides = [False, True] if fits_right or not fits_left else [True, False]
+            best: Optional[tuple[float, bool, QRectF]] = None
+            for left in sides:
+                if left != sides[0] and not (fits_left if left else fits_right):
+                    continue
+                box = QRectF(line_px - CHIP_GAP_PX - w if left else line_px + CHIP_GAP_PX, gap, w, h)
+                while (hit := next((t for t in taken if t.intersects(box)), None)) is not None:
+                    box.moveTop(hit.bottom() + gap)
+                if best is None:
+                    best = (box.top(), left, box)
+                if box.bottom() <= height:
+                    best = (box.top(), left, box)
+                    break
+            assert best is not None
+            top, left, box = best
+            if box.bottom() > height:  # no free place: stay in sight, over the others
+                top = max(gap, height - h - gap)
+                box.moveTop(top)
+            taken.append(box)
+            m.place_chip(left, top)
 
     def _on_range_changed(self) -> None:
-        self._refresh_labels()
+        self._layout_marker_labels()
 
     def _refresh_labels(self) -> None:
         for m in self.markers:
-            self._update_label(m)
+            self._fill_label(m)
+        self._layout_marker_labels()
 
     def _on_marker_moved(self, m: Marker) -> None:
-        self.selected_marker_id = m.marker_id
-        self._update_label(m)
-        self.markers_changed.emit()
+        if self.selected_marker_id != m.marker_id:
+            self.select_marker(m.marker_id)
+        if m.marker_id == self.delta_ref_id:
+            self._refresh_labels()  # the other chips show differences to this one
+        else:
+            self._update_label(m)
+        if m.dragging or self._follows_drag:
+            if not self._changed_timer.isActive():
+                self._changed_timer.start()
+        else:
+            self.markers_changed.emit()
         self._propagate_linked_marker(m.x)
+
+    def _flush_markers_changed(self) -> None:
+        """Report a finished drag now instead of at the next timer tick."""
+        self._changed_timer.stop()
+        self.markers_changed.emit()
 
     def _hide_crosshair(self) -> None:
         for it in (self._ch_v, self._ch_h, self._ch_dot, self._ch_chip):
             it.setVisible(False)
 
+    def _nearest_curve_point(self, scene_pos: Any) -> Optional[tuple[_Curve, float, float]]:
+        """The visible curve closest to a scene position, with its sample there (data units)."""
+        pt = self.getPlotItem().vb.mapSceneToView(scene_pos)
+        mx, my = float(pt.x()), float(pt.y())
+        x_data = float(10.0 ** mx) if self.log_x else mx
+        (vx0, vx1), (vy0, vy1) = self.viewRange()
+        dx_span = max(abs(vx1 - vx0), 1e-12)
+        dy_span = max(abs(vy1 - vy0), 1e-12)
+        best: Optional[tuple[_Curve, float, float]] = None
+        best_dist = float("inf")
+        for c in self._curves.values():
+            xs, ys = c.finite_sorted()
+            if not c.visible or xs.size == 0:
+                continue
+            idx = int(np.argmin(np.abs(xs - x_data)))
+            sx, sy = float(xs[idx]), float(ys[idx])
+            sx_view = float(np.log10(sx)) if self.log_x and sx > 0 else sx
+            d = ((sx_view - mx) / dx_span) ** 2 + ((sy - my) / dy_span) ** 2
+            if d < best_dist:
+                best_dist, best = d, (c, sx, sy)
+        return best
+
     def _on_mouse_moved(self, scene_pos: Any) -> None:
         if not self.crosshair_enabled or not self._curves:
+            self._hide_crosshair()
+            return
+        if any(m.dragging or m.hovered for m in self.markers):
             self._hide_crosshair()
             return
         vb = self.getPlotItem().vb
         if not vb.sceneBoundingRect().contains(scene_pos):
             self._hide_crosshair()
             return
-        pt = vb.mapSceneToView(scene_pos)
-        mx, my = float(pt.x()), float(pt.y())
-        x_data = float(10.0 ** mx) if self.log_x else mx
+        hit = self._nearest_curve_point(scene_pos)
+        if hit is None:
+            self._hide_crosshair()
+            return
+        best_curve, best_x, best_y = hit
         (vx0, vx1), (vy0, vy1) = self.viewRange()
         dx_span = max(abs(vx1 - vx0), 1e-12)
         dy_span = max(abs(vy1 - vy0), 1e-12)
-
-        best_dist = float("inf")
-        best_curve: Optional[_Curve] = None
-        best_x = x_data
-        best_y = my
-        for c in self._curves.values():
-            if not c.visible or c.x.size == 0:
-                continue
-            ok = np.isfinite(c.x) & np.isfinite(c.y)
-            if not np.any(ok):
-                continue
-            xs, ys = c.x[ok], c.y[ok]
-            idx = int(np.argmin(np.abs(xs - x_data)))
-            sx, sy = float(xs[idx]), float(ys[idx])
-            sx_view = float(np.log10(sx)) if self.log_x and sx > 0 else sx
-            d = ((sx_view - mx) / dx_span) ** 2 + ((sy - my) / dy_span) ** 2
-            if d < best_dist:
-                best_dist = d
-                best_curve = c
-                best_x, best_y = sx, sy
-
-        if best_curve is None:
-            self._hide_crosshair()
-            return
 
         x_draw = float(np.log10(best_x)) if self.log_x and best_x > 0 else best_x
         self._ch_v.setValue(x_draw)
@@ -1447,10 +1582,21 @@ class MarkerPlotWidget(pg.PlotWidget):
         )
 
     def _on_scene_click(self, ev: Any) -> None:
-        if ev.double() and ev.button() == Qt.MouseButton.LeftButton:
-            pos = self.getPlotItem().vb.mapSceneToView(ev.scenePos())
-            x = float(pos.x())
-            self.add_marker(float(10.0 ** x) if self.log_x else x, snap=self.snap_to_samples)
+        vb = self.getPlotItem().vb
+        if not ev.double() or ev.button() != Qt.MouseButton.LeftButton or not vb.sceneBoundingRect().contains(ev.scenePos()):
+            return
+        view_x = float(vb.mapSceneToView(ev.scenePos()).x())
+        px_w = vb.viewPixelSize()[0]
+        near = min(self.markers, key=lambda m: abs(float(m.line.value()) - view_x), default=None)
+        on_chip = next((m for m in self.markers if m.label.sceneBoundingRect().contains(ev.scenePos())), None)
+        if on_chip is not None or (near is not None and abs(float(near.line.value()) - view_x) <= GRAB_PX * px_w):
+            there = on_chip or near
+            self.select_marker(there.marker_id)  # no second marker on top of the first
+            there.pulse()
+            return
+        hit = self._nearest_curve_point(ev.scenePos())
+        x = float(10.0 ** view_x) if self.log_x else view_x
+        self.add_marker(x, snap=self.snap_to_samples, curve=hit[0].name if hit else None)
 
     def keyPressEvent(self, ev: QKeyEvent) -> None:  # noqa: N802 - Qt API
         key = ev.key()
@@ -1579,7 +1725,7 @@ class MarkerTableWidget(QTableWidget):
         self.setSortingEnabled(False)
         self._plots: list[tuple[str, MarkerPlotWidget]] = []
         for p in plots or []:
-            self.track(p, p.getPlotItem().titleLabel.text or "plot")
+            self.track(p, p.plot_name())
 
     def track(self, plot: MarkerPlotWidget, name: str) -> None:
         if any(p is plot for _, p in self._plots):
@@ -1612,7 +1758,7 @@ class MarkerTableWidget(QTableWidget):
                 if shade:
                     it.setBackground(QBrush(QColor(127, 127, 127, 22)))
                 if j == 1 and m is not None:
-                    it.setForeground(QBrush(QColor(m.color)))
+                    it.setForeground(QBrush(QColor(readable(m.color.upper(), 4.5))))
                 self.setItem(i, j, it)
             prev_plot = n
         self.setSortingEnabled(sorting)
@@ -1662,21 +1808,19 @@ class ImageMarkerWidget(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
         top_bar.setSpacing(6)
-        self.lbl_readout = QLabel("Click image to inspect pixel & X/Y profile cuts")
+        self.lbl_readout = QLabel("Click to inspect")
         self.lbl_readout.setMinimumWidth(1)  # long text is cut, it does not widen the image
         self.lbl_readout.setProperty("role", "status_pill")
         top_bar.addWidget(self.lbl_readout, 1)
 
         self._detach = PlotDetachController(self, title="Reconstruction Image & Cuts", corner_buttons=False)
         self.btn_pop_img = _DragDetachButton(self._detach.toggle_detach, self._detach._pop_at_cursor, self)
-        self.btn_pop_img.setObjectName("PlotCornerBtn")
-        self.btn_pop_img.setText("↗ Pop Out")
-        self.btn_pop_img.setToolTip("Pop out reconstruction image (or drag out onto another monitor)")
+        from mwi_lab.gui.shell.plot_toolbar import dress_plot_button  # lazy: avoids import cycle
+
+        dress_plot_button(self.btn_pop_img, "external-link", "Pop out the image (or drag it onto another monitor)")
         self.btn_pop_img.setCursor(Qt.CursorShape.SizeAllCursor)
         self.btn_fs_img = QToolButton(self)
-        self.btn_fs_img.setObjectName("PlotCornerBtn")
-        self.btn_fs_img.setText("⛶ Fullscreen")
-        self.btn_fs_img.setToolTip("Fullscreen reconstruction image (F11)")
+        dress_plot_button(self.btn_fs_img, "maximize", "Show the image on the full screen (F11)")
         self.btn_fs_img.clicked.connect(self._detach.toggle_fullscreen)
         from mwi_lab.gui.shell.plot_toolbar import install_plot_toolbar  # lazy: avoids import cycle
 
@@ -1688,7 +1832,9 @@ class ImageMarkerWidget(QWidget):
         top_bar.addWidget(self.btn_pop_img)
         top_bar.addWidget(self.btn_fs_img)
         lay.addLayout(top_bar)
+        self.top_bar = top_bar
 
+        self._profiles_on = True
         self.glw = pg.GraphicsLayoutWidget()
         lay.addWidget(self.glw, 1)
 
@@ -1703,17 +1849,18 @@ class ImageMarkerWidget(QWidget):
         self.cbar = pg.ColorBarItem(values=(-35, 0), colorMap=pg.colormap.get("inferno"))
         self.cbar.setImageItem(self.img_item, insert_in=self.plot_img)
 
-        self._v_cut = pg.InfiniteLine(pos=0.0, angle=90, movable=True, pen=pg.mkPen("#38BDF8", width=1.2, style=Qt.PenStyle.DashLine))
-        self._h_cut = pg.InfiniteLine(pos=0.0, angle=0, movable=True, pen=pg.mkPen("#38BDF8", width=1.2, style=Qt.PenStyle.DashLine))
         self._gt_scatter = pg.ScatterPlotItem(size=12, symbol="+", pen=pg.mkPen("#22C55E", width=2.2), brush=pg.mkBrush(34, 197, 94, 160))
         self._pk_scatter = pg.ScatterPlotItem(size=11, symbol="d", pen=pg.mkPen("#F59E0B", width=1.8), brush=pg.mkBrush(245, 158, 11, 180))
-        for it in (self._v_cut, self._h_cut, self._gt_scatter, self._pk_scatter):
+        for it in (self._gt_scatter, self._pk_scatter):
             self.plot_img.addItem(it)
+        self.cursor_2d = ImageCursor(self, self.plot_img)
+        self.glw.image_view = self  # found by the theme switch
 
         # Y cut profile on right
         self.plot_ycut = self.glw.addPlot(row=0, col=1)
         self.plot_ycut.setMaximumWidth(180)
         self.plot_ycut.setYLink(self.plot_img)
+        self.plot_ycut.getAxis("left").setScale(1e3)  # millimetres, like the image beside it
         self.plot_ycut.showGrid(x=True, y=True, alpha=0.25)
         self._ycut_curve = self.plot_ycut.plot(pen=pg.mkPen("#38BDF8", width=1.6))
 
@@ -1721,12 +1868,123 @@ class ImageMarkerWidget(QWidget):
         self.plot_xcut = self.glw.addPlot(row=1, col=0)
         self.plot_xcut.setMaximumHeight(150)
         self.plot_xcut.setXLink(self.plot_img)
+        self.plot_xcut.getAxis("bottom").setScale(1e3)
         self.plot_xcut.showGrid(x=True, y=True, alpha=0.25)
         self._xcut_curve = self.plot_xcut.plot(pen=pg.mkPen("#14B8A6", width=1.6))
 
-        self._v_cut.sigPositionChanged.connect(self._update_cuts)
-        self._h_cut.sigPositionChanged.connect(self._update_cuts)
+        self.cursor_2d.moved.connect(self._update_cuts)
+        self.cbar.sigLevelsChanged.connect(self._fit_profiles)
         self.glw.scene().sigMouseClicked.connect(self._on_click)
+        self._hover_only = False
+        self.glw.scene().sigMouseMoved.connect(self._on_hover)
+        self.glw.installEventFilter(self)
+        self.lbl_trust = ElidedLabel("")  # takes the readout's place: a line of its own would shrink the picture
+        self.chk_everything = QCheckBox("Show everything")
+        self.chk_everything.setToolTip("Colour the whole picture, also what chance alone would give.")
+        self.chk_everything.toggled.connect(self._everything_toggled)
+        top_bar.insertWidget(1, self.lbl_trust, 1)
+        top_bar.insertWidget(2, self.chk_everything)
+        self.btn_why = QToolButton(self)
+        self.btn_why.setText("Why?")
+        self.btn_why.setToolTip("What keeps this picture from being trusted more, and how to fix it.")
+        self.btn_why.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_why.setMenu(QMenu(self.btn_why))
+        top_bar.insertWidget(2, self.btn_why)
+        self.btn_why.hide()
+        self.lbl_trust.hide()
+        self.chk_everything.hide()
+        self._trust: tuple = (None, False, "inferno", (-35.0, 0.0))
+        self._ring = pg.PlotDataItem()
+        self._ring_text = pg.TextItem(anchor=(0.5, 1.2))
+        self.plot_img.addItem(self._ring, ignoreBounds=True)
+        self._overlay: list = []
+        self._path_line = pg.PlotDataItem()
+        self.plot_img.addItem(self._path_line, ignoreBounds=True)
+        self.plot_img.addItem(self._ring_text, ignoreBounds=True)
+        self.restyle()
+
+    def _draw_overlay(self, meta: dict) -> None:
+        """Antennas with their numbers and the phantom outline, from the result's own record."""
+        for item in self._overlay:
+            self.plot_img.removeItem(item)
+        self._overlay = []
+        k = 1e3 if getattr(self, "_mm_per_unit", 1e3) == 1.0 else 1.0  # grids given in mm, or in m
+        radius = meta.get("phantom_radius_m")
+        if radius:
+            turn = np.linspace(0, 2 * np.pi, 120)
+            self._overlay.append(pg.PlotDataItem(k * radius * np.cos(turn), k * radius * np.sin(turn),
+                                                 pen=pg.mkPen(role("text_muted"), width=1, style=Qt.PenStyle.DotLine)))
+        antennas = meta.get("antenna_positions")
+        if antennas is not None:
+            pos = np.asarray(antennas, dtype=float)[:, :2] * k
+            # An antenna outside the picture is marked at its edge, in its direction: the picture keeps its size.
+            half = 0.5 * np.array([abs(self._gx[-1] - self._gx[0]), abs(self._gy[-1] - self._gy[0])])
+            middle = 0.5 * np.array([self._gx[-1] + self._gx[0], self._gy[-1] + self._gy[0]])
+            reach = np.max(np.abs(pos - middle) / np.maximum(half, 1e-12), axis=1)
+            pos = middle + (pos - middle) / np.maximum(reach, 1.0)[:, None]
+            self._overlay.append(pg.ScatterPlotItem(pos[:, 0], pos[:, 1], size=9, symbol="s",
+                                                    brush=pg.mkBrush(role("text_muted"))))
+            for i, (x, y) in enumerate(pos):
+                inward = (0.5 + 0.7 * np.sign(x - middle[0]), 0.5 - 0.7 * np.sign(y - middle[1]))
+                label = pg.TextItem(str(i + 1), color=role("text_muted"), anchor=inward)
+                label.setPos(x, y)
+                self._overlay.append(label)
+        for item in self._overlay:
+            self.plot_img.addItem(item, ignoreBounds=True)
+
+    def draw_path(self, points_m: Optional[list]) -> None:
+        """One antenna pair's way through a spot; None removes it."""
+        k = 1e3 if getattr(self, "_mm_per_unit", 1e3) == 1.0 else 1.0
+        if points_m is None:
+            self._path_line.setData([], [])
+            return
+        pts = np.asarray(points_m, dtype=float) * k
+        self._path_line.setData(pts[:, 0], pts[:, 1], pen=pg.mkPen(role("success"), width=2))
+
+    def set_reasons(self, reasons: list, on_fix: Callable[[str], None]) -> None:
+        """The "Why?" list beside a grade that is not the best."""
+        menu = self.btn_why.menu()
+        menu.clear()
+        for _key, sentence, button, target in reasons:
+            menu.addAction(f"{sentence}  →  {button}").triggered.connect(lambda _=False, t=target: on_fix(t))
+        grade = (self._trust[0] or {}).get("grade")
+        self.btn_why.setVisible(bool(reasons) and grade is not None and grade != "supported")
+
+    def _everything_toggled(self, _on: bool) -> None:
+        if self._data is not None:
+            self.cbar.setColorMap(pg.colormap.get(self._trust[2]))
+            self._show_trust()
+
+    def restyle(self) -> None:
+        """Follow the current theme."""
+        self._ycut_curve.setPen(pg.mkPen(readable("#38BDF8"), width=1.8))
+        self._xcut_curve.setPen(pg.mkPen(readable("#14B8A6"), width=1.8))
+        self.cursor_2d.restyle()
+        self._update_cuts()
+
+    def _fit_profiles(self, *_args: Any) -> None:
+        """Profiles share the colour bar's range, so they do not rescale while the cursor moves."""
+        low, high = self.cbar.levels()
+        if high > low:
+            self.plot_xcut.setYRange(low, high, padding=0.06)
+            self.plot_ycut.setXRange(low, high, padding=0.06)
+
+    def show_profiles(self, on: bool) -> None:
+        """Show or hide the X/Y profile plots; without them the image gets the whole area."""
+        self._profiles_on = on
+        for plot in (self.plot_xcut, self.plot_ycut):
+            plot.setVisible(on)
+        self._size_profiles()
+
+    def _size_profiles(self) -> None:
+        """The profiles take at most about a quarter of the area, so the image stays the main thing."""
+        on = self._profiles_on
+        self.plot_ycut.setMaximumWidth(min(180, max(90, self.glw.width() // 4)) if on else 0)
+        self.plot_xcut.setMaximumHeight(min(150, max(70, self.glw.height() * 27 // 100)) if on else 0)
+
+    def resizeEvent(self, ev: Any) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(ev)
+        self._size_profiles()
 
     def clear_image(self) -> None:
         self._data = None
@@ -1736,13 +1994,17 @@ class ImageMarkerWidget(QWidget):
         self._pk_scatter.setData([], [])
         self._xcut_curve.setData([], [])
         self._ycut_curve.setData([], [])
-        self.lbl_readout.setText("Click image to inspect pixel & X/Y profile cuts")
+        self.cursor_2d.stop_animations()
+        self.cursor_2d.set_visible(False)
+        self.lbl_readout.setText("Click to inspect")
 
     def set_axis_unit_mm(self) -> None:
         """Grids passed to `set_image` are already in millimetres."""
         self._mm_per_unit = 1.0
         for axis, name in (("bottom", "X (mm)"), ("left", "Y (mm)")):
             self.plot_img.setLabel(axis, name, units=None)
+        self.plot_xcut.getAxis("bottom").setScale(1.0)
+        self.plot_ycut.getAxis("left").setScale(1.0)
 
     def set_image(
         self,
@@ -1753,6 +2015,10 @@ class ImageMarkerWidget(QWidget):
         cmap_name: str = "inferno",
         ground_truth_xy: Optional[list[tuple[float, float]]] = None,
         detected_peak_xy: Optional[tuple[float, float]] = None,
+        show_peak: bool = True,
+        evidence: Optional[dict] = None,
+        chance_colour: bool = False,
+        overlay: Optional[dict] = None,
     ) -> None:
         arr = np.asarray(data_2d, dtype=np.float64)
         self._data = arr
@@ -1778,41 +2044,129 @@ class ImageMarkerWidget(QWidget):
 
         if detected_peak_xy is not None:
             px, py = detected_peak_xy
-            self._pk_scatter.setData([px], [py])
-            self._v_cut.setValue(px)
-            self._h_cut.setValue(py)
         else:
             iy, ix = np.unravel_index(int(np.nanargmax(arr)), arr.shape)
             px, py = float(self._gx[ix]), float(self._gy[iy])
-            self._pk_scatter.setData([px], [py])
-            self._v_cut.setValue(px)
-            self._h_cut.setValue(py)
+        self._pk_scatter.setData([px] if show_peak else [], [py] if show_peak else [])
+        self._hover_only = overlay is not None or not show_peak  # on a result the crosshair comes with the mouse
+        self._fit_profiles()
+        self.cursor_2d.stop_animations()
+        self.cursor_2d.set_bounds((x0, x1), (y0, y1))
+        self.cursor_2d.set_visible(True)
+        self.cursor_2d.move_to(QPointF(px, py))
+        if self._hover_only:
+            self.cursor_2d.set_visible(False)
+        self._draw_overlay(overlay or {})
+        self._trust = (evidence, chance_colour, cmap_name, levels)
+        self._show_trust()
 
-        self._update_cuts()
+    _SIGNS = {"supported": ("✓", "success"), "weak": ("?", "warning"), "not supported": ("✗", "error")}
+
+    def _show_trust(self) -> None:
+        """The grade above the picture, a ring at a spot that can be trusted, grey below the chance level."""
+        evidence, chance_colour, cmap_name, levels = self._trust
+        grade = (evidence or {}).get("grade")
+        self.lbl_trust.setVisible(grade is not None)
+        self.lbl_readout.setVisible(grade is None)
+        self.chk_everything.setVisible(grade is not None and chance_colour)
+        self._ring.setData([], [])
+        self._ring_text.setVisible(False)
+        if grade is None:
+            return
+        sign, tone = self._SIGNS[grade]
+        if grade == "not supported":
+            short = "Not supported: no agreed spot"
+        else:
+            short = f"{grade.capitalize()}: {evidence['paths_in_step']} of {evidence['n_paths']} paths agree"
+        self.lbl_trust.setText(f"{sign} {short}")
+        self.lbl_trust.setToolTip(evidence["sentence"])
+        self.lbl_trust.setStyleSheet(f"color: {role(tone)}; font-weight: 600;")
+        if grade == "not supported":
+            self._pk_scatter.setData([], [])  # no marker on a spot that means nothing
+            self.cursor_2d.set_visible(False)
+            self._hover_only = True
+        else:
+            x, y, r = evidence["x_m"], evidence["y_m"], evidence.get("radius_m", 0.01)
+            turn = np.linspace(0, 2 * np.pi, 90)
+            style = Qt.PenStyle.SolidLine if grade == "supported" else Qt.PenStyle.DashLine
+            self._ring.setData(x + r * np.cos(turn), y + r * np.sin(turn), pen=pg.mkPen(role(tone), width=2.5, style=style))
+            self._ring_text.setText(f"{1e3 * x:.0f}, {1e3 * y:.0f} mm", color=role(tone))
+            self._ring_text.setPos(x, y + r)
+            self._ring_text.setVisible(True)
+        if chance_colour and not self.chk_everything.isChecked():
+            self._grey_below(evidence, grade, cmap_name, levels)
+
+    def _grey_below(self, evidence: dict, grade: str, cmap_name: str, levels: tuple[float, float]) -> None:
+        low, high = levels
+        level = float(evidence.get("chance_level", 1.0))
+        value = 10.0 * np.log10(max(level, 1e-12)) if low < 0 else level
+        q = 1.0 if grade == "not supported" else float(np.clip((value - low) / (high - low), 0.0, 1.0))
+        colours = pg.colormap.get(cmap_name)
+        stops = list(np.linspace(0.0, q, 8)) if q > 0 else [0.0]
+        rgb = [[int(40 + 150 * s)] * 3 + [255] for s in stops]
+        if q < 1.0:
+            for s in np.linspace(q + 1e-3, 1.0, 16):
+                stops.append(float(s))
+                rgb.append([int(v) for v in colours.map(float(s), mode=colours.BYTE)])
+        self.cbar.setColorMap(pg.ColorMap(np.array(stops), np.array(rgb, dtype=np.ubyte)))
+
+    def _on_hover(self, scene_pos: Any) -> None:
+        if self._hover_only and self._data is not None:
+            self.cursor_2d.set_visible(self.plot_img.vb.sceneBoundingRect().contains(scene_pos))
 
     def _on_click(self, ev: Any) -> None:
-        if self._data is None or self._gx is None or self._gy is None:
+        """A left click on the image brings the cursor there."""
+        if self._data is None or ev.isAccepted() or ev.button() != Qt.MouseButton.LeftButton:
             return
-        if not self.plot_img.vb.sceneBoundingRect().contains(ev.scenePos()):
-            return
-        pt = self.plot_img.vb.mapSceneToView(ev.scenePos())
-        self._v_cut.setValue(float(np.clip(pt.x(), self._gx[0], self._gx[-1])))
-        self._h_cut.setValue(float(np.clip(pt.y(), self._gy[0], self._gy[-1])))
+        if self.plot_img.vb.sceneBoundingRect().contains(ev.scenePos()):
+            self.cursor_2d.glide_to(self.plot_img.vb.mapSceneToView(ev.scenePos()))
+
+    def eventFilter(self, obj: QObject, ev: QEvent) -> bool:  # noqa: N802 - Qt API
+        """Arrow keys move the cursor by one pixel, with Shift by ten; F11 fills the screen."""
+        if obj is self.glw and ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_F11:
+            self._detach.toggle_fullscreen()
+            return True
+        if obj is self.glw and ev.type() == QEvent.Type.KeyPress and self._data is not None:
+            step = {
+                Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1),
+            }.get(ev.key())
+            if step is not None:
+                n = 10 if ev.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
+                self.cursor_2d.stop_animations()
+                ix, iy = self._cursor_pixel()
+                at = []
+                for grid, i, d in ((self._gx, ix, step[0]), (self._gy, iy, step[1])):
+                    d = d if grid[-1] >= grid[0] else -d
+                    at.append(float(grid[int(np.clip(i + n * d, 0, grid.size - 1))]))
+                self.cursor_2d.move_to(QPointF(*at))
+                return True
+        return super().eventFilter(obj, ev)
+
+    def _cursor_pixel(self) -> tuple[int, int]:
+        at = self.cursor_2d.pos()
+        return int(np.argmin(np.abs(self._gx - at.x()))), int(np.argmin(np.abs(self._gy - at.y())))
 
     def _update_cuts(self) -> None:
         if self._data is None or self._gx is None or self._gy is None:
             return
-        xv = float(self._v_cut.value())
-        yv = float(self._h_cut.value())
-        ix = int(np.argmin(np.abs(self._gx - xv)))
-        iy = int(np.argmin(np.abs(self._gy - yv)))
+        at = self.cursor_2d.pos()
+        xv, yv = at.x(), at.y()
+        ix, iy = self._cursor_pixel()
         val = float(self._data[iy, ix])
+        unit = " dB" if float(np.nanmin(self._data)) < 0 and float(np.nanmax(self._data)) <= 0.01 else " (of 1)" if 0 <= float(np.nanmin(self._data)) and float(np.nanmax(self._data)) <= 1.001 else ""
         self._xcut_curve.setData(self._gx, self._data[iy, :])
         self._ycut_curve.setData(self._data[:, ix], self._gy)
 
         k = getattr(self, "_mm_per_unit", 1e3)
         err_txt = ""
+        muted = role("text_muted")
+        rows = [
+            f'<b>{xv*k:.2f}, {yv*k:.2f} mm</b>',
+            f'<span style="color:{muted}">Value</span>&nbsp; {val:.3f}{unit}',
+        ]
         if self._gt_targets:
             d_min = min(np.hypot(xv - gx, yv - gy) for gx, gy in self._gt_targets)
             err_txt = f"  |  dist to GT={d_min*k:.2f} mm"
-        self.lbl_readout.setText(f"Cursor: x={xv*k:.2f} mm, y={yv*k:.2f} mm, val={val:.3f}{err_txt}")
+            rows.append(f'<span style="color:{muted}">To true target</span>&nbsp; {d_min*k:.2f} mm')
+        self.cursor_2d.set_html(f'<div style="color:{role("text")}; white-space:nowrap; margin-left:5px">' + "<br>".join(rows) + "</div>")
+        self.lbl_readout.setText(f"Cursor: x={xv*k:.2f} mm, y={yv*k:.2f} mm, val={val:.3f}{unit}{err_txt}")

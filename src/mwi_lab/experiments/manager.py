@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Callable, Any, Literal, Optional
 import json
 import numpy as np
 import pandas as pd
@@ -37,12 +37,18 @@ class ExperimentRecord:
     result: ReconstructionResult
 
 
+Prepare = Callable[[MWIDataset, str], MWIDataset]
+_DEFAULT: Any = object()
+
+
 class ExperimentManager:
     """Tracks experiment runs, enforces comparison fairness guards, and runs studies."""
 
     def __init__(self, registry: dict[str, RegisteredAlgorithm]) -> None:
         self.registry = registry
         self.records: list[ExperimentRecord] = []
+        #: Optional (dataset, algorithm_id) -> dataset applied before each run; records keep the original data's hash.
+        self.prepare: Optional[Prepare] = None
 
     def run_and_record(
         self,
@@ -52,6 +58,8 @@ class ExperimentManager:
         params: Optional[dict[str, Any]] = None,
         context: Optional[dict[str, Any]] = None,
         convention: LogConvention = "amplitude_20log10",
+        prepare: Optional[Prepare] = _DEFAULT,
+        task_context: Any = None,
     ) -> ExperimentRecord:
         """Gate execution via Compatibility Engine, run algorithm, compute metrics, store record."""
         if algorithm_id not in self.registry:
@@ -64,9 +72,18 @@ class ExperimentManager:
                 + "; ".join(compat.reasons)
             )
 
-        res = execute_algorithm(self.registry, algorithm_id, dataset, domain, params=params)
+        prepare = self.prepare if prepare is _DEFAULT else prepare
+        run_ds = prepare(dataset, algorithm_id) if prepare is not None else dataset
+        res = execute_algorithm(
+            self.registry, algorithm_id, run_ds, domain, params=params, task_context=task_context
+        )
+        if run_ds is not dataset:
+            medium = run_ds.metadata.get("dispersion_compensation", {}).get("medium", "")
+            res.warnings.append(f"Dispersion corrected with {medium}.")
         res.warnings.extend(compat.warnings)
         stamp_result(res, dataset, domain)
+        if run_ds is not dataset:
+            res.metadata["dispersion"] = run_ds.metadata.get("dispersion_compensation")
         metrics = evaluate_reconstruction(res, domain, dataset=dataset, convention=convention)
         f_range = (
             (float(dataset.frequencies[0]), float(dataset.frequencies[-1]))
@@ -82,7 +99,7 @@ class ExperimentManager:
             f_range_hz=f_range,
             permittivity_bg=dataset.permittivity_bg,
             calibration_status=dataset.calibration_status,
-            preprocessing_history=list(dataset.processing_history),
+            preprocessing_history=list(run_ds.processing_history),
             algorithm_id=algorithm_id,
             params=dict(res.config),
             metrics=metrics,
@@ -101,12 +118,13 @@ class ExperimentManager:
     ) -> list[tuple[str, Optional[ExperimentRecord], str]]:
         """Run one after another; each id gets (id, record, "") or (id, None, reason). Cancellation propagates."""
         out: list[tuple[str, Optional[ExperimentRecord], str]] = []
+        prepare = self.prepare  # one choice for the whole comparison, even if the switch moves meanwhile
         for i, aid in enumerate(algorithm_ids):
             if task_context is not None:
                 task_context.check_cancelled()
                 task_context.progress(int(100 * i / max(len(algorithm_ids), 1)), f"Running {aid}...")
             try:
-                out.append((aid, self.run_and_record(dataset, domain, aid, context=context), ""))
+                out.append((aid, self.run_and_record(dataset, domain, aid, context=context, prepare=prepare), ""))
             except Exception as exc:  # noqa: BLE001 - one failure must not lose the other results
                 out.append((aid, None, str(exc) or type(exc).__name__))
         if task_context is not None:
@@ -152,14 +170,13 @@ class ExperimentManager:
                     "runtime_s": round(r.result.runtime_s, 5),
                     "peak_memory_mb": round(r.result.peak_memory_mb, 3),
                     "SMR_dB": m.get("SMR_dB"),
-                    "SCR_dB": m.get("SCR_dB"),
+                    "peak_over_background_dB": m.get("peak_over_background_dB"),
                     "CR_linear": m.get("CR_linear"),
                     "localization_error_mm": (
                         m["localization_error_m"] * 1e3 if m.get("localization_error_m") is not None else None
                     ),
                     "fwhm_x_mm": m["fwhm_x_m"] * 1e3 if m.get("fwhm_x_m") is not None else None,
                     "fwhm_y_mm": m["fwhm_y_m"] * 1e3 if m.get("fwhm_y_m") is not None else None,
-                    "SCR_equation": m.get("equations", {}).get("SCR_dB", ""),
                 }
             )
         return pd.DataFrame(rows), warnings
@@ -199,7 +216,7 @@ def run_channel_reduction_study(
                         "runtime_s": rec.result.runtime_s,
                         "peak_memory_mb": rec.result.peak_memory_mb,
                         "SMR_dB": m.get("SMR_dB"),
-                        "SCR_dB": m.get("SCR_dB"),
+                        "peak_over_background_dB": m.get("peak_over_background_dB"),
                         "CR_linear": m.get("CR_linear"),
                         "localization_error_mm": (
                             m["localization_error_m"] * 1e3
